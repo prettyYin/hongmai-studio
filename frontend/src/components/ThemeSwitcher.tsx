@@ -1,7 +1,6 @@
-import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "framer-motion";
-import { Check, Palette, Sun, Moon, X } from "lucide-react";
+import { useState } from "react";
+import { Check, Palette, Sun, Moon } from "lucide-react";
+import { Modal } from "@/components/Modal";
 import { useTheme, type ThemeDefinition } from "@/lib/theme";
 
 interface ThemeSwitcherProps {
@@ -70,76 +69,6 @@ export function ThemeSwitcher({ variant = "sidebar", className = "" }: ThemeSwit
   const { theme, setTheme, currentTheme, themes } = useTheme();
   const [open, setOpen] = useState(false);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
-
-  const modalContent =
-    typeof document !== "undefined"
-      ? createPortal(
-          <AnimatePresence>
-            {open && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[var(--backdrop-bg)] backdrop-blur-md"
-              >
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 10 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 10 }}
-                  transition={{ type: "spring", stiffness: 320, damping: 28 }}
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label="护眼配色主题切换"
-                  className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl theme-modal shadow-2xl overflow-hidden"
-                >
-                  <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-[var(--border-subtle)]">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-9 h-9 rounded-xl theme-btn-primary flex items-center justify-center shrink-0">
-                        <Palette className="w-4 h-4" />
-                      </div>
-                      <h3 className="text-base font-bold text-[var(--text-main)]">
-                        护眼配色主题切换
-                      </h3>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setOpen(false)}
-                      className="w-8 h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors cursor-pointer"
-                      aria-label="关闭主题切换弹窗"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {themes.map((item) => (
-                      <ThemeCard
-                        key={item.id}
-                        item={item}
-                        active={theme === item.id}
-                        onSelect={() => {
-                          setTheme(item.id);
-                          setOpen(false);
-                        }}
-                      />
-                    ))}
-                  </div>
-                </motion.div>
-              </motion.div>
-            )}
-          </AnimatePresence>,
-          document.body
-        )
-      : null;
-
   return (
     <>
       {variant === "compact" ? (
@@ -196,7 +125,22 @@ export function ThemeSwitcher({ variant = "sidebar", className = "" }: ThemeSwit
           </span>
         </button>
       )}
-      {modalContent}
+      <Modal open={open} onClose={() => setOpen(false)} title="护眼配色主题切换"
+        closeLabel="关闭主题切换弹窗" maxWidthClass="max-w-2xl">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {themes.map((item) => (
+            <ThemeCard
+              key={item.id}
+              item={item}
+              active={theme === item.id}
+              onSelect={() => {
+                setTheme(item.id);
+                setOpen(false);
+              }}
+            />
+          ))}
+        </div>
+      </Modal>
     </>
   );
 }

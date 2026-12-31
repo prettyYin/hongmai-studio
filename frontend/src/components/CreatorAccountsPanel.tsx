@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Edit3, KeyRound, QrCode, RefreshCw, Trash2, UserCheck } from "lucide-react";
+import { Edit3, QrCode, RefreshCw, Trash2 } from "lucide-react";
 import { useConfirm } from "@/components/ConfirmDialog";
-import { GlassCard } from "@/components/GlassCard";
-import { Modal } from "@/components/Modal";
+import { WebLoginRow } from "@/components/settings/AccountSettings";
+import { Modal, ModalActions, ModalButton, ModalFormActions } from "@/components/Modal";
 import { PermissionGate } from "@/components/PermissionGate";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/Toast";
@@ -312,43 +312,9 @@ export function CreatorAccountsPanel({
   };
 
   return (
-    <GlassCard className="p-5 space-y-4">
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
-            <UserCheck className="w-4 h-4 text-[var(--tone-emerald-text)]" />
-            快手创作者账号 ({accounts.length})
-          </h2>
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          <PermissionGate perm={PERMS.SYS_CREATOR_CREATE}>
-            <button
-              type="button"
-              onClick={() => openCookieModal()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl theme-btn-secondary text-xs cursor-pointer"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-[var(--accent-3)]" />
-              粘贴 Cookie
-            </button>
-            <button
-              type="button"
-              onClick={() => openQrModal(null)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl theme-btn-primary text-xs font-semibold cursor-pointer"
-            >
-              <QrCode className="w-3.5 h-3.5" />
-              扫码登录
-            </button>
-          </PermissionGate>
-        </div>
-      </div>
-
-      {loading && accounts.length === 0 ? (
-        <div className="text-xs text-[var(--text-muted)] py-6 text-center">加载创作者账号中...</div>
-      ) : accounts.length === 0 ? (
-        <div className="text-xs text-[var(--text-muted)] py-6 text-center border border-dashed border-[var(--border-subtle)] rounded-xl">
-          尚未绑定快手创作者账号，点击右上角「扫码登录」或「粘贴 Cookie」添加
-        </div>
-      ) : (
+    <>
+      <WebLoginRow creator count={accounts.length} issues={accounts.filter(acc => acc.status === "expired").length}
+        loading={loading} onScan={() => openQrModal(null)} onManual={() => openCookieModal()}>
         <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
           {accounts.map((acc) => {
             const brandInfo = acc.brand_id ? brandMap.get(acc.brand_id) : undefined;
@@ -382,7 +348,7 @@ export function CreatorAccountsPanel({
                       }
                     >
                       {acc.status === "active"
-                        ? "登录态有效"
+                        ? "正常"
                         : acc.status === "expired"
                         ? "已失效"
                         : "未检测"}
@@ -424,7 +390,7 @@ export function CreatorAccountsPanel({
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer disabled:opacity-60"
                     >
                       <RefreshCw className={`w-3 h-3 ${checkingId === acc.id ? "animate-spin" : ""}`} />
-                      {checkingId === acc.id ? "检测中" : "测活"}
+                      {checkingId === acc.id ? "检测中" : "检测"}
                     </button>
                   </PermissionGate>
                   <PermissionGate perm={PERMS.SYS_CREATOR_DELETE}>
@@ -442,7 +408,7 @@ export function CreatorAccountsPanel({
             );
           })}
         </div>
-      )}
+      </WebLoginRow>
 
       {/* Cookie Bind / Edit Modal */}
       <Modal
@@ -539,25 +505,15 @@ export function CreatorAccountsPanel({
             />
           </div>
 
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setCookieOpen(false);
-                setEditingAccount(null);
-              }}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={savingCookie}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold cursor-pointer disabled:opacity-60"
-            >
-              {savingCookie ? "校验并保存..." : editingAccount ? "保存修改" : "确认绑定"}
-            </button>
-          </div>
+          <ModalFormActions
+            onCancel={() => {
+              setCookieOpen(false);
+              setEditingAccount(null);
+            }}
+            submitDisabled={savingCookie}
+          >
+            {savingCookie ? "校验并保存..." : editingAccount ? "保存修改" : "确认绑定"}
+          </ModalFormActions>
         </form>
       </Modal>
 
@@ -643,29 +599,20 @@ export function CreatorAccountsPanel({
             </div>
           </div>
 
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={closeQrModal}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
+          <ModalActions>
+            <ModalButton onClick={closeQrModal}>
               关闭
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleStartQr()}
-              disabled={startingQr}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold cursor-pointer disabled:opacity-60"
-            >
+            </ModalButton>
+            <ModalButton variant="primary" onClick={() => void handleStartQr()} disabled={startingQr}>
               {startingQr
                 ? "正在获取二维码..."
                 : qrSession
                 ? "刷新二维码"
                 : "生成登录二维码"}
-            </button>
-          </div>
+            </ModalButton>
+          </ModalActions>
         </div>
       </Modal>
-    </GlassCard>
+    </>
   );
 }

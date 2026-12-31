@@ -18,6 +18,9 @@ export function setStoredToken(token: string | null): void {
       localStorage.setItem(TOKEN_KEY, token);
     } else {
       localStorage.removeItem(TOKEN_KEY);
+      void fetch(API_BASE + "/api/v1/clip-lab/playback/session", {
+        method: "DELETE", keepalive: true, credentials: "include",
+      }).catch(() => {});
     }
   } catch {
     // ignore storage errors
@@ -61,6 +64,8 @@ export async function apiRequest<T>(
     isFormData?: boolean;
     signal?: AbortSignal;
     binary?: boolean;
+    keepalive?: boolean;
+    credentials?: RequestCredentials;
     onHeaders?: (headers: Headers) => void;
   } = {}
 ): Promise<T> {
@@ -88,6 +93,8 @@ export async function apiRequest<T>(
     headers,
     body,
     signal: options.signal,
+    keepalive: options.keepalive,
+    credentials: options.credentials,
   });
 
   const refreshedToken = res.headers.get("X-Refreshed-Token");

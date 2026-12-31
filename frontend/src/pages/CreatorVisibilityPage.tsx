@@ -13,8 +13,10 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
+import { Pagination } from "@/components/Pagination";
+import { DEFAULT_PAGE_SIZE, videoLibraryPage } from "@/lib/pagination";
 import { GlassCard } from "@/components/GlassCard";
-import { Modal } from "@/components/Modal";
+import { Modal, ModalActions, ModalButton } from "@/components/Modal";
 import { PermissionGate } from "@/components/PermissionGate";
 import { StatusBadge, VisibilityStatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/Toast";
@@ -79,6 +81,8 @@ export function CreatorVisibilityPage() {
   const [espQueryInput, setEspQueryInput] = useState("");
   const [espQuery, setEspQuery] = useState("");
   const [espPage, setEspPage] = useState(1);
+  const [espPageSize, setEspPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const espListRef = useRef<HTMLDivElement>(null);
   const [espVideos, setEspVideos] = useState<VisibilityEspVideoItem[]>([]);
   const [espTotal, setEspTotal] = useState(0);
   const [espLoading, setEspLoading] = useState(false);
@@ -97,6 +101,9 @@ export function CreatorVisibilityPage() {
   const [logs, setLogs] = useState<VisibilityLogRecord[]>([]);
   const [logsTotal, setLogsTotal] = useState(0);
   const [logsPage, setLogsPage] = useState(1);
+  const [logsPageSize, setLogsPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const logsListRef = useRef<HTMLDivElement>(null);
   const [logsAccountFilter, setLogsAccountFilter] = useState("");
   const [logsStatusFilter, setLogsStatusFilter] = useState("");
   const [logsPhotoSearch, setLogsPhotoSearch] = useState("");
@@ -160,10 +167,11 @@ export function CreatorVisibilityPage() {
   }, [brandFilterId, showToast]);
 
   const loadLogs = useCallback(async () => {
+    setLogsLoading(true);
     try {
       const params: Record<string, string | number> = {
         page: logsPage,
-        page_size: 20,
+        page_size: logsPageSize,
       };
       if (brandFilterId !== null) params.brand_id = brandFilterId;
       if (logsAccountFilter) params.creator_account_id = Number(logsAccountFilter);
@@ -178,8 +186,10 @@ export function CreatorVisibilityPage() {
       setLogsTotal(parsed.total);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "加载操作记录失败", "error");
+    } finally {
+      setLogsLoading(false);
     }
-  }, [brandFilterId, logsAccountFilter, logsPage, logsPhotoSearch, logsStatusFilter, showToast]);
+  }, [brandFilterId, logsAccountFilter, logsPage, logsPageSize, logsPhotoSearch, logsStatusFilter, showToast]);
 
   useEffect(() => {
     void loadAccounts();
@@ -256,14 +266,13 @@ export function CreatorVisibilityPage() {
       const params: Record<string, string | number> = {
         creator_account_id: acc.id,
         days: espDays,
-        page_num: espPage,
-        page_size: 20,
       };
       if (espSourceFilter) params.photo_source = espSourceFilter;
       if (espQuery.trim()) params.query_value = espQuery.trim();
-      const res = await api.get<VisibilityEspVideoListResponse>(
-        "/api/v1/visibility/esp-videos",
-        params
+      const res = await videoLibraryPage(espPage, espPageSize, (pageNum, size) =>
+        api.get<VisibilityEspVideoListResponse>("/api/v1/visibility/esp-videos", {
+          ...params, page_num: pageNum, page_size: size,
+        })
       );
       setEspVideos(res.items || []);
       setEspTotal(res.total || 0);
@@ -274,7 +283,7 @@ export function CreatorVisibilityPage() {
     } finally {
       setEspLoading(false);
     }
-  }, [accounts, espDays, espPage, espQuery, espSourceFilter, selectedAccountId]);
+  }, [accounts, espDays, espPage, espPageSize, espQuery, espSourceFilter, selectedAccountId]);
 
   useEffect(() => {
     if (pickerTab === "esp") {
@@ -421,8 +430,6 @@ export function CreatorVisibilityPage() {
   };
 
   const showAllBrandsPill = isSuperAdmin || brands.length > 1;
-  const espTotalPages = Math.max(1, Math.ceil(espTotal / 20));
-  const logsTotalPages = Math.max(1, Math.ceil(logsTotal / 20));
 
   return (
     <div className="space-y-6">
@@ -735,7 +742,7 @@ export function CreatorVisibilityPage() {
                 data-tour="visibility-table"
                 className="rounded-xl border border-[var(--border-subtle)] overflow-hidden"
               >
-                <div className="overflow-x-auto max-h-[420px]">
+                <div ref={espListRef} className="overflow-x-auto max-h-[420px]">
                   <table className="w-full text-left border-collapse">
                     <thead className="sticky top-0 z-10 bg-[var(--modal-bg)]">
                       <tr className="theme-table-head text-xs">
@@ -850,41 +857,19 @@ export function CreatorVisibilityPage() {
                   </table>
                 </div>
 
-                {/* Pagination */}
-                <div className="flex items-center justify-between px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--surface-inset)] text-xs text-[var(--text-muted)]">
-                  <div className="flex items-center gap-3">
-                    <span>共 {espTotal} 条</span>
-                    {selectedEspIds.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedEspIds([])}
-                        className="text-[var(--accent-1)] hover:underline cursor-pointer"
-                      >
-                        清空已选 ({selectedEspIds.length})
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-end gap-2 px-3 py-2 border-t border-[var(--border-subtle)]">
+                  {selectedEspIds.length > 0 && (
                     <button
                       type="button"
-                      disabled={espPage <= 1 || espLoading}
-                      onClick={() => setEspPage((p) => Math.max(1, p - 1))}
-                      className="px-2 py-1 rounded theme-btn-secondary disabled:opacity-40 cursor-pointer"
+                      onClick={() => setSelectedEspIds([])}
+                      className="mr-auto text-xs text-[var(--accent-1)] hover:underline cursor-pointer"
                     >
-                      上一页
+                      清空已选 ({selectedEspIds.length})
                     </button>
-                    <span>
-                      第 {espPage} / {espTotalPages} 页
-                    </span>
-                    <button
-                      type="button"
-                      disabled={espPage >= espTotalPages || espLoading}
-                      onClick={() => setEspPage((p) => p + 1)}
-                      className="px-2 py-1 rounded theme-btn-secondary disabled:opacity-40 cursor-pointer"
-                    >
-                      下一页
-                    </button>
-                  </div>
+                  )}
+                  <Pagination name="可见性视频" inline showTotal scrollRef={espListRef}
+                    page={espPage} pageSize={espPageSize} total={espTotal} loading={espLoading}
+                    onChange={(next, size) => { setEspPage(next); setEspPageSize(size); }} />
                 </div>
               </div>
             )}
@@ -987,9 +972,9 @@ export function CreatorVisibilityPage() {
             />
           </div>
         </div>
-        <div className="overflow-x-auto">
+        <div ref={logsListRef} className="max-h-[60vh] overflow-auto">
           <table className="w-full text-left border-collapse">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-[var(--modal-bg)]">
               <tr className="theme-table-head text-xs">
                 <th className="py-3 px-4 whitespace-nowrap">时间</th>
                 <th className="py-3 px-4 whitespace-nowrap">品牌</th>
@@ -1070,30 +1055,11 @@ export function CreatorVisibilityPage() {
             </tbody>
           </table>
         </div>
-        {logsTotal > 20 && (
-          <div className="flex items-center justify-between px-4 py-3 border-t border-[var(--border-subtle)] text-xs text-[var(--text-muted)]">
-            <span>共 {logsTotal} 条记录</span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={logsPage <= 1}
-                onClick={() => setLogsPage((p) => Math.max(1, p - 1))}
-                className="px-2.5 py-1 rounded theme-btn-secondary disabled:opacity-40 cursor-pointer"
-              >
-                上一页
-              </button>
-              <span>
-                第 {logsPage} / {logsTotalPages} 页
-              </span>
-              <button
-                type="button"
-                disabled={logsPage >= logsTotalPages}
-                onClick={() => setLogsPage((p) => p + 1)}
-                className="px-2.5 py-1 rounded theme-btn-secondary disabled:opacity-40 cursor-pointer"
-              >
-                下一页
-              </button>
-            </div>
+        {logsTotal > 0 && (
+          <div className="px-3 py-2 border-t border-[var(--border-subtle)]">
+            <Pagination name="操作记录" inline showTotal scrollRef={logsListRef}
+              page={logsPage} pageSize={logsPageSize} total={logsTotal} loading={logsLoading}
+              onChange={(next, size) => { setLogsPage(next); setLogsPageSize(size); }} />
           </div>
         )}
       </GlassCard>
@@ -1229,31 +1195,25 @@ export function CreatorVisibilityPage() {
                   </div>
                 )}
 
-                <div className="flex justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={deleting}
-                    onClick={() => setPreviewOpen(false)}
-                    className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-                  >
+                <ModalActions>
+                  <ModalButton disabled={deleting} onClick={() => setPreviewOpen(false)}>
                     取消
-                  </button>
-                  <button
-                    type="button"
+                  </ModalButton>
+                  <ModalButton
+                    variant="danger"
                     disabled={
                       deleting ||
                       previewData.executable_count <= 0 ||
                       Number(confirmCountInput.trim()) !== previewData.executable_count
                     }
                     onClick={() => void handleConfirmBatchDelete()}
-                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl border badge-rose font-semibold text-sm disabled:opacity-45 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                     {deleting
                       ? "正在限速执行删除..."
                       : `确认永久删除（${previewData.executable_count} 条）`}
-                  </button>
-                </div>
+                  </ModalButton>
+                </ModalActions>
               </>
             ) : (
               <>
@@ -1314,15 +1274,11 @@ export function CreatorVisibilityPage() {
                   ))}
                 </div>
 
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewOpen(false)}
-                    className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold cursor-pointer"
-                  >
+                <ModalActions>
+                  <ModalButton variant="primary" onClick={() => setPreviewOpen(false)}>
                     完成
-                  </button>
-                </div>
+                  </ModalButton>
+                </ModalActions>
               </>
             )}
           </div>
@@ -1393,17 +1349,15 @@ export function CreatorVisibilityPage() {
             })}
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
+          <ModalActions>
+            <ModalButton
               disabled={deleteRecoverySubmitting || selectedRecoveryLogIds.length === 0}
               onClick={() => void handleConfirmDeleteRecovery(true)}
-              className="px-3.5 py-2 rounded-xl theme-btn-secondary cursor-pointer disabled:opacity-50"
             >
               忽略所选
-            </button>
-            <button
-              type="button"
+            </ModalButton>
+            <ModalButton
+              variant="primary"
               disabled={
                 deleteRecoverySubmitting ||
                 selectedRecoveryLogIds.length === 0 ||
@@ -1412,11 +1366,10 @@ export function CreatorVisibilityPage() {
                   .some((it) => !it.account_active)
               }
               onClick={() => void handleConfirmDeleteRecovery(false)}
-              className="px-4 py-2 rounded-xl theme-btn-primary font-semibold cursor-pointer disabled:opacity-50"
             >
               {deleteRecoverySubmitting ? "补删中..." : "确认补删"}
-            </button>
-          </div>
+            </ModalButton>
+          </ModalActions>
         </div>
       </Modal>
     </div>

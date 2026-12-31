@@ -15,6 +15,7 @@ from sqlalchemy import select
 from app.models import ClipAsset, ClipLibraryMedia, ClipSource
 from app.services import clip_engine as engine
 from app.services.clip_lab_storage import media_path
+from app.services.clip_clean import SAVED_ENGINES
 
 _render_slots = BoundedSemaphore(3)
 
@@ -42,8 +43,12 @@ def stamp(path: Path) -> str:
 
 
 def clock(info):
-    tb = Fraction(*info["time_base"])
-    return [float((p - info["frame_pts"][0]) * tb * 1000)
+    # Keep integer precision until the final division, without allocating two
+    # Fraction objects per frame for every donor in an editing plan.
+    numerator, denominator = info["time_base"]
+    scale = numerator * 1000
+    first = info["frame_pts"][0]
+    return [(p - first) * scale / denominator
             for p in [*info["frame_pts"], info["end_pts"]]]
 
 
@@ -122,10 +127,11 @@ def shot_file(job, source, revision, bounds, times, known):
 
 def clean_files(job, source, revision, bounds, times, protected, known, errors):
     """Reject the whole manifest on inconsistent mapping, isolate individual broken files."""
-    from app.services.clip_volcengine import ENGINE
+    expected_engine = SAVED_ENGINES.get(job.kind)
 
     data = job.result
-    if (not isinstance(data, dict) or "shot" not in data or data.get("engine") != ENGINE
+    if (not isinstance(data, dict) or "shot" not in data or not expected_engine
+            or data.get("engine") != expected_engine
             or type(data.get("count")) is not int or not isinstance(data.get("root"), str)):
         raise ValueError("缺少有效的去字幕成品记录")
     shot = data["shot"]
@@ -155,7 +161,7 @@ def clean_files(job, source, revision, bounds, times, protected, known, errors):
     meta = json.loads(manifest.read_bytes())
     kept = data.get("protected", [])
     if (not isinstance(meta, dict) or meta.get("source_id") != source.id
-            or meta.get("version") != revision.version or meta.get("engine") != ENGINE
+            or meta.get("version") != revision.version or meta.get("engine") != expected_engine
             or meta.get("frame_origin") != 0 or meta.get("range_convention") != "[start_frame, end_frame)"
             or meta.get("has_audio") is not sound or meta.get("cuts") != revision.cuts
             or meta.get("protected", []) != kept or not isinstance(meta.get("segments"), list)
@@ -212,8 +218,57 @@ def _combine(inputs, target, sound, preview):
                  "-bf", "0", "-movflags", "+faststart", str(target)])
 
 
-def render(db, asset: ClipAsset, source: ClipSource, mode: str) -> Path:
-    """Resolve only the chosen asset. Cache paths never contain user-controlled names."""
+def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str = "default") -> Path:
+    """Resolve only the chosen asset. Cache paths never contain user-controlled names.
+
+    When `edition == "original"`, render directly from `source.storage_key` over
+    `[asset.start_frame, asset.end_frame)` so operators can preview/export original
+    audio and captions even for assets whose default edition is clean + silent.
+    """
+    if edition == "original":
+        orig_path = media_path(source.storage_key)
+        if not orig_path.is_file():
+            raise ValueError("原片文件缺失")
+        orig_stamp = stamp(orig_path)
+        a, b = int(asset.start_frame), int(asset.end_frame)
+        if not (0 <= a < b):
+            raise ValueError("素材区间异常")
+        token = hashlib.sha256(json.dumps(["orig", asset.revision_id, orig_stamp, a, b]).encode()).hexdigest()[:24]
+        ext = "jpg" if mode == "cover" else "mp4"
+        dest = media_path(f"Cache/library/{asset.id}/{token}-{mode}-orig.{ext}")
+        work = source.work_key
+        db.commit()
+        if dest.is_file() and dest.stat().st_size:
+            return dest
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with _render_slots, TemporaryDirectory(dir=dest.parent) as tmp:
+            if dest.is_file() and dest.stat().st_size:
+                return dest
+            output = Path(tmp) / dest.name
+            info = engine._load_index(media_path(work))
+            if mode == "cover":
+                import cv2
+                import numpy as np
+                raw_jpg = engine._get_jpeg(orig_path, info, a)
+                arr = np.frombuffer(raw_jpg, dtype=np.uint8)
+                img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                if img is not None:
+                    h, w = img.shape[:2]
+                    scale = min(1.0, 360.0 / max(1, max(h, w)))
+                    if scale < 1.0:
+                        img = cv2.resize(img, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
+                    ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                    output.write_bytes(bytes(enc) if ok else raw_jpg)
+                else:
+                    output.write_bytes(raw_jpg)
+            else:
+                engine._encode(orig_path, info, a, b, output, preview=mode == "preview")
+            if not output.is_file() or not output.stat().st_size:
+                raise ValueError("生成原声原画素材失败")
+            if not dest.exists():
+                output.replace(dest)
+        return dest
+
     files = {m.id: m for m in db.scalars(select(ClipLibraryMedia).where(
         ClipLibraryMedia.source_id == source.id,
         ClipLibraryMedia.id.in_({s[0] for s in asset.slices})))}
@@ -233,6 +288,7 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str) -> Path:
         mid, a, b = asset.slices[0]
         if (a, b) == (files[mid].start_frame, files[mid].end_frame):
             return inputs[0][0]
+    asset_is_original = len(inputs) == 1 and files[asset.slices[0][0]].storage_key == source.storage_key
     version = 2 if mode == "cover" else 1
     token = hashlib.sha256(json.dumps([version, asset.revision_id, identity]).encode()).hexdigest()[:24]
     ext = "jpg" if mode == "cover" else "mp4"
@@ -250,27 +306,50 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str) -> Path:
         times = clock(info)
         if mode == "cover":
             path, start, _ = inputs[0]
-            # Match the preview's first decoded frame, even for VFR and nonzero slice offsets.
-            engine._run([engine._tool("ffmpeg"), "-v", "error", "-nostdin", *engine._INPUT_OPTIONS,
-                         "-i", str(path), "-an", "-vf", f"trim=start_frame={start},setpts=PTS-STARTPTS,"
-                         "scale=360:360:force_original_aspect_ratio=decrease", "-frames:v", "1", str(output)])
+            if len(inputs) == 1 and asset_is_original:
+                import cv2
+                import numpy as np
+                raw_jpg = engine._get_jpeg(path, info, start)
+                arr = np.frombuffer(raw_jpg, dtype=np.uint8)
+                img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                if img is not None:
+                    h, w = img.shape[:2]
+                    scale = min(1.0, 360.0 / max(1, max(h, w)))
+                    if scale < 1.0:
+                        img = cv2.resize(img, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
+                    ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                    if ok:
+                        output.write_bytes(bytes(enc))
+                    else:
+                        output.write_bytes(raw_jpg)
+                else:
+                    output.write_bytes(raw_jpg)
+            else:
+                # Match the preview's first decoded frame, even for VFR and nonzero slice offsets.
+                engine._run([engine._tool("ffmpeg"), "-v", "error", "-nostdin", *engine._INPUT_OPTIONS,
+                             "-i", str(path), "-an", "-vf", f"trim=start_frame={start},setpts=PTS-STARTPTS,"
+                             "scale=360:360:force_original_aspect_ratio=decrease", "-frames:v", "1", str(output)])
         else:
             expected = [0.]
             for _, start, end in slices:
                 offset = expected[-1] - times[start]
                 expected.extend(t + offset for t in times[start + 1:end + 1])
-            # A library shot can be silent even when the source and the parent KOL have audio.
-            tracks = {_published_index(path, stamp(path))["has_audio"] for path, _, _ in inputs}
-            if len(tracks) != 1:
-                raise ValueError("组合不能混用原声和无声文件")
-            sound = tracks.pop()
-            if len(inputs) == 1:
+            if len(inputs) == 1 and asset_is_original:
                 path, start, end = inputs[0]
-                engine._encode(path, _published_index(path, identity[0][1]), start, end, output,
-                               preview=mode == "preview")
+                engine._encode(path, info, start, end, output, preview=mode == "preview")
             else:
-                _combine(inputs, output, sound, mode == "preview")
-            verify(output, expected, sound)
+                # A library shot can be silent even when the source and the parent KOL have audio.
+                tracks = {_published_index(path, stamp(path))["has_audio"] for path, _, _ in inputs}
+                if len(tracks) != 1:
+                    raise ValueError("组合不能混用原声和无声文件")
+                sound = tracks.pop()
+                if len(inputs) == 1:
+                    path, start, end = inputs[0]
+                    engine._encode(path, _published_index(path, identity[0][1]), start, end, output,
+                                   preview=mode == "preview")
+                else:
+                    _combine(inputs, output, sound, mode == "preview")
+                verify(output, expected, sound)
         if not output.is_file() or not output.stat().st_size:
             raise ValueError("生成素材失败")
         if not dest.exists():

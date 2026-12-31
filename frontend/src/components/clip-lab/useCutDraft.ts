@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clipApi, type ClipDetail } from "@/lib/clipLab";
 import { sameCuts } from "./reviewClock";
+import { useSaveFeedback } from "./useSaveFeedback";
 
 interface Edit {
   cuts: number[];
@@ -11,6 +12,7 @@ export function useCutDraft(source: ClipDetail) {
   const [saved, setSaved] = useState(source);
   const [cuts, setCuts] = useState(source.cuts);
   const [saving, setSaving] = useState(false);
+  const { justSaved, markSaved, clearSaved } = useSaveFeedback();
   const [problem, setProblem] = useState("");
   const [conflict, setConflict] = useState(false);
   const failed = useRef(false);
@@ -23,6 +25,7 @@ export function useCutDraft(source: ClipDetail) {
 
   function edit(next: number[], select: number | null) {
     if (sameCuts(next, desired.current)) return;
+    clearSaved();
     undo.current.push({ cuts: desired.current, select });
     if (undo.current.length > 100) undo.current.shift();
     redo.current = [];
@@ -33,6 +36,7 @@ export function useCutDraft(source: ClipDetail) {
   function history(forward: boolean, select: number | null) {
     const previous = (forward ? redo : undo).current.pop();
     if (!previous) return;
+    clearSaved();
     (forward ? undo : redo).current.push({ cuts: desired.current, select });
     desired.current = previous.cuts;
     setCuts(previous.cuts);
@@ -47,10 +51,12 @@ export function useCutDraft(source: ClipDetail) {
     if (sameCuts(desired.current, base.cuts) && (!confirm || base.confirmed)) {
       failed.current = false;
       setProblem("");
+      if (!confirm) markSaved();
       return base;
     }
     const task = clipApi.saveCuts(base.id, desired.current, base.version, confirm);
     pending.current = task;
+    clearSaved();
     setSaving(true);
     setProblem("");
     try {
@@ -58,6 +64,7 @@ export function useCutDraft(source: ClipDetail) {
       failed.current = false;
       server.current = response;
       setSaved(response);
+      if (!confirm && sameCuts(desired.current, response.cuts)) markSaved();
       return response;
     } catch (error) {
       failed.current = true;
@@ -72,7 +79,7 @@ export function useCutDraft(source: ClipDetail) {
       pending.current = null;
       setSaving(false);
     }
-  }, []);
+  }, [markSaved, clearSaved]);
 
   useEffect(() => {
     if (!dirty || saving || problem) return;
@@ -97,7 +104,7 @@ export function useCutDraft(source: ClipDetail) {
   }, [save]);
 
   return {
-    saved, cuts, saving, dirty, problem, conflict, edit, history, save,
+    saved, cuts, saving, justSaved, dirty, problem, conflict, edit, history, save,
     canUndo: undo.current.length > 0, canRedo: redo.current.length > 0,
   };
 }

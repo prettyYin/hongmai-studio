@@ -23,7 +23,7 @@ class ClipEngineError(RuntimeError):
     """A media or tool failure suitable for display in the job details."""
 
 
-ENGINE = "opencv-grid-v1"
+ENGINE = "v1.0-multimodal"
 RESIDUAL_FRAMES = 3
 # Do not let uploaded playlists or concatenation instructions open other inputs.
 _INPUT_OPTIONS = [
@@ -304,25 +304,76 @@ def _encode(source: Path, info: dict, start: int, end: int, target: Path, *, pre
     raise ClipEngineError(f"第 {start} 至 {end-1} 帧的导出数量不符，已停止发布。")
 
 
+def propose_cut_candidates(
+    source: Path, info: dict, *, progress: Callable[[int], None] | None = None,
+) -> tuple[list[dict], dict]:
+    """High-recall candidate cut proposer (delegates FP filtering & recovery to Stage A VLM)."""
+    cuts, trace = _detect(source, info, progress)
+    scores = trace.get("scores") or []
+    area_valid = trace.get("area_valid") or []
+    candidates: list[dict] = []
+    seen: set[int] = set()
+
+    # Keep detector peaks first
+    for f in cuts:
+        if 0 < f < info["frame_count"]:
+            seen.add(f)
+            candidates.append({
+                "frame": int(f),
+                "score": round(float(scores[f]) if f < len(scores) else 30.0, 2),
+                "source": "peak",
+            })
+
+    # Add softer peaks (>= 16) spaced >= 6 frames apart for higher recall on subtle cuts
+    for i in range(1, len(scores)):
+        if i in seen or i >= info["frame_count"]:
+            continue
+        sc = float(scores[i])
+        valid = bool(area_valid[i]) if i < len(area_valid) else True
+        if valid and sc >= 16.0:
+            prev_sc = float(scores[i - 1]) if i > 0 else 0.0
+            next_sc = float(scores[i + 1]) if i + 1 < len(scores) else 0.0
+            if sc >= prev_sc and sc >= next_sc and all(abs(i - s) >= 6 for s in seen):
+                seen.add(i)
+                candidates.append({"frame": int(i), "score": round(sc, 2), "source": "soft_peak"})
+
+    candidates.sort(key=lambda c: c["frame"])
+    return candidates, trace
+
+
 def analyze(
     source: Path, work_dir: Path, *, progress: Callable[[int], None] | None = None,
 ) -> dict:
-    """Write playback assets and a full frame index, returning only summary fields."""
+    """Write playback assets, full frame index, and high-recall cut candidates."""
     if not source.is_file():
         raise ClipEngineError("源视频文件不存在。")
+    last_pct = 0
+    raw_progress = progress
+
+    def _mono_progress(value: int) -> None:
+        nonlocal last_pct
+        if raw_progress and value > last_pct:
+            last_pct = value
+            raw_progress(value)
+
+    progress = _mono_progress if raw_progress else None
     info = _index(source)
     if progress:
-        progress(25)
-    info["cuts"], info["detection"] = _detect(source, info, progress)
+        progress(20)
+    candidates, trace = propose_cut_candidates(source, info, progress=progress)
+    info["cuts"] = [c["frame"] for c in candidates if c["source"] == "peak"]
+    info["candidates"] = candidates
+    info["detection"] = trace
+    info["engine"] = ENGINE
     work_dir.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="analyze-", dir=work_dir) as name:
         temporary = Path(name)
         (temporary / "cover.jpg").write_bytes(_get_jpeg(source, info, 0))
         if progress:
-            progress(70)
+            progress(45)
         _encode(source, info, 0, info["frame_count"], temporary / "preview.mp4", preview=True)
         if progress:
-            progress(90)
+            progress(55)
         (temporary / "index.json").write_text(json.dumps(info, separators=(",", ":")), encoding="utf-8")
         for filename in ("preview.mp4", "cover.jpg", "index.json"):
             (temporary / filename).replace(work_dir / filename)

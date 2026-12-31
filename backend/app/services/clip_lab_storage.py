@@ -58,11 +58,11 @@ def write_part(upload: ClipUpload, part: int, file: UploadFile) -> None:
     if upload.source_id is not None:
         raise HTTPException(409, "上传已经完成")
     if not 0 <= part < _parts_count(upload):
-        raise HTTPException(400, "分块序号越界")
+        raise HTTPException(400, "视频上传进度异常，请重新上传")
     expected = min(CHUNK_SIZE, upload.size_bytes - part * CHUNK_SIZE)
     data = file.file.read(expected + 1)
     if len(data) != expected:
-        raise HTTPException(400, f"分块长度不符，应为 {expected} 字节")
+        raise HTTPException(400, "部分视频数据上传不完整，请重新上传")
     folder = _upload_dir(upload)
     dest = folder / f"{part}.part"
     tmp = folder / f"{uuid4().hex}.tmp"
@@ -77,9 +77,9 @@ def write_part(upload: ClipUpload, part: int, file: UploadFile) -> None:
                 os.link(tmp, dest)
         except FileExistsError:
             if dest.read_bytes() != data:
-                raise HTTPException(409, "分块内容与已上传的数据不一致，请重新选择原文件")
+                raise HTTPException(409, "当前文件与已上传的内容不一致，请重新选择原文件")
     except OSError as exc:
-        raise HTTPException(507, "分块写入失败，请检查媒体目录权限和可用空间") from exc
+        raise HTTPException(507, "无法保存上传的视频，请联系管理员检查存储空间和权限") from exc
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -113,9 +113,9 @@ def _merge(upload: ClipUpload, target: Path) -> str:
                 with part.open("rb") as stream:
                     data = stream.read(CHUNK_SIZE + 1)
             except FileNotFoundError as exc:
-                raise HTTPException(409, f"未收到第 {n + 1} 块，请续传") from exc
+                raise HTTPException(409, "视频上传不完整，请继续上传") from exc
             if len(data) != min(CHUNK_SIZE, upload.size_bytes - n * CHUNK_SIZE):
-                raise HTTPException(409, "分块已损坏，请重新上传")
+                raise HTTPException(409, "部分视频数据上传失败，请重新上传")
             digest.update(data)
             out.write(data)
         out.flush()
@@ -141,6 +141,7 @@ def finish_upload(db: Session, upload: ClipUpload) -> ClipUploaded:
         if not source:
             source = ClipSource(
                 destination=upload.destination,
+                platform_code=(getattr(upload, "platform_code", None) or "kuaishou"),
                 brand_id=upload.brand_id,
                 spu_id=upload.spu_id,
                 original_name=upload.original_name,

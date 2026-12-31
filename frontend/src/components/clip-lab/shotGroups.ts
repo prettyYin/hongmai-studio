@@ -43,7 +43,7 @@ export function displayRows(segments: Segment[], groups: Fold[], actions: Fold[]
     const group = stack.at(-1);
     if (!group || group.expanded) {
       // A short flash stays in the retained audiovisual section, even when unfolded.
-      const retained = stack.some(g => g.kind === "interview" || g.kind === "promo");
+      const retained = stack.some(g => g.kind !== "action") || oneTakes.get(s.start) === s.end;
       rows.push({ ...s, excluded: s.excluded && !retained, shot, group, depth: stack.length,
         oneTake: oneTakes.get(s.start) === s.end });
     }

@@ -17,6 +17,7 @@ import numpy as np
 
 from app.config import BACKEND_DIR
 from app.services.clip_engine import ClipEngineError, _NO_WINDOW, _run, _tool
+from app.services.clip_thumbnails import _select
 
 LOG = logging.getLogger(__name__)
 RATE = 16000
@@ -153,7 +154,9 @@ def _scenes(preview: Path, bounds: list[int]) -> np.ndarray:
     # Select one frame per shot in presentation order. Exclude the title, lower
     # thirds and side margins. Small luma patches are scene cues, not face IDs.
     wanted = [(a + b - 1) // 2 for a, b in zip(bounds, bounds[1:])]
-    select = "+".join(f"eq(n\\,{n})" for n in wanted)
+    # A flat sum of frame predicates fails at FFmpeg's expression depth limit.
+    # Use the same bounded-depth selector as the thumbnail and visual passes.
+    select = _select(wanted)
     filters = f"select={select},crop=iw*0.76:ih*0.40:iw*0.12:ih*0.18,scale=16:16:flags=area"
     with TemporaryDirectory() as temp:
         script = Path(temp) / "scenes.txt"
@@ -168,7 +171,7 @@ def _scenes(preview: Path, bounds: list[int]) -> np.ndarray:
     return np.frombuffer(data, dtype=np.uint8).reshape(-1, 16, 16).astype(np.float32)
 
 
-def extract(preview: Path, bounds: list[int], times: list[float], progress):
+def extract(preview: Path, bounds: list[int], times: list[float], progress, *, enhanced=False):
     """times are in seconds, one per shot boundary including both endpoints."""
     models = Path(os.environ.get("CLIP_VOICE_MODELS", DEFAULT_MODELS))
     if not all((models / name).is_file() for name in (CAM, ERES, "silero_vad.onnx")):
@@ -191,7 +194,25 @@ def extract(preview: Path, bounds: list[int], times: list[float], progress):
         # The second, slower model only runs on plausible speaker transitions.
         secondary = _score(samples, models / ERES, [t for t in points if primary[t] < 0.62])
         progress(55)
-        transcript = _transcript(audio)
+        try:
+            from app.services import clip_local_speech as local
+        except ImportError:
+            local = None
+        if enhanced and local is not None and local.sense_ready():
+            transcript = []
+            for piece in local.sense(samples, list(local.windows(samples))):
+                pending = []
+                for char, a, b in piece["tokens"]:
+                    if not pending:
+                        start = a
+                    pending.append(char)
+                    if char in "，。！？" or b >= piece["end_ms"] or len(pending) >= 28:
+                        transcript.append((start/1000, b/1000, "".join(pending)))
+                        pending = []
+                if pending:
+                    transcript.append((start/1000, b/1000, "".join(pending)))
+        else:
+            transcript = _transcript(audio)
         progress(85)
     scenes = _scenes(preview, bounds)
     progress(95)

@@ -36,7 +36,7 @@ def _clock_expr(times, start=0):
             f"{_clock_expr(times[mid:], start+mid)})")
 
 
-def _soundtrack(graph, parts):
+def _soundtrack(graph, parts, *, dub=False):
     # Preserve contiguous speech across local edits. Only whole inserts
     # switch the source. Cut against sample time, without changing speed.
     pins = []
@@ -53,10 +53,11 @@ def _soundtrack(graph, parts):
             expr += f",afade=t=out:st={seconds-fade:.7f}:d={fade:.7f}"
         graph.append(f"{pin}{expr},aformat=sample_rates=48000:channel_layouts=stereo[voice{n}]")
         pins.append(f"[voice{n}]")
-    graph.append("".join(pins) + f"concat=n={len(parts)}:v=0:a=1,asplit=2[audio0][audio1]")
+    target = "[bed]" if dub else ",asplit=2[audio0][audio1]"
+    graph.append("".join(pins) + f"concat=n={len(parts)}:v=0:a=1"+target)
 
 
-def render(source, plan, clips, output, preview, progress, *, main=None):
+def render(source, plan, clips, output, preview, progress, *, main=None, inputs=None, result=None):
     info = engine._load_index(media_path(source.work_key))
     path = media_path(source.storage_key)
     clock = media.clock(info)
@@ -66,9 +67,13 @@ def render(source, plan, clips, output, preview, progress, *, main=None):
     graph, pins, keep, expected = [], [], [], []
     pieces = {c["at"]: c["files"] for c in clips}
     painted, captions = {}, False
+    edits = (result or {}).get("dialogue", {})
     if main is not None:
         from app.services import clip_captions
-        painted, captions = clip_captions.prepare(main, plan, clips, output.parent, w, h, progress)
+        painted, captions = clip_captions.prepare(main, plan, clips, output.parent, w, h, progress, edited=edits)
+    if edits:
+        from app.services import clip_dub_render
+        tracks, overlays, patches = clip_dub_render.build(inputs, plan, result, output.parent, w, h)
     shift, voice, sound_start = 0., [], 0
     for row in plan.positions:
         a, b, v = row.start_frame, row.end_frame, row.replacement
@@ -127,7 +132,7 @@ def render(source, plan, clips, output, preview, progress, *, main=None):
         if whole:
             shift += v.duration_ms - (clock[b]-clock[a])
     expected.append(clock[-1]+shift)
-    if not pins or any(a >= b for a, b in zip(expected, expected[1:])):
+    if (not pins and not edits) or any(a >= b for a, b in zip(expected, expected[1:])):
         raise ValueError("替换时间范围不完整，请重新匹配")
     if keep:
         expr = "+".join(f"between(n,{a},{b-1})" for a, b, _ in keep)
@@ -138,7 +143,12 @@ def render(source, plan, clips, output, preview, progress, *, main=None):
         pins.append("[original]")
     # Interleave by absolute PTS. concat would guess segment durations at VFR cut points.
     combine = f"interleave=n={len(pins)}:duration=longest" if len(pins) > 1 else "null"
-    graph.append("".join(pins) + combine + ",split[master][small]")
+    graph.append("".join(pins) + combine + ("[timeline]" if edits else ",split[master][small]"))
+    if edits:
+        n = clip_dub_render.video(graph, source_args, 1+sum(len(p) for p in pieces.values()), overlays, patches, base)
+        if not voice:
+            voice.append((0, info, 0, info["frame_count"]))
+            sound_start = info["frame_count"]
     scale = "scale=960:960:force_original_aspect_ratio=decrease:force_divisible_by=2" if max(w, h) > 960 else "null"
     graph.append(f"[small]{scale}[proxy]")
     sound = info["has_audio"]
@@ -146,8 +156,12 @@ def render(source, plan, clips, output, preview, progress, *, main=None):
         if sound_start < info["frame_count"]:
             voice.append((0, info, sound_start, info["frame_count"]))
         sound = any(item["has_audio"] for _, item, _, _ in voice)
+        if not sound and edits:
+            raise ValueError("当前画面缺少可用音轨，无法应用配音")
         if sound:
-            _soundtrack(graph, voice)
+            _soundtrack(graph, voice, dub=bool(edits))
+            if edits:
+                clip_dub_render.audio(graph, source_args, n, tracks, output.parent, expected[-1])
         audio, copied_seconds = ["-an"], None
     else:
         audio, copied_seconds = _audio(path, info)
@@ -186,7 +200,8 @@ def process(job_id, progress):
     root.mkdir(parents=True)
     with TemporaryDirectory(dir=root) as temp:
         full, proxy = Path(temp) / "movie.mp4", Path(temp) / "preview.mp4"
-        count = render(source, plan, result["inputs"]["clips"], full, proxy, progress, main=inputs.main)
+        count = render(source, plan, result["inputs"]["clips"], full, proxy, progress, main=inputs.main,
+                       inputs=inputs, result=result)
         with database.SessionLocal() as db:
             clip_remix.validate(db, db.get(ClipJob, job_id))
         for file in (full, proxy):

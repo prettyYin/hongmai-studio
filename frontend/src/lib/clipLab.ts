@@ -1,12 +1,17 @@
 import { api, apiRequest } from "@/lib/api";
+import type { V1Summary } from "@/lib/clipFramework";
 import type { PaginatedResponse } from "@/types/api";
 
 export interface ClipSource {
   id: number
+  framework_enabled?: boolean
+  cover_version: number
   brand_id: number
   spu_id: number
   brand_name: string
+  brand_color?: string | null
   spu_name: string
+  platform_code?: string
   original_name: string
   size_bytes: number
   created_at: string
@@ -23,8 +28,37 @@ export interface ClipSource {
   has_audio: boolean
   segment_count: number
   confirmed: boolean
+  engine?: string
+  v1_summary?: V1Summary | null
+}
+export interface AiEngineConfig {
+  provider: "ark" | "gemini" | "openai_compat"
+  base_url: string
+  model: string
+  api_key_configured: boolean
+  api_key_masked: string
+  timeout_seconds: number
+  source: string
+  mediakit_endpoint?: string
+  mediakit_configured?: boolean
+  mediakit_key_masked?: string
+  mediakit_source?: string
+}
+export interface MediaKitTestResult {
+  ok: boolean
+  endpoint: string
+  elapsed_ms: number
+  http_status: number
+}
+export interface AiEngineTestResult {
+  ok: boolean
+  provider: string
+  model: string
+  elapsed_ms: number
+  sample_response?: Record<string, unknown>
 }
 export interface ClipDetail extends ClipSource {
+  review_batch?: { source_id: number; version: number; confirmed: boolean }[]
   can_review: boolean
   engine: string
   script_enabled: boolean
@@ -50,6 +84,7 @@ export interface ScriptLine {
   edit: string | null;
 }
 export interface ClipScript {
+  groups_pending?: boolean;
   job_id: number;
   status: ClipSource["status"];
   progress: number;
@@ -65,12 +100,6 @@ export interface ClipExport {
   progress:number
   error:string|null
 }
-export type VolcService = "ark" | "mediakit";
-export interface VolcKeyStatus {
-  configured: boolean;
-  verified_at: string | null;
-  seed_visible: boolean | null;
-}
 export interface CleanTrial {
   engine: "propainter";
   shot: number;
@@ -83,20 +112,15 @@ export interface CleanTrial {
   times: { inference: number; total: number };
   device: string | null;
   peak_mib: number | null;
-  reference: CloudJob | null;
 }
-export interface CloudJob extends ClipExport {
-  timing: { duration_s: number | null; cloud_s: number | null; total_s: number | null } | null;
+export interface CleanTask extends ClipExport {
   shot: number | null;
   count: number;
-  resume: boolean;
-  blocked: boolean;
 }
 export interface CleanJob {
   originals: OriginalRange[];
   version: number;
-  configured: boolean;
-  jobs: CloudJob[];
+  jobs: CleanTask[];
   trial: CleanTrial | null;
 }
 export type GroupCategory = "person" | "celebrity" | "creator" | "exclude";
@@ -107,7 +131,7 @@ export interface ShotRange {
   last_shot: number;
 }
 export interface OriginalRange extends ShotRange {
-  kind: "one_take" | "kol" | "interview" | "promo";
+  kind: "narration" | "one_take" | "kol" | "interview" | "promo" | "drama";
 }
 export interface OriginalItem extends OriginalRange {
   source_id: number;
@@ -140,7 +164,7 @@ export interface Recommendations {
   stale: boolean;
   editable: boolean;
   one_takes: ShotRange[];
-  sections: (ShotRange & { kind: "interview" | "promo" })[];
+  sections: (ShotRange & { kind: "kol" | "interview" | "promo" })[];
   groups: Recommendation[];
   actions: (ShotRange & { parts?: ShotRange[] })[];
 }
@@ -168,7 +192,9 @@ export const clipApi = {
   filters: (signal?: AbortSignal) => apiRequest<ClipFilters>(path + "/filters", { signal }),
   list: (params: Record<string, number | string | undefined>, signal?: AbortSignal) =>
     apiRequest<PaginatedResponse<ClipSource>>(`${path}/sources`, { params, signal }),
-  detail: (id: number) => api.get<ClipDetail>(source(id)),
+  detail: (id: number, signal?: AbortSignal) => apiRequest<ClipDetail>(source(id), { signal }),
+  releaseBatch: (id: number, versions: Record<number, number>) =>
+    api.post<{ queued: number }>(source(id) + "/review-batch/release", { versions }),
   script: (id: number, signal?: AbortSignal) =>
     apiRequest<ClipScript>(source(id) + "/script", { signal }),
   retryScript: (id: number) => api.post<ClipScript>(source(id) + "/script/retry"),
@@ -200,21 +226,17 @@ export const clipApi = {
     api.patch<Recommendations>(source(id) + "/recommendations/label", {
       version, start_frame: group.start_frame, end_frame: group.end_frame, category, person,
     }),
-  preview: (id: number, signal?: AbortSignal) => binary(`${source(id)}/preview`, signal),
-  volcStatus: (service: VolcService) => api.get<VolcKeyStatus>(`${path}/volcengine/keys/${service}`),
-  volcVerify: (service: VolcService, key?: string) =>
-    api.put<VolcKeyStatus>(`${path}/volcengine/keys/${service}`, key ? { key } : null),
-  volcClear: (service: VolcService) => api.delete<VolcKeyStatus>(`${path}/volcengine/keys/${service}`),
   cleanStatus: (id: number, signal: AbortSignal) =>
     apiRequest<CleanJob>(source(id) + "/clean", { signal }),
   startClean: (id: number, version: number, shot: number | null) =>
-    api.post<CloudJob>(source(id) + "/clean", { version, shot, consent: "upload-to-mediakit" }),
+    api.post<CleanTask>(source(id) + "/clean", { version, shot }),
   cleanPreview: (job: number, signal: AbortSignal) => binary(`${path}/clean/${job}/preview`, signal),
   cleanTrial: (id: number, version: number, signal: AbortSignal) =>
     binary(`${source(id)}/clean/trial/${version}/shot`, signal),
   cleanFrame: (job: number, n: number, signal?: AbortSignal) => binary(`${path}/clean/${job}/frames/${n}`, signal),
   cleanDownload: (job: number, full: boolean) => binary(`${path}/clean/${job}/download?full=${full}`),
-  cover: (id: number, signal?: AbortSignal) => binary(`${source(id)}/cover`, signal),
+  cover: (id: number, signal?: AbortSignal) => binary(`${source(id)}/cover?card=true`, signal),
+  poster: (id: number, signal?: AbortSignal) => binary(`${source(id)}/cover?poster=true`, signal),
   thumbnailIndex: (id: number, signal?: AbortSignal) =>
     apiRequest<ThumbnailIndex | null>(source(id) + "/thumbnails", { signal }),
   thumbnailSheet: (id: number, page: number, signal?: AbortSignal) =>
@@ -226,8 +248,20 @@ export const clipApi = {
   exportStatus: (id: number) => api.get<ClipExport>(`${path}/exports/${id}`),
   downloadExport: (id: number) => binary(`${path}/exports/${id}/download`),
   retry: (id: number) => api.post(`${source(id)}/retry`),
-  beginUpload: (brand_id: number, spu_id: number, batch_id: string, file: File, destination: "benchmark" | "material") =>
-    api.post<UploadProgress>(`${path}/uploads`, { brand_id, spu_id, batch_id, destination, filename: file.name, size_bytes: file.size }),
+  reanalyze: (id: number) => api.post<ClipDetail>(`${source(id)}/reanalyze`),
+  taxonomy: () => api.get<Record<string, unknown>>(`${path}/taxonomy`),
+  getAiConfig: () => api.get<AiEngineConfig>(`${path}/ai-config`),
+  saveAiConfig: (body: { provider: string; base_url: string; model: string; api_key?: string; timeout_seconds?: number }) =>
+    api.put<AiEngineConfig>(`${path}/ai-config`, body),
+  testAiConfig: (body?: { provider?: string; base_url?: string; model?: string; api_key?: string; timeout_seconds?: number }) =>
+    api.post<AiEngineTestResult>(`${path}/ai-config/test`, body ?? {}),
+  testMediaKit: () => api.post<MediaKitTestResult>(`${path}/ai-config/test-mediakit`, {}),
+  beginUpload: (brand_id: number, spu_id: number, batch_id: string, file: File, destination: "benchmark" | "material", platform_code?: string) =>
+    api.post<UploadProgress>(`${path}/uploads`, {
+      brand_id, spu_id, batch_id, destination,
+      ...(platform_code ? { platform_code } : {}),
+      filename: file.name, size_bytes: file.size,
+    }),
   progress: (id: number) => api.get<UploadProgress>(`${path}/uploads/${id}`),
   uploadPart(id: number, n: number, blob: Blob) {
     const body = new FormData();

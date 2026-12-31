@@ -47,7 +47,7 @@ function Monitor({ preview, source, cut, unsaved, audio }: Pick<DeckProps, "prev
   return (
     <div ref={box} className="clip-monitor glass-panel rounded-2xl" hidden={looping && !playing}>
       <CleanMonitor source={source} preview={preview} cut={cut} unsaved={unsaved}>
-        <video ref={video} src={url || undefined} muted={muted || !!audio} preload="auto" playsInline
+        <video ref={video} src={url || undefined} muted={muted || !!audio} preload="metadata" playsInline
           aria-label="预览视频" onError={url ? onError : undefined} />
         {!playing && !looping && <SourceFrame frame={frame} mode="overlay" />}
       </CleanMonitor>
@@ -135,9 +135,7 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
   return (
     <GlassCard className="clip-shots overflow-hidden">
       <div className="clip-bar clip-shots-bar">
-        <h2>镜头列表 <span>{state.track.length}</span></h2>
-        {script.hasSpeech && <span className="clip-script-heading">口播稿</span>}
-        <span className="clip-format">{source.width} × {source.height} · {Number(source.fps.toFixed(2))} fps</span>
+        <h2 className="mr-auto">镜头 <span>{state.track.length}</span></h2>
         {(state.visibleGroups.length > 0 || !!state.data?.one_takes.length) &&
           <OriginalLibrary source={source} preview={preview} blocked={state.blocked} />}
         {script.controls}
@@ -188,7 +186,7 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
                   </button>
                 </div>
                 {script.ready && script.byRow[i].length > 0 && <ShotScript
-                  lines={script.byRow[i]} source={source} preview={preview} at={current ? at : undefined}
+                  lines={script.byRow[i]} source={source} preview={preview} at={at}
                   lastFrame={end - 1} detail={script.detail} edit={script.edit} loading={sound.loading} />}
               </div>
             </div>

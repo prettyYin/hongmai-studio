@@ -67,6 +67,16 @@ function findSample(frames: number[], frame: number, start: number, end: number)
   return after < end ? lo : -1;
 }
 
+function drawTile(el: HTMLCanvasElement, image: HTMLImageElement, index: number, columns: number, rows: number) {
+  const w = image.naturalWidth / columns;
+  const h = image.naturalHeight / rows;
+  const tile = index % (columns * rows);
+  el.width = w;
+  el.height = h;
+  el.getContext("2d")?.drawImage(image, tile % columns * w, Math.floor(tile / columns) * h,
+    w, h, 0, 0, w, h);
+}
+
 interface ThumbnailProps {
   frame: number;
   start: number;
@@ -87,14 +97,8 @@ export const ShotThumbnail = memo(function ShotThumbnail({ frame, start, end, ti
   useLayoutEffect(() => {
     const el = canvas.current;
     if (!el || !image) return;
-    const w = image.naturalWidth / columns;
-    const h = image.naturalHeight / rows;
-    const tile = index % capacity;
-    el.width = w;
-    el.height = h;
-    el.getContext("2d")?.drawImage(image, tile % columns * w, Math.floor(tile / columns) * h,
-      w, h, 0, 0, w, h);
-  }, [image, index, columns, rows, capacity]);
+    drawTile(el, image, index, columns, rows);
+  }, [image, index, columns, rows]);
 
   // A newly edited shot may be absent from the immutable sheets. Use the
   // same-shot sample underneath until the requested frame finishes decoding.

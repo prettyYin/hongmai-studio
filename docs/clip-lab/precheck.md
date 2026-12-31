@@ -1,4 +1,4 @@
-# 红脉工坊预审修复
+# 红擎预审修复
 
 入口在「业务中枢 → 预审修复」，页面路径为 `/clip-lab/precheck`。打开裂变成片预览，点击「送去预审」可按成片编号载入原始导出文件。播放器使用同版预览文件。也可直接拖入本机 MP4，或切到「文案预审」粘贴口播稿。
 
@@ -14,11 +14,34 @@
 
 ## 运行与边界
 
-- 复用红脉的登录和权限。访问需 `clip_lab:read`。本机上传需另有 `clip_lab:import` 或 `clip_lab:export`，生成需 `clip_lab:export`。每次读取库内成片都检查授权范围、任务状态和文件标记。
-- 完整视频经红脉后端本地处理。每次分析或渲染使用独立临时目录，不向第三方发送。无需变更数据库。单次上传上限 512 MB，最长 30 分钟，最长边 4096 像素。一次最多 60 项修改，换画面与换录音合计不超过 12 段，录音总计不超过 32 MB。反向代理请求体和超时仅为预审路径单独设置。
+- 复用红擎的登录和权限。访问需 `clip_lab:read`。本机上传需另有 `clip_lab:import` 或 `clip_lab:export`，生成需 `clip_lab:export`。每次读取库内成片都检查授权范围、任务状态和文件标记。
+- 完整视频经红擎后端本地处理。每次分析或渲染使用独立临时目录，不向第三方发送。无需变更数据库。单次上传上限 512 MB，最长 30 分钟，最长边 4096 像素。一次最多 60 项修改，换画面与换录音合计不超过 12 段，录音总计不超过 32 MB。反向代理请求体和超时仅为预审路径单独设置。
 - 需要带 libass、libx264 的 FFmpeg、FFprobe 和中文字体。沿用 `CLIP_FFMPEG`、`CLIP_FFPROBE` 和 `CLIP_WHISPER_ROOT`。Whisper 目录需包含 bin/whisper-cli 和 models/ggml-base.bin。Windows 使用 .exe。将 `CLIP_OCR_PYTHON` 指向装有 opencv-python、NumPy 和 rapidocr_onnxruntime 的 Python。缺少识别组件时会提示对应通道未检测。画面每 0.5 秒抽样一次，长片最多取 240 个时间点。
 - 后端在 backend 目录执行 `python -m pytest tests/test_clip_precheck.py`，前端在 frontend 目录执行 `node --test tests/precheck.test.mjs` 和 `npm run build`。
 
+## 本机星图审核反馈
+
+使用已登录星图的 Chrome，在同一浏览器配置中打开 [红擎预审修复](http://127.0.0.1:15173/clip-lab/precheck)。视频预审上方的「星图审核反馈」直接显示插件登记的任务。此功能复用现有前端和端口，不需要启动另一个进程。扩展只响应本机顶层预审页的只读请求。其他页面、局域网地址和文案预审不会显示任务内容。
+
+1. 在星图任务详情页核对最新作品，点镜策插件的「开始只读跟踪」。保留专用标签页并让它留在后台。插件弹窗的「红擎 · 预审修复」可直达红擎。
+2. 插件负责约每 10 分钟复查。页面同步插件已保存的结果，刷新红擎不会重新提交、联系客户服务或申请复审。登录失效、专用页被使用、电脑休眠和网络延迟会影响复查。插件遇到连续失败可能暂停，审核通过会停止跟踪。重启浏览器或重新加载插件后如提示专用页失效，请到原星图任务详情刷新并重新登记只读跟踪。
+3. 星图内容审核与千川商业审核分别显示。商业预审通过不代表作品审核通过或广告已投放成功。用「审核详情」核对星图原文、客服候选回复、历史记录、读取次数与补录原文，也可导出单条 JSON。插件未连接时会明确标示离线记录。
+4. 「本机补录」保存成片名、送审时长、商业审核原文和修复备注。已核实的自动读取优先展示。缓存和补录按红擎用户保存在本浏览器，版本以文本任务 ID、上传时间和视频 ID 区分。插件本身的数据属于 Chrome 配置，请勿与其他账号共用浏览器配置。
+5. 选择库内成片并展开反馈，核对同一送审版本后点击「关联当前成片」。已知时长不符会拦截，文件名相似不会触发关联。点击「打开关联成片」将重新检查红擎权限。关联与解除均不改写原片或投放数据。
+
+### 接入现有镜策扩展
+
+在镜策 · 星图审核跟踪 0.3.0 已解压的原目录上执行适配，保留浏览器已加载的目录和插件 ID。安装脚本会在相邻目录备份待修改的文件，重复运行时跳过相同内容。在 Chrome 扩展管理页仅重新加载该插件，再刷新星图任务页与红擎页面。不要卸载原插件或清空站点存储。
+
+```powershell
+$extension = 'E:\Software\XingtuExtension\星图跟踪扩展'
+python tools/xingtu/install.py $extension
+node tools/xingtu/verify.cjs $extension
+node --test frontend/tests/xingtu.test.mjs
+```
+
+安装工具在原扩展中增加仅本机红擎使用的消息通道，保留原有跟踪、调度和既有站点兼容设置。路由切换时，后台向消息来源的同一文档核验当前路径。只有正在订阅的预审页能接收记录。红擎页面没有控制客服、提审或操作插件权限的接口。
+
 ## 来源
 
-按团队内部交接的 [ShotFlow Windows](https://gitee.com/xu-yongquan666/shotflow-windows.git) 版本 `c7ef3f0` 适配。移植 apps/shotflow-4/public 下 content-review-lite.js、review-rules.js、review-focus.js 的风险词、位置和顺序词逻辑，抽帧脚本来自 review-frame-ocr.py。时间线、逐项确认、导出和复检由红脉 React、FastAPI 及既有视频工具实现。未引入星图、千川、浏览器扩展、外部反馈、模型下载器或 ShotFlow 独立服务。
+按团队内部交接的 [ShotFlow Windows](https://gitee.com/xu-yongquan666/shotflow-windows.git) 版本 `c7ef3f0` 适配。移植 apps/shotflow-4/public 下 content-review-lite.js、review-rules.js、review-focus.js 的风险词、位置和顺序词逻辑，抽帧脚本来自 review-frame-ocr.py。时间线、逐项确认、导出和复检由红擎 React、FastAPI 及既有视频工具实现。星图跟踪由已有浏览器扩展提供，视频与文案预审可以独立于插件使用。

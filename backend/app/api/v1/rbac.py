@@ -6,8 +6,9 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_db, require_permissions
 from app.api.v1.auth import build_user_profile
+from app.core.rbac import ALL_PERMISSION_CODES
 from app.core.security import DEFAULT_USER_PASSWORD, hash_password
-from app.models.auth import Brand, Permission, Role, User
+from app.models.auth import Brand, Permission, Platform, Role, User, UserPermissionOverride
 from app.models.base import utcnow_naive
 from app.schemas.auth import (
     PermissionResponse,
@@ -15,6 +16,7 @@ from app.schemas.auth import (
     RoleResponse,
     RoleUpdateRequest,
     UserCreateRequest,
+    UserPermissionOverrideItem,
     UserProfile,
     UserUpdateRequest,
 )
@@ -124,6 +126,37 @@ def _resolve_brands(db: Session, brand_ids: list[int] | None) -> list[Brand]:
     return brands
 
 
+def _resolve_platforms(db: Session, platform_ids: list[int] | None) -> list[Platform]:
+    if not platform_ids:
+        return []
+    platforms = list(db.scalars(select(Platform).where(Platform.id.in_(platform_ids))).all())
+    if len(platforms) != len(set(platform_ids)):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="One or more platform_ids do not exist.",
+        )
+    return platforms
+
+
+def _apply_permission_overrides(
+    user: User, overrides: list[UserPermissionOverrideItem]
+) -> None:
+    canonical = set(ALL_PERMISSION_CODES)
+    unknown = sorted({ov.permission_code for ov in overrides if ov.permission_code not in canonical})
+    if unknown:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"存在未知权限编码: {', '.join(unknown)}",
+        )
+    deduped: dict[str, str] = {}
+    for ov in overrides:
+        deduped[ov.permission_code] = ov.effect
+    user.permission_overrides = [
+        UserPermissionOverride(permission_code=code, effect=effect)
+        for code, effect in sorted(deduped.items())
+    ]
+
+
 def _escape_like(val: str) -> str:
     return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -141,6 +174,8 @@ def list_users(
         .options(
             selectinload(User.roles).selectinload(Role.permissions),
             selectinload(User.brands),
+            selectinload(User.platforms),
+            selectinload(User.permission_overrides),
         )
         .where(User.is_deleted.is_(False))
     )
@@ -185,6 +220,7 @@ def create_user(
             detail="超级管理员仅限唯一账号，不可分配给新用户",
         )
     brands = _resolve_brands(db, payload.brand_ids)
+    platforms = _resolve_platforms(db, payload.platform_ids)
     raw_password = payload.password if payload.password is not None else DEFAULT_USER_PASSWORD
     is_pure_viewer = bool(roles) and all(r.code == "viewer" for r in roles)
     user = User(
@@ -198,6 +234,9 @@ def create_user(
     )
     user.roles = roles
     user.brands = brands
+    user.platforms = platforms
+    if payload.permission_overrides is not None:
+        _apply_permission_overrides(user, payload.permission_overrides)
     db.add(user)
     db.commit()
 
@@ -206,6 +245,8 @@ def create_user(
         .options(
             selectinload(User.roles).selectinload(Role.permissions),
             selectinload(User.brands),
+            selectinload(User.platforms),
+            selectinload(User.permission_overrides),
         )
         .where(User.id == user.id)
     )
@@ -225,6 +266,8 @@ def update_user(
         .options(
             selectinload(User.roles).selectinload(Role.permissions),
             selectinload(User.brands),
+            selectinload(User.platforms),
+            selectinload(User.permission_overrides),
         )
         .where(User.id == user_id)
     )
@@ -268,6 +311,15 @@ def update_user(
             user.must_change_password = False
     if payload.brand_ids is not None:
         user.brands = _resolve_brands(db, payload.brand_ids)
+    if payload.platform_ids is not None:
+        user.platforms = _resolve_platforms(db, payload.platform_ids)
+    if payload.permission_overrides is not None:
+        if was_super and payload.permission_overrides:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="超级管理员拥有全部权限，不可设置个人权限微调",
+            )
+        _apply_permission_overrides(user, payload.permission_overrides)
 
     user.updated_by = current_user.id
     db.commit()
@@ -277,6 +329,8 @@ def update_user(
         .options(
             selectinload(User.roles).selectinload(Role.permissions),
             selectinload(User.brands),
+            selectinload(User.platforms),
+            selectinload(User.permission_overrides),
         )
         .where(User.id == user.id)
     )

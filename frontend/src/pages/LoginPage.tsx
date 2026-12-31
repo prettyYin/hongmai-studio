@@ -59,7 +59,7 @@ export function LoginPage() {
             <Activity className="w-7 h-7 text-[var(--text-on-accent)]" />
           </div>
           <span className="text-[11px] uppercase tracking-[3px] text-[var(--accent-3)] font-semibold">
-            HONGMAI STUDIO · OPS
+            HONGMAI · STUDIO
           </span>
           <h1 className="text-2xl font-extrabold mt-2 brand-gradient-text">
             红脉工坊

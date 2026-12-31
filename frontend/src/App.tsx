@@ -37,7 +37,8 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
     );
   }
   if (!user) {
-    const destination = location.pathname === "/clip-lab/precheck" ? location.pathname + location.search : location.pathname;
+    const preserveSearch = location.pathname === "/clip-lab/precheck";
+    const destination = preserveSearch ? location.pathname + location.search : location.pathname;
     return <Navigate to="/login" replace state={{ clipLab: destination }} />;
   }
   return <>{children}</>;

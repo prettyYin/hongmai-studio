@@ -386,7 +386,7 @@
       "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     background-color: var(--bg-primary);
     color: var(--text-main);
-    min-height: 100vh;
+    min-height: 100dvh;
     -webkit-font-smoothing: antialiased;
     transition: background-color 0.25s ease, color 0.2s ease;
   }
@@ -418,6 +418,23 @@
 
   ::-webkit-scrollbar-thumb:hover {
     background: var(--scrollbar-thumb-hover);
+  }
+}
+
+/* Only pages with a main pager need a separate scrolling region. */
+.page-viewport:has(> .page-pagination:not(:empty)) {
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  height: 100dvh;
+
+  > .page-scroll {
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+
+  > .page-pagination {
+    overflow: hidden;
+    scrollbar-gutter: stable;
   }
 }
 

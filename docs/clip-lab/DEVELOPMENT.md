@@ -7,8 +7,8 @@
 ## 开始试片
 
 1. 在 Windows 双击 [start_clip_lab.bat](../../start_clip_lab.bat)。服务已启动时直接打开页面。首次启动使用 uv、Python 3.12、Node.js、npm、FFmpeg 和 FFprobe。启动器检查 PATH 以及本机的 E 盘工具目录，安装项目依赖并构建页面。安装依赖可能访问软件包仓库。
-2. 使用本机账号 `admin`。随机初始密码写在项目内的 `backend/data/clip-lab/login.txt`。改密后以新密码为准。此文件及 `secrets.json` 只供本机保管，不要发送或提交。原站账号与这里的隔离账号互不影响。
-3. 进入「剪辑工作台」。本机开发库首次启动会创建「本地试片 / 遮瑕液」，便于直接测试。真实品牌与商品可在「品牌与商品」里添加。点击「批量导入」，选择商品、核对清单并确认。系统记住当前账号上一次选择的商品。上传期间可进入校对页，避免刷新或关闭网页。续传按钮针对仍留在本页会话中的失败文件。
+2. 使用本机账号 `admin`。随机初始密码写在项目内的 `backend/data/clip-lab/login.txt`。改密后以新密码为准。此文件及 `secrets.json` 只供本机保管，不要发送或提交。导入 MySQL 快照后，已有本机管理员保留改过的密码，其他账号沿用快照时的登录信息。后续修改只在各自实例中生效。
+3. 进入「剪辑工作台」。首次启动不会创建试片品牌。请在「品牌与商品」中配置实际商品，已同步的本机项目可选择「三资堂 / 遮瑕膏」。在原片库点击「导入对标视频」，在原料库点击「导入原料视频」。选择商品、核对清单并确认。系统按账号分别记住上一次选择的商品。上传期间可进入校对页，避免刷新或关闭网页。续传按钮针对仍留在本页会话中的失败文件。
 4. 在原片库点封面可播放，点「一键生成」提交正式成片。开发者进入原料库，打开目标单镜或镜头组，在详情底部点「校对镜头」或「校对镜头组」。两个库的单条删除都在弹窗底部，批量操作从「批量选择」进入。详见[开头、校对和字幕](remix-studio.md#开头原料校对和成片字幕)与[删除范围](remix-studio.md#原片与原料删除)。
 5. 点剪刀检查前一镜的尾帧和后一镜的首帧。空格循环播放切点前后各半秒。左右键在主视图逐帧查看，在对照视图移动切点。上下键选相邻切点。S 新增，Delete 删除，Ctrl+Z 撤销，Esc 退出对照。帧号从 0 开始。
 6. 停止修改约 550 毫秒后保存草稿。「保存标注」另存确认结果。历史检测值、草稿和确认值相互独立。其他窗口提交了更新时会提示冲突。只在开发模式开放校正。普通用户的二次创作不进入训练。
@@ -56,62 +56,24 @@
 - [本机推理](../../backend/scripts/clip_paint_shots.py)用 `backend/data/clip-lab/pp-lab` 的模型和独立 Python 环境。单 GPU 串行，按帧掩膜、分区域修复，保留底部 8%。当前模型处理恒定帧率的 SDR 样本，HDR 和变帧率修复另行核对。需 FFmpeg 和 FFprobe 在 PATH 中。
 - [本机质检](../../backend/scripts/clip_verify_shots.py)默认用 `E:\Environment\ocr-venv\Scripts\python.exe`，可用 `CLIP_OCR_PYTHON` 指定。按约半秒和末帧采样，检测残字、黑屏，另核对帧数、逐帧时间、尺寸和音轨。抽检仍可能漏掉短暂残字或修复痕迹。结果为 `review` 的留在工作目录，不能用于正式替换。
 - 临时目录默认 `D:\HongMaiCache\library-clean`，可用 `CLIP_SHOT_CACHE` 修改。目录里放一个空文件 `pause` 可在当前镜头结束后停止。移开该文件再执行原命令，已发布且校验有效的单镜会跳过。单机文件锁防重复运行，可用空间不足 20 GB 停止新增处理。已通过的成品放在媒体根目录的 `Clean` 下，入库进程自动发现。原片、开发标注和原始推荐段均保留。
-- **开发期云端仅批准一镜，已完成。** 2026-12-24 只发了《12.16.1》第 21 镜的 2 秒无声画面，云端处理 94 秒，60 帧全回。末帧时长异常已在本机无损重封装并重验。《12.18.7》第 15 镜用本地推理处理上方标题和下方字幕。第 20～22 镜组合取两端本地、中间云端，145 帧，无音轨。未经新增明确授权，不再指定 `--dev-upload-shot`。这个参数只接受一个来源和镜号，且必须静音、文字在画面高度 50%～92% 内。失败、重试入库和普通导出均不会自动切到云端。
 
-### 正式上线前移除 AI MediaKit
+## 镜头检测和本地去字幕
 
-开发期暂时保留本地配置。测试、生产配置已强制关闭 `CLIP_CLEAN` 对应的外部试验入口。正式发布前仍须完成以下删除和核对。
+原片库和原料库的新导入共用 [clip_engine.analyze](../../backend/app/services/clip_engine.py)。先按帧检测画面变化，再由 [clip_recognition.refine](../../backend/app/services/clip_recognition.py) 排除贴片变化、复核同机位跳剪。当前版本为 `local-3.8`。连续镜头内的动作变化不单独切镜。已有切点、人工修订和固定区间沿用原版本。
 
-1. 移除 [开发适配器](../../backend/scripts/clip_dev_mediakit.py)、上传参数、云端分支及其测试。移除旧版服务、上传授权、配置校验及存储、任务提交与续查、计费、下载、工作进程调度和旧试片对照。保留其他独立服务。
-2. 清理前端设置表单、按钮、计费提示、历史对照、接口类型、文案、环境配置和部署示例。核对历史记录和开发凭证的退场方案，禁止把本机密钥、临时请求文件和开发数据带到正式环境。保留中立的 `library_clean` 文件引用、原料身份和既有输出。
-3. 检查 `git grep -inE 'mediakit|erase-video-subtitle-pro|dev-upload-shot|去字幕配置'` 的全部命中。断网回归本地去字幕、入库、预览、替换及导出，核实发布包没有对应代码、路由、开关和设置。
+校对页的「本地去字幕」默认选中当前镜头，也可选择整片。具有导出权限的用户可发起处理并下载结果。整片任务保留已标记整段素材的字幕和原声，完成后可预览、下载 MP4 或带镜头清单的 ZIP。单镜任务输出 MP4。按切点版本、处理范围和保护区间复用任务。失败或文件缺失时可以重试。
 
-## 去字幕配置与核对
-
-本机启动脚本启用 `CLIP_CLEAN`，主站默认关闭。导入和保存切点都不会触发外部上传。播放器保留原片、ProPainter 单镜试片和火山引擎。历史本机去字幕文件和任务继续保存在原目录及数据库，网页和下载接口不再列出历史版本。
-
-1. 使用超级管理员登录，在「剪辑工作台」的「批量导入」旁打开「去字幕配置」。也可用[本机配置链接](http://127.0.0.1:15173/clip-lab/sources?settings=volcengine)或校对页播放器上的配置按钮。
-2. 在 [AI MediaKit 控制台](https://console.volcengine.com/imp/ai-mediakit/settings)的「API Key 管理」创建密钥，或使用[有相应权限的 IAM 通用密钥](https://docs.volcengine.com/docs/intelligent-processing/fundamentals?lang=zh)。在「AI MediaKit · 去字幕」粘贴密钥，点「验证并保存」。验证仅[申请上传地址](https://docs.volcengine.com/docs/intelligent-processing/request-media-upload-url?lang=zh)，不上传文件，不提交擦除任务。上传授权成功后还需具备擦除权限及可用额度。
-3. 「方舟 · 仅验证」为可选项。[方舟专用 Key](https://docs.volcengine.com/docs/iam/what-is-the-relationship-between-ark-api-key-and-iam-api-key?lang=zh)只访问方舟模型列表。Doubao-Seed-2.0-Lite 输出文本，无法返回已擦除字幕的视频。配置两组密钥时分别验证并加密存储。验证失败保留上次成功的配置，移除只清除本机凭证。
-4. 校对页将播放头移至目标镜头，点「火山引擎」。确认范围、时长和计费提示，点「确认上传并去字幕」。具有该成片导出权限的用户可发起任务并下载结果。默认单镜，选择整片会发送整条静音视频。云端按火山引擎规则收费。
-5. 服务用 FFmpeg 在本机提取指定范围的静音画面，调用[字幕擦除精细化版](https://docs.volcengine.com/docs/intelligent-processing/erase-video-subtitle-pro?lang=zh)，选用 Subtitle 和 Quality。擦除范围为画面高度的 50% 至 92%，保留最底部 8%。此设置按区域生效，区域内的文字仍可能误判。云端输出最高 1080p。
-6. 任务由本机处理进程轮询。同一切点版本的同一范围复用任务。断线后「继续查询」使用已取得的云端任务号。云端明确返回失败后再次提交需要重新确认。下载完成后校验帧数和时间戳，合回本机原声，整片还会按已保存切点打包全部分镜和清单。无画质筛选。校对页「试导出」仍导出原片。
-7. 通过「火山引擎」下方的结果列表预览或下载单镜 MP4、整片 MP4 和整片的分镜 ZIP。若页面提示帧时间不符，停止自动拆镜，在火山控制台核对。签名下载地址有时效性，请及时处理失败提示。
-8. 提交前用选定区间长度预估费用，完成后按接口返回的输出时长和[精细化版每分钟 1 元](https://docs.volcengine.com/docs/intelligent-processing/video-tool-billing?lang=zh)估算，实际扣费以火山账单为准。云端用时取任务完成与创建时间之差，总用时从本机开始处理计到成品就绪，包含传输、轮询和合回音轨。接口未返回对应字段时省略该项，断点续查不显示总用时。
-
-### 火山单镜结果与故障排查
-
-[《12.18.7》第 62 镜](http://127.0.0.1:15173/clip-lab/review/4?view=mediakit&job=21&frame=4530) 为本机第 21 号任务。真实输出 1080 × 1920、458 帧、AAC 原声。云端 236 秒，含传输和本机处理共 338.468 秒。输出时长 15.27 秒，按标价估算约 0.25 元。实际核对了浏览器预览、逐帧、MP4 下载及进程重启后的文件一致性。
-
-- Windows 本机服务持有独占锁。关闭服务时进程间管道通知处理进程在当前任务完成后退出。停机仍在等待时请让原进程完成，避免另启旧版后台抢占队列。
-- 正常单镜结果包含 `shot`、`root`、`engine` 和 `count`，成品为 `clean.mp4`。如果结果只有 `work_key` 和 `info`，说明该记录保存的是拆镜分析。先核对运行中的版本和原始提交范围，不能将缺失的范围解释为整片。
-- 本地结果文件缺失且仍有云端任务号时，「继续查询」复用原任务，不重新上传。签名地址可能过期。切勿把任务返回值中的令牌、下载地址或 API Key 写入日志或提交到仓库。
+服务默认开启 `CLIP_CLEAN`。校对页、原料清洗和混剪在本机执行 OCR 与 ProPainter。用 `CLIP_OCR_PYTHON` 指定 OCR 解释器，用 `CLIP_PROPAINTER_ROOT` 指定包含 `env/Scripts/python.exe` 和 `repo` 的模型目录。启动目录默认在 `backend/data/clip-lab/pp-lab`。模型或显存不可用时检查本机环境。处理后复查字幕残留、帧数和时间戳，校验失败时不发布成品。
 
 ### ProPainter 单镜试片
 
-点击「ProPainter · 第 62 镜」或[打开《12.18.7》试片](http://127.0.0.1:15173/clip-lab/review/4?view=propainter&frame=4530)。播放头在试片范围外时从首帧开始，退出后校对位置不变。左右方向键逐帧，点「2× 细节」后移动指针放大局部。时间轴使用镜头内的相对时间。
+点击「试片 · 第 62 镜」或[打开《12.18.7》试片](http://127.0.0.1:15173/clip-lab/review/4?view=propainter&frame=4530)。左右方向键逐帧查看，退出后校对位置不变。
 
 本机开发模式读取 `CleanTrials/<成片 ID>/v<切点版本>/` 下的 `report.json` 和 `shot.mp4`。服务对照成片的 SHA-256、切点版本、帧率和起止帧。试片只读，不触发重新推理或上传。
 
-#### RTX 4060 同帧复测
-
-打开 [2.90 秒的衣领和刺绣](http://127.0.0.1:15173/clip-lab/review/4?view=propainter&frame=4530) 或 [12.70 秒的手和产品](http://127.0.0.1:15173/clip-lab/review/4?view=propainter&frame=4824)。点播放器上方的 ProPainter 或 AI MediaKit，切换时停在同一帧，保留放大位置。右上角可以下载当前视频。
-
-《12.18.7》第 62 镜时长 15.267 秒，458 帧。原片与两版输出为 1080 × 1920、30 fps。两版都处理胸前的大字，额头黄字和底部备案文字保留。ProPainter 沿用原有 OCR 框和固定字形提取方法，修复带从第 1160 行起高 540 像素，网络输入 576 × 288，单精度。AI MediaKit 使用历史任务 21 的精细化版输出，检测范围为高度的 50% 至 92%。两套流程的掩膜和计时范围不同。
-
-| 处理流程 | 推理或云端处理 | 从开始处理到 MP4 就绪 |
-|---|---:|---:|
-| RTX 4060 第一次 | 169.396 秒 | 193.065 秒 |
-| RTX 4060 第二次 | 166.681 秒 | 178.730 秒 |
-| AI MediaKit 历史任务 21 | 236 秒 | 338.468 秒 |
-
-复测时在下方命令末尾加 `--shot-only`，每轮使用新输出目录。总用时含读片、生成掩膜、加载模型、推理、编码和帧数校验，复用已有 OCR，不写原始预测数组和历史三版拼接视频。两次本机 MP4 逐字节相同，PyTorch 张量显存峰值均为 2733 MiB。页面展示第一轮报告。火山总时长包含传输、轮询和本机合回音轨。两种输出逐帧时间戳对齐，AAC 数据一致。此记录只用于单镜评估。
-
-此次使用 v5 的 OCR 记录，发布前核对 v6 已确认切点、来源摘要和帧区间相同。v6 报告记录 `ocr_version=5`，v5 旧试片保持原样。开发模式下，服务端只将同一来源、同一镜号、两端原帧边界均相符且文件可用的已完成单镜任务放入 `trial.reference`。历史任务不会加入当前修订的任务列表，不改变整段原片入库策略。
-
 #### 环境与复现
 
-独立脚本 [clip_propainter_trial.py](../../backend/scripts/clip_propainter_trial.py) 用于本机离线评估。采用 [ProPainter 版本 3267825](https://github.com/sczhou/ProPainter/tree/326782529a63d997cab80ab21439b92ed422b3d3) 及 [v0.1.0 的三个模型文件](https://github.com/sczhou/ProPainter/releases/tag/v0.1.0)。[S-Lab 许可](https://github.com/sczhou/ProPainter/blob/main/LICENSE) 仅允许非商业用途，商用须另获许可。代码仓库和权重存放在本机忽略目录，未接入自动去字幕队列。
+独立脚本 [clip_propainter_trial.py](../../backend/scripts/clip_propainter_trial.py) 用于本机离线评估。采用 [ProPainter 版本 3267825](https://github.com/sczhou/ProPainter/tree/326782529a63d997cab80ab21439b92ed422b3d3) 及 [v0.1.0 的三个模型文件](https://github.com/sczhou/ProPainter/releases/tag/v0.1.0)。[S-Lab 许可](https://github.com/sczhou/ProPainter/blob/main/LICENSE) 仅允许非商业用途，商用须另获许可。代码仓库和权重存放在本机忽略目录。
 
 本次试验使用独立 Python 3.12 环境、PyTorch 2.6.0 与 torchvision 0.21.0 的 CUDA 12.4 版本、NumPy 1.26.4、SciPy 1.15.3、opencv-python-headless 4.11.0.86、einops 和 FFmpeg。工作目录为 `backend/data/clip-lab/pp-lab`。以下参数适用于本次 30 fps、1080 × 1920 的第 62 镜。三个输入变量分别指向原片文件、V1 任务目录和 V2 任务目录。输出使用独立新目录，核对帧数、音轨、画面和时间后再将三个结果文件复制到试片目录，最后放入报告。
 
@@ -135,22 +97,6 @@
 | 12.16.1 | 1 | 77 | 第 31 镜 2505 帧动画标题的红色底条有残留。 |
 | 12.4.7 | 25 | 63 | 第 12 镜 1030 帧中英双行字幕附近黑裙边缘呈锯齿，V1.1 更平滑。 |
 
-### 历史归档 · 本机 MI-GAN 环境
-
-仅复现历史实验时需要此环境。火山引擎处理和试片回放均可跳过本节。沿用下文的 `CLIP_OCR_PYTHON`，另用 Python 3.12 隔离图像修复和语音识别依赖。在新 Windows 机器上，从项目根目录执行一次以下命令。已有环境可跳过。模型来自[固定版本](https://huggingface.co/andraniksargsyan/migan/tree/406830d0fa60666da0071c342ad2fbc8f30c5c64)，处理时校验 SHA-256，数据和模型均不进 Git。
-
-```powershell
-Set-Location backend
-$state = 'data/clip-lab'
-New-Item -ItemType Directory -Force -Path "$state/models" | Out-Null
-uv venv --python 3.12 "$state/clean-venv"
-uv pip install --python "$state/clean-venv/Scripts/python.exe" av==19.1.0 numpy==2.5.5 onnx==1.24.0 onnxruntime==1.20.1 opencv-python-headless==5.1.0.95 msvc-runtime==14.51.36231
-Invoke-WebRequest -Uri 'https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan.onnx' -OutFile "$state/models/migan.onnx"
-Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Picsart-AI-Research/MI-GAN/main/LICENSE' -OutFile "$state/models/migan.LICENSE"
-```
-
-也可分别用 `CLIP_CLEAN_PYTHON` 和 `CLIP_CLEAN_MODEL` 指定现有解释器和模型文件路径。任务复用 `clip_jobs`，按来源和切点版本查找，旧任务保留独立目录。`regions.json` 记录本地 OCR 和逐帧覆盖框，仅供开发核对，用户下载包中只含镜头和来源清单。
-
 ## 口播稿与画面文案
 
 1. 校对页右侧每行显示镜头缩略图、时间和对应的口播稿。点击文字定位画面，播放时当前句高亮。镜头组默认按时间合并子镜头的有效口播，长段落显示三行，点击「展开全文」阅读整段。点镜头组的缩略图或时间范围展开后，口播稿跟随各子镜头显示，组标题不重复列出文案。无口播的镜头只显示画面、时间和操作按钮，无占位文字。
@@ -165,7 +111,7 @@ Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Picsart-AI-Research/MI
 - 《11.9.9》实测第一段 0～30 秒末尾的“态”缺少最后一个字节。该段重新识别出 12 条，后续 99 条正常。与画面文字匹配并分类后，正式文稿中的 127 条与无缓存重跑结果逐条一致，其中 125 条是有效口播，另有 2 条非口播。
 - 复用[推荐段的本地模型配置](recommendation-groups.md)中的 Silero 和 Whisper。下载 [Spleeter 双轨模型](https://k2-fsa.github.io/sherpa/onnx/source-separation/models.html)，将 `vocals.fp16.onnx` 和 `accompaniment.fp16.onnx` 放到 `CLIP_VOICE_MODELS` 下的 `sherpa-onnx-spleeter-2stems-fp16` 文件夹。缺少分轨模型时用原声音轨转写。模型和媒体不随 Git 分发。
 - `CLIP_OCR_PYTHON` 默认指向 `E:/Environment/ocr-venv/Scripts/python.exe`，本机使用独立环境中的 `rapidocr-onnxruntime==1.4.4`。每 500 毫秒采样一次，竖屏底部 8% 留给备案信息。按时间及读音核对口播和画面文字。画面识别工具缺失时有音轨的成片仍可转写。短暂花字、背景歌声及同音字可能导致漏识别或误识别。
-- 开发者可在媒体根目录的 `ScriptExamples/<品牌 ID>/<商品 ID>/terms.json` 中按「误识别文字 → 正确文字」保存 JSON 对象，在成片工作目录的 `confirmed-lines.json` 中按「起始帧-结束帧 → 确认台词」指定单片原稿，结束帧不包含在内。识别任务生成文稿时才读取这些文件，已有文稿不会自动改写。
+- 开发者可在媒体根目录的 `ScriptExamples/<品牌 ID>/<商品 ID>/terms.json` 中按「误识别文字 → 正确文字」保存 JSON 对象，在成片工作目录的 `confirmed-lines.json` 中按「起始帧-结束帧 → 确认台词」指定单片原稿，结束帧不包含在内。将单片区间值设为 JSON 布尔值 `false` 表示确认无口播，仍可保留独立的画面文字。空白字符串忽略。识别任务生成文稿时才读取这些文件，已有文稿不会自动改写。
 - 人声占比达到 60% 且单句长达 8 秒、平均每秒少于 2.5 字时，单独提取该段音频复核。只有复核得到多句、内容有明显补充、开头读音与原句相符且时长覆盖充分才采用，复核失败保留初稿。12.4.7 在 25.56～45.84 秒的单条转写经复核与字幕对齐后恢复为 14 句。
 - 本地声音分类使用 [YAMNet 模型](https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite)。迁移时复制到 `CLIP_VOICE_MODELS/yamnet.tflite`，本机版本的 SHA-256 为 `4d8b4a53282dc83ef04e3e7dbc4fbc98082e34e44ed798e16c3a0cdd4c584faf`。运行库随 `voice` 依赖组安装，Windows 本机使用 Python 3.12。分析时不下载模型。
 - 原声和可用的人声轨按 16 kHz 单声道分析，每 480 毫秒分析一个 960 毫秒窗口。按句子实际覆盖时长加权判断说话、歌唱及音乐。遇到疑似背景歌声时，结合字幕和相邻讲解的声纹复核，无法核实则隐藏。明确校对的开场引导语保留。强混音可能漏掉短句，背景采样对白也可能被当作讲解。
@@ -250,7 +196,8 @@ Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Picsart-AI-Research/MI
 
 | 位置 | 用途 |
 |---|---|
-| `127.0.0.1:15173` | 仅本机访问。FastAPI 提供网页构建产物及 API。独立视频进程负责分析、转码和导出。原站 8000、5173 端口不受影响。 |
+| `127.0.0.1:15173` | 默认仅本机访问。FastAPI 提供网页构建产物及 API。独立视频进程负责分析、转码和导出。原站 8000、5173 端口不受影响。 |
+| `backend/data/clip-lab/lan.txt` | 可选。在文件中写一行本机以太网 IPv4 地址和前缀长度，例如 `192.168.47.248/24`。重启后额外监听该地址的 15173 端口，仅允许同网段客户端和本机访问。地址不可用时保留本机访问。 |
 | `backend/data/clip-lab/` | 独立 SQLite 库、初始登录资料、声纹模型、开发密钥、服务及处理日志。迁移版本为 `41d5be98c7a3`。本机启动关闭 APScheduler 和飞书推送。 |
 | `E:\HongMaiData` | 默认媒体根目录。可在首次启动前指定环境变量 `CLIP_MEDIA_ROOT`。已有数据迁移时应同时备份数据库和完整媒体目录。 |
 | `Originals` | 完整的原始文件。用品牌、商品及随机存储键归档。原文件名、来源和校验摘要保存在数据库中。 |
@@ -260,6 +207,17 @@ Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Picsart-AI-Research/MI
 | `Exports` | 试导出 ZIP。保留历史文件，没有自动过期策略。 |
 | `Clean/<成片编号>/v<切点版本>/<任务目录>` | 单镜结果为 MP4。整片结果包括 MP4、预览、全部独立 MP4、ZIP 和镜头清单。历史任务另含本机文字区域。 |
 | `Samples/cut-test.mp4` | 这台开发机上生成的 6 秒样片。其他环境可用下方脚本复现。 |
+
+局域网访问使用 HTTP，仅适合可信网络。Windows 防火墙的入站规则应限定到服务进程、网卡、本机地址、TCP 15173 和同一来源网段。地址变化时同步更新规则和 `lan.txt`。要关闭共享，移走 `lan.txt`，运行 `stop_clip_lab.bat` 和 `start_clip_lab.bat`，并删除对应的防火墙规则。
+
+### 公网访问
+
+当前主机通过独立的 LoLiA HTTPS 隧道提供 [公网登录页](https://powerred.chandleryin.xyz/)。阿里云的 `powerred` CNAME 指向香港节点 `hk-6.qwq.fan`。Auto TLS 负责签发证书和终止 HTTPS，客户端通过 `127.0.0.1:15173` 转发到现有应用。公网与本机共用账号、权限、数据库、媒体及处理队列。
+
+- `backend/data/clip-lab/public-host.txt` 只填写一个完整主机名，不带协议、端口或通配符。此域名只接受本机客户端转发。公网隐藏接口文档、OpenAPI、健康检查和工作进程状态。
+- Windows 任务 `HongMai-ClipLab-XYZ` 在开机时启动现有构建，`LoliaFRP-Powerred-XYZ-HTTPS` 只启动新隧道。新客户端的配置、日志和证书缓存在 `E:\Software\LoliaFrp\powerred-xyz` 下。配置含凭据，不要发送、上传或提交。
+- 客户端在 `xyz.toml` 中指定了以太网地址和节点 IP。若地址发生变更，核对 `transport.connectServerLocalIP` 与本机以太网、`serverAddr` 与节点 DNS 的解析结果。只重启新隧道任务，保留旧站的节点令牌和任务。
+- 临时关闭公网时，先禁用并停止 `LoliaFRP-Powerred-XYZ-HTTPS`，确认公网已不可用。可保留本机和局域网访问。计划重启应用时，先检查视频处理与原料入库两个队列，等待正在处理的任务保存结果。
 
 ## 本次验证
 

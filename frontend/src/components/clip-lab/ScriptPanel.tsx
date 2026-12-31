@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, Download, LoaderCircle, Pause, PencilLine, Play, TextCursorInput } from "lucide-react";
-import { Modal } from "@/components/Modal";
+import { Modal, ModalActions, ModalButton } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
-import { clipApi, type AudioTrack, type ClipDetail, type ClipScript, type ScriptLine } from "@/lib/clipLab";
+import { clipApi, type AudioTrack, type ClipDetail, type ScriptLine } from "@/lib/clipLab";
+import { ScriptJobStatus, useScriptJob } from "./ScriptJob";
+import { Waiting } from "./ClipProgress";
 import { shotRange, type GroupState } from "./RecommendationList";
 import { frameAt, frameTime, timecode, type Segment } from "./reviewClock";
 import { indexScript, isSpoken, type TimedLine } from "./shotScript";
@@ -30,37 +32,14 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
   const { can } = useAuth();
   const editable = can(PERMS.CLIP_LAB_ANNOTATE);
   const { showToast } = useToast();
-  const [data, setData] = useState<ClipScript>();
-  const [error, setError] = useState("");
-  const [refresh, setRefresh] = useState(0);
+  const job = useScriptJob(source.id, source.script_enabled);
+  const { data, setData } = job;
   const [scope, setScope] = useState("all");
   const [editing, setEditing] = useState<number>();
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState("");
   const [detail, setDetail] = useState(false);
-
-  useEffect(() => {
-    if (!source.script_enabled) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: number;
-    async function load() {
-      try {
-        const result = await clipApi.script(source.id, signal);
-        if (signal.aborted) return;
-        setData(result);
-        setError("");
-        if (result.status === "queued" || result.status === "processing") {
-          timer = window.setTimeout(load, 1800);
-        }
-      } catch (e) {
-        if (!signal.aborted) setError((e as Error).message);
-      }
-    }
-    void load();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [source.id, source.script_enabled, refresh]);
 
   const byShot = useMemo(() => {
     const boundaries = segments.map((s) => Math.round(frameTime(source, s.start)));
@@ -86,13 +65,6 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
   const all = data?.lines ?? [];
   const rows = useMemo(() => byShot(range.first, range.last), [byShot, range.first, range.last]);
 
-  async function retry() {
-    try {
-      if (data?.status === "failed") setData(await clipApi.retryScript(source.id));
-      setRefresh((n) => n + 1);
-    } catch (e) { setError((e as Error).message); }
-  }
-
   async function save(value: string | null) {
     if (!data || editing == null || saving) return;
     setSaving(true);
@@ -105,7 +77,9 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
 
   function download() {
     const cues: { start: number; end: number; text: string }[] = [];
-    for (const { line, start, end } of rows) {
+    const to = Math.round(frameTime(source, segments[range.last - 1].end));
+    for (const { line } of rows) {
+      const start = Math.max(from, line.start_ms), end = Math.min(to, line.end_ms);
       const previous = cues.at(-1);
       if (previous && previous.start === start && previous.end === end) previous.text += "\r\n" + words(line);
       else cues.push({ start, end, text: words(line) });
@@ -129,24 +103,20 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
 
   const ready = data?.status === "ready";
   const hasSpeech = ready && all.some(isSpoken);
-  const controls = ready && (hasSpeech || data.separated) && <div className="clip-script-tools">
+  const controls = data?.status === "processing" && source.width && source.height && source.fps
+    ? <span className="text-xs theme-text-muted">{source.width} × {source.height} · {Number(source.fps.toFixed(2))} fps</span>
+    : ready && (hasSpeech || data.separated) && <div className="clip-script-tools">
     {data.separated && <select aria-label="试听音轨" value={sound.track} onChange={(e) => sound.select(e.target.value as AudioTrack)}>
       <option value="original">原声</option><option value="vocals">人声</option><option value="music">伴奏</option>
     </select>}
     {sound.loading && <LoaderCircle size={14} className="animate-spin" />}
     {hasSpeech && <button type="button" className="clip-link" aria-pressed={detail} onClick={() => setDetail(!detail)}>
-      <TextCursorInput size={15} />{detail ? "合并显示" : "逐句查看"}
+      <TextCursorInput size={15} />{detail ? "合并显示" : "逐句口播"}
     </button>}
   </div>;
 
-  const tools = !source.script_enabled ? null : error || data?.status === "failed" ? <div className="clip-group-message" role="alert">
-    {error || data?.error}
-    {(error || editable) && <button type="button" className="clip-link" onClick={retry}>重试</button>}
-  </div> : !data || !ready ? <div className="clip-group-message" role="status">
-    <LoaderCircle size={15} className="animate-spin" />
-    {!data ? "正在读取口播稿" : data.status === "queued" ? "口播稿已排队" :
-      (data.progress < 30 ? "正在分离人声与伴奏" : data.progress < 60 ? "正在识别口播" : "正在核对画面文字")}
-  </div> : <>
+  const tools = !source.script_enabled ? null : !ready || job.error ?
+    <ScriptJobStatus job={job} canRetry={editable} hint="可继续切割镜头" /> : <>
     {hasSpeech && detail && <div className="clip-script-tools clip-script-export">
       <span className="clip-export-label">导出范围</span>
       <select aria-label="文稿范围" value={range.key} onChange={(event) => setScope(event.target.value)}>
@@ -174,16 +144,19 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
         onChange={(e) => setDraft(e.target.value)} />
       <p className="text-xs text-[var(--text-muted)]">编辑仅更新这句话的文字，原声和切点保持不变。</p>
       {editError && <p role="alert" className="mt-2 text-sm">{editError}</p>}
-      <div className="flex items-center gap-3 justify-end mt-4">
+      <ModalActions className="mt-4">
         {selected.edit != null && <button className="clip-link mr-auto" type="button" disabled={saving}
           onClick={() => void save(null)}>恢复原稿</button>}
-        <button type="button" className="clip-button theme-btn-secondary" onClick={() => setEditing(undefined)} disabled={saving}>取消</button>
-        <button type="button" className="clip-button theme-btn-primary"
+        <ModalButton onClick={() => setEditing(undefined)} disabled={saving}>取消</ModalButton>
+        <ModalButton
+          variant="primary"
           disabled={!draft.trim() || draft.trim() === words(selected) || saving}
-          onClick={() => void save(draft.trim() === selected.text ? null : draft.trim())}><Check size={15} />保存</button>
-      </div>
+          onClick={() => void save(draft.trim() === selected.text ? null : draft.trim())}
+        >{saving ? <Waiting>保存中</Waiting> : <><Check size={15} />保存</>}</ModalButton>
+      </ModalActions>
     </Modal>;
-  return { byRow, ready, hasSpeech, detail, controls, tools, modal, edit: editable ? edit : undefined };
+  const readable = ready || (data?.status === "processing" && all.length > 0);
+  return { byRow, ready: readable, hasSpeech, detail, controls, tools, modal, edit: editable && ready ? edit : undefined };
 }
 
 interface TextProps {
@@ -205,13 +178,13 @@ export function ShotScript({ lines, source, preview, at, lastFrame, detail, load
   useLayoutEffect(() => {
     const el = box.current;
     if (!el || detail) return;
-    const measure = () => setLong(el.scrollHeight > parseFloat(getComputedStyle(el).lineHeight) * 3 + 2);
+    const measure = () => setLong(el.scrollHeight > parseFloat(getComputedStyle(el).lineHeight) * 2 + 2);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
   }, [lines, detail]);
-  const inRange = at != null;
+  const inRange = current != null;
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;

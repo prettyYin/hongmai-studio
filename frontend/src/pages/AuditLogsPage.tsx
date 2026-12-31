@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, FileSearch, RefreshCw, Search } from "lucide-react";
 import { DateRangePicker } from "@/components/DateRangePicker";
+import { Pagination } from "@/components/Pagination";
+import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
 import { GlassCard } from "@/components/GlassCard";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/Toast";
@@ -51,7 +53,7 @@ export function AuditLogsPage() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
-  const pageSize = 25;
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
@@ -75,13 +77,12 @@ export function AuditLogsPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, username, action, resourceType, dateFrom, dateTo, showToast]);
+  }, [page, pageSize, username, action, resourceType, dateFrom, dateTo, showToast]);
 
   useEffect(() => {
     void loadLogs();
   }, [loadLogs]);
 
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
     <div className="space-y-6">
@@ -274,32 +275,9 @@ export function AuditLogsPage() {
           </table>
         </div>
 
-        {total > pageSize && (
-          <div className="px-4 py-3 border-t border-[var(--border-subtle)] flex items-center justify-between text-xs text-[var(--text-muted)]">
-            <span>
-              共 {total} 条记录 · 第 {page} / {totalPages} 页
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="px-3 py-1 rounded-lg theme-btn-secondary disabled:opacity-40 cursor-pointer"
-              >
-                上一页
-              </button>
-              <button
-                type="button"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="px-3 py-1 rounded-lg theme-btn-secondary disabled:opacity-40 cursor-pointer"
-              >
-                下一页
-              </button>
-            </div>
-          </div>
-        )}
       </GlassCard>
+      {total > 0 && <Pagination name="审计日志" page={page} pageSize={pageSize} total={total} loading={loading}
+        showTotal onChange={(next, size) => { setPage(next); setPageSize(size); }} />}
     </div>
   );
 }

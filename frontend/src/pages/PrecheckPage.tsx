@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowRight, Clapperboard, FileText, Film, FolderOpen, LoaderCircle, SlidersHorizontal, Upload, Video } from "lucide-react";
+import { ArrowRight, Clapperboard, FileText, Film, FolderOpen, SlidersHorizontal, Upload, Video } from "lucide-react";
+import { Waiting } from "@/components/clip-lab/ClipProgress";
 import { Modal } from "@/components/Modal";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { useToast } from "@/components/Toast";
@@ -11,10 +12,11 @@ import { time, type MediaSource } from "@/lib/precheck";
 import type { Rule } from "@/lib/precheckRules";
 import { RuleDialog, ScriptCheck } from "@/components/precheck/ScriptCheck";
 import { VideoReview } from "@/components/precheck/VideoReview";
+import { XingtuFeedback } from "@/components/precheck/XingtuFeedback";
 import "@/components/precheck/precheck.css";
 
 function fromOutput(o: Output): MediaSource {
-  return { id: o.id, name: o.filename || o.name, product: o.brand+" · "+o.product, scope:[o.brand_id,o.spu_id] };
+  return { id: o.id, name: o.filename || o.name, product: o.brand+" · "+o.product, scope:[o.brand_id,o.spu_id], seconds:o.seconds };
 }
 
 function OutputPicker({close, choose}: {close: () => void; choose: (o: Output) => void}) {
@@ -32,7 +34,7 @@ function OutputPicker({close, choose}: {close: () => void; choose: (o: Output) =
     <input type="search" className="theme-input w-full text-sm px-3 h-10 rounded-xl" placeholder="搜索成片名称、编号、品牌或商品"
       value={query} onChange={e => setQuery(e.target.value)}/>
     <div className="mt-4 space-y-2">
-      {error || (!items && "正在读取成片…")}
+      {error || (!items && <Waiting>正在读取成片</Waiting>)}
       {filtered?.length===0 && <p className="text-sm theme-text-muted">{query ? "没有匹配的成片" : "还没有生成成功的裂变成片"}</p>}
       {filtered?.map(o => <button key={o.id} onClick={() => choose(o)}
         className="theme-btn-secondary rounded-xl p-3 flex items-center gap-3 w-full text-left">
@@ -89,6 +91,15 @@ export function PrecheckPage() {
     return () => {live=false;};
   }, [id]);
 
+  async function openLinkedOutput(outputId:number) {
+    try {
+      const {items} = await studio.outputs({job_id:outputId,mine:false});
+      const output = items.find(o=>o.id===outputId && o.status==="ready");
+      if (!output) return showToast("关联成片已移除、尚未完成或无权访问","error");
+      await choose(output);
+    } catch { showToast("无法读取关联成片，请稍后重试","error"); }
+  }
+
   async function choose(input: Output | File) {
     if (input instanceof File && (!/\.mp4$/i.test(input.name) || !input.size || input.size>512*1024*1024)) {
       showToast("请选择不超过 512 MB 的 MP4 文件","error"); return;
@@ -130,9 +141,11 @@ export function PrecheckPage() {
       const f=e.target.files?.[0]; if(f) void choose(f); e.target.value="";
     }}/>
     <div hidden={script}>
+      {user && location.origin==="http://127.0.0.1:15174" &&
+        <XingtuFeedback key={user.id} userId={user.id} source={source} onOpen={openLinkedOutput}/>}
       {error && <p role="alert" className="badge-rose rounded-xl text-sm p-3 mb-4">{error}</p>}
       {source ? <VideoReview key={source.id ?? source.name + source.file?.lastModified} source={source} canExport={canExport}
-        rules={rules} dirty={dirty}/> : id && !error ? <LoaderCircle className="animate-spin mx-auto mt-20"/> :
+        rules={rules} dirty={dirty}/> : id && !error ? <div className="text-center text-sm mt-20"><Waiting>正在读取成片</Waiting></div> :
         <section className="glass-panel rounded-2xl p-4 sm:p-7">
           <div className={"pc-drop " + (drag ? "is-dragging" : "")} onDragOver={e => { e.preventDefault(); setDrag(canUpload); }}
             onDragLeave={() => setDrag(false)} onDrop={e => {

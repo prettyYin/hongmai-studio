@@ -1,5 +1,5 @@
 .clip-review {
-  --clip-height: clamp(345px, 45vh, 560px);
+  --clip-height: clamp(345px, calc(100dvh - 395px), 560px);
   --clip-border: 1px solid var(--border-subtle);
   --clip-selected: color-mix(in srgb, var(--accent-1) 15%, transparent);
   --clip-monitor-bg: #030305;
@@ -14,7 +14,7 @@
 .clip-review button:focus-visible, .clip-review input:focus-visible { outline: 2px solid var(--accent-1); outline-offset: 1px }
 .clip-review svg { flex-shrink: 0 }
 .clip-review h2 { font-weight: 650; font-size: 15px }
-.clip-icon, .clip-button, .clip-link, .clip-badge, .clip-product, .clip-save-state {
+.clip-icon, .clip-button, .clip-link, .clip-badge, .clip-save-state {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -27,12 +27,12 @@
 .clip-link { font-size: 12px; min-height: 28px; font-weight: 500 }
 .clip-link:hover:not(:disabled) { color: var(--accent-1) }
 .clip-button { font-size: 13px; font-weight: 550; padding: 0 13px; min-height: 35px; border-radius: 11px }
-.clip-product { max-width: 100%; padding: 6px 12px; gap: 9px; font-size: 13px }
-.clip-file, .clip-product { border-radius: 12px; background: var(--surface); border: var(--clip-border) }
-.clip-file-line, .clip-file, .clip-bar, .clip-alert, .clip-toolbar { display: flex; align-items: center; gap: 12px }
-.clip-file { gap: 10px; min-width: 0; flex: 1; font-size: 14px; padding: 6px 10px 6px 16px }
-.clip-file-line > .clip-button { min-height: 42px; font-size: 14px; padding-inline: 17px }
+.clip-bar, .clip-alert, .clip-toolbar { display: flex; align-items: center; gap: 12px }
 .clip-save-state { color: var(--text-muted); font-size: 12px; min-height: 28px; padding: 0 6px; border-radius: 8px }
+@keyframes clipSaved {
+  0%, 90% { opacity: 1 }
+  100% { opacity: 0 }
+}
 .clip-badge { font-size: 11px; line-height: 1.5; border-width: 1px; border-radius: 100px; padding: 2px 8px; font-variant-numeric: tabular-nums }
 .clip-alert { justify-content: space-between; border-radius: 12px; border-width: 1px; font-size: 13px; padding: 6px 16px }
 .clip-deck, .clip-pair { display: grid; grid-template-columns: 1.1fr 1fr; gap: 16px; min-width: 0 }
@@ -79,9 +79,7 @@
 .clip-shots { display: flex; flex-direction: column }
 .clip-shots-bar { flex-wrap: wrap; gap: 10px; padding-block: 8px }
 .clip-shots-bar h2 { display: flex; align-items: baseline; gap: 5px }
-.clip-shots-bar h2 span, .clip-format { font-size: 12px; color: var(--text-muted); font-weight: 400 }
-.clip-script-heading { font-size: 14px; font-weight: 600; padding-left: 10px; border-left: var(--clip-border) }
-.clip-format { margin-left: auto }
+.clip-shots-bar h2 span { font-size: 12px; color: var(--text-muted); font-weight: 400 }
 .clip-group { display: grid; gap: 9px; padding: 13px 17px; font-size: 13px; border-bottom: var(--clip-border) }
 .clip-group[data-active="true"] { background-color: color-mix(in srgb, var(--group-tint) 10%, transparent); box-shadow: inset 3px 0 var(--group-tint) }
 .clip-group-poster { width: 44px; height: 54px; overflow: hidden; border-radius: 7px; flex-shrink: 0 }
@@ -154,7 +152,7 @@
 .clip-shot-meta:hover, .clip-shot-info:hover .clip-shot-no { color: var(--accent-1) }
 .clip-shot-head .clip-icon { width: 26px; height: 26px }
 .clip-transcript { position: relative; font-size: 14px; line-height: 1.6; margin-top: 2px; overflow-wrap: anywhere }
-.clip-transcript[data-full=false] { overflow: hidden; max-height: 4.8em }
+.clip-transcript[data-full=false] { overflow: hidden; max-height: 3.2em }
 .clip-phrase { cursor: pointer; border-radius: 3px; transition: background-color .12s }
 .clip-phrase:hover, .clip-phrase:focus-visible { text-decoration: underline; text-underline-offset: 3px }
 .clip-phrase[aria-current=true] { background-color: color-mix(in srgb, var(--group-tint, var(--accent-1)) 26%, transparent); font-weight: 600 }
@@ -213,10 +211,6 @@
   .clip-timeline-bar .clip-link { gap: 3px }
   .clip-toolbar { column-gap: 8px }
 }
-@container (width < 1060px) {
-  .clip-format { display: none }
-  .clip-script-tools:not(.clip-script-export) { margin-left: auto }
-}
 @container (width < 980px) {
   .clip-shot-info { gap: 8px }
   .clip-shot { gap: 10px; padding: 9px 10px }
@@ -240,17 +234,13 @@
   .clip-script-tools { gap: 7px }
   .clip-script-export { padding: 5px 8px }
   .clip-script-tools select { padding: 0 3px }
-  .clip-script-heading, .clip-export-label { display: none }
+  .clip-export-label { display: none }
   .clip-script-tools .clip-link { gap: 3px }
   .clip-line-text { padding: 6px 2px; font-size: 13px; gap: 4px }
-  .clip-file-line { flex-wrap: wrap; gap: 8px }
-  .clip-file { flex-basis: 100%; font-size: 12px; padding-left: 10px }
-  .clip-file-line > .clip-button { min-height: 36px; font-size: 13px }
   .clip-button { padding-inline: 9px; font-size: 12px; gap: 4px }
   .clip-toolbar { margin-left: 0 }
   .clip-bar { flex-wrap: wrap; padding: 8px 10px }
   .clip-pair { gap: 8px }
-  .clip-product { max-width: 130px; padding-inline: 7px }
   .clip-shot-thumb { width: 61px; aspect-ratio: 1.1 }
   .clip-shot-no { font-size: 11px }
   .clip-shot { gap: 8px; padding: 8px }

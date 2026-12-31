@@ -66,6 +66,8 @@ class BrandOut(BaseModel):
     accent_color: Optional[str] = None
     sort_order: int
     is_active: bool
+    restrict_permissions: bool = False
+    allowed_permissions: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -81,6 +83,8 @@ class BrandCreateRequest(BaseModel):
     accent_color: Optional[str] = Field(default=None, max_length=32)
     sort_order: Optional[int] = None
     is_active: bool = True
+    restrict_permissions: bool = False
+    allowed_permissions: list[str] = Field(default_factory=list)
 
 
 class BrandUpdateRequest(BaseModel):
@@ -90,6 +94,8 @@ class BrandUpdateRequest(BaseModel):
     accent_color: Optional[str] = Field(default=None, max_length=32)
     sort_order: Optional[int] = None
     is_active: Optional[bool] = None
+    restrict_permissions: Optional[bool] = None
+    allowed_permissions: Optional[list[str]] = None
 
 
 class BrandReorderRequest(BaseModel):

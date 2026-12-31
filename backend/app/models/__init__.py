@@ -3,18 +3,24 @@ from app.models.auth import (
     Brand,
     BrandSpu,
     Permission,
+    Platform,
     Role,
     RolePermission,
     User,
     UserBrand,
+    UserPermissionOverride,
+    UserPlatform,
     UserRole,
 )
 from app.models.base import Base, BigIntFK, BigIntPK, BigIntType, MYSQL_TABLE_ARGS, utcnow_naive
+from app.models.clip_framework import ClipFrameworkRevision
 from app.models.clip_lab import ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload
 from app.models.clip_library import (
     ClipAsset, ClipAssetAction, ClipAssetGroup, ClipAssetMember, ClipAssetSearchTerm,
-    ClipLibraryImport, ClipLibraryMedia, ClipNameAllocation, ClipNameCounter, ClipOutputUsage,
+    ClipIntentTerm, ClipLibraryImport, ClipLibraryMedia, ClipNameAllocation, ClipNameCounter,
+    ClipOutputUsage, ClipPersona,
 )
+from app.models.clip_studio import ClipSpeechDraft
 from app.models.live import (
     FeishuNotificationGroup,
     FeishuSendLog,
@@ -49,6 +55,7 @@ from app.models.system import (
 from app.models.visibility import CreatorAccount, VisibilityLog
 
 __all__ = [
+    "ClipSpeechDraft",
     "Base",
     "BigIntPK",
     "BigIntFK",
@@ -62,8 +69,12 @@ __all__ = [
     "RolePermission",
     "AuditLog",
     "Brand",
+    "Platform",
+    "UserPlatform",
+    "UserPermissionOverride",
     "UserBrand",
     "BrandSpu",
+    "ClipFrameworkRevision",
     "ClipGroupLabel",
     "ClipJob",
     "ClipRevision",
@@ -74,11 +85,13 @@ __all__ = [
     "ClipAssetGroup",
     "ClipAssetMember",
     "ClipAssetSearchTerm",
+    "ClipIntentTerm",
     "ClipLibraryImport",
     "ClipLibraryMedia",
     "ClipNameAllocation",
     "ClipNameCounter",
     "ClipOutputUsage",
+    "ClipPersona",
     "ExternalCredential",
     "CredentialPoolItem",
     "KuaishouOAuthAccount",

@@ -15,8 +15,10 @@ import {
 import { AuthImage } from "@/components/AuthImage";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { useConfirm } from "@/components/ConfirmDialog";
+import { Pagination } from "@/components/Pagination";
+import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
 import { GlassCard } from "@/components/GlassCard";
-import { Modal } from "@/components/Modal";
+import { Modal, ModalFormActions } from "@/components/Modal";
 import { PermissionGate } from "@/components/PermissionGate";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/Toast";
@@ -48,7 +50,8 @@ export function CommentLibraryPage() {
   const [items, setItems] = useState<CommentItem[]>([]);
   const [itemsTotal, setItemsTotal] = useState(0);
   const [itemPage, setItemPage] = useState(1);
-  const itemPageSize = 20;
+  const [itemPageSize, setItemPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const itemListRef = useRef<HTMLDivElement>(null);
   const [itemSearch, setItemSearch] = useState("");
   const [debouncedItemSearch, setDebouncedItemSearch] = useState("");
   const [itemStatusFilter, setItemStatusFilter] = useState<"" | "true" | "false">("");
@@ -174,7 +177,7 @@ export function CommentLibraryPage() {
         setLoadingItems(false);
       }
     },
-    [debouncedItemSearch, itemStatusFilter, itemPage, showToast]
+    [debouncedItemSearch, itemStatusFilter, itemPage, itemPageSize, showToast]
   );
 
   useEffect(() => {
@@ -527,7 +530,6 @@ export function CommentLibraryPage() {
     }
   };
 
-  const totalItemPages = Math.max(1, Math.ceil(itemsTotal / itemPageSize));
 
   return (
     <div className="space-y-5">
@@ -913,7 +915,7 @@ export function CommentLibraryPage() {
                     当前筛选条件下暂无评论条目
                   </div>
                 ) : (
-                  <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
+                  <div ref={itemListRef} className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
                     {items.map((item) => {
                       const checked = selectedItemIds.has(item.id);
                       return (
@@ -1013,32 +1015,12 @@ export function CommentLibraryPage() {
                   </div>
                 )}
 
-                {itemsTotal > itemPageSize && (
-                  <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between text-xs text-[var(--text-muted)]">
-                    <span>
-                      共 {itemsTotal} 条 · 第 {itemPage} / {totalItemPages} 页
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={itemPage <= 1}
-                        onClick={() => setItemPage((p) => Math.max(1, p - 1))}
-                        className="px-3 py-1 rounded-lg theme-btn-secondary disabled:opacity-40 cursor-pointer"
-                      >
-                        上一页
-                      </button>
-                      <button
-                        type="button"
-                        disabled={itemPage >= totalItemPages}
-                        onClick={() => setItemPage((p) => Math.min(totalItemPages, p + 1))}
-                        className="px-3 py-1 rounded-lg theme-btn-secondary disabled:opacity-40 cursor-pointer"
-                      >
-                        下一页
-                      </button>
-                    </div>
-                  </div>
-                )}
               </GlassCard>
+              {itemsTotal > 0 && <Pagination name="评论" total={itemsTotal} page={itemPage} pageSize={itemPageSize}
+                scrollRef={itemListRef} loading={loadingItems} onChange={(page, size) => {
+                  setItemPage(page);
+                  setItemPageSize(size);
+                }} />}
             </>
           )}
         </div>
@@ -1122,22 +1104,9 @@ export function CommentLibraryPage() {
               />
             </div>
           )}
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setEditingItem(null)}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={savingItem}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-60 cursor-pointer"
-            >
-              {savingItem ? "保存中..." : "确认保存"}
-            </button>
-          </div>
+          <ModalFormActions onCancel={() => setEditingItem(null)} submitDisabled={savingItem}>
+            {savingItem ? "保存中..." : "确认保存"}
+          </ModalFormActions>
         </form>
       </Modal>
 
@@ -1248,22 +1217,9 @@ export function CommentLibraryPage() {
               className="w-full px-3.5 py-2 rounded-xl theme-input text-sm"
             />
           </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setGroupModalOpen(false)}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={savingGroup}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-60 cursor-pointer"
-            >
-              {savingGroup ? "保存中..." : editingGroup ? "保存修改" : "确认创建"}
-            </button>
-          </div>
+          <ModalFormActions onCancel={() => setGroupModalOpen(false)} submitDisabled={savingGroup}>
+            {savingGroup ? "保存中..." : editingGroup ? "保存修改" : "确认创建"}
+          </ModalFormActions>
         </form>
       </Modal>
     </div>

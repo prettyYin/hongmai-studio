@@ -9,6 +9,14 @@ def cue(start, text, y=.71):
     return dict(start_ms=start, end_ms=start + 500, box=[.15, y, .85, y + .05], text=text, confidence=.99)
 
 
+def test_noisy_number_does_not_swallow_a_second_aligned_caption():
+    raw = dict(speech=[(0, 2)], lines=[(0, 2, "今年四十布用担心出门")])
+    frames = [cue(0, "今年740"), cue(500, "今年740"), cue(1000, "不用担心出门"), cue(1500, "不用担心出门")]
+    lines = script.compose(raw, frames, [0, 1000, 2000], {})
+    assert [(l["text"], l["start_ms"], l["end_ms"]) for l in lines] == [
+        ("今年四十", 0, 1000), ("不用担心出门", 1000, 2000)]
+
+
 def test_truncated_multibyte_cue_retries_only_that_interval_on_original_clock(tmp_path, monkeypatch):
     voice = script.clip_voice
     monkeypatch.setenv("CLIP_WHISPER_ROOT", str(tmp_path))
@@ -75,6 +83,17 @@ def test_confirmed_shot_overrides_asr_without_changing_other_lines():
                             {"1-2": "已确认", "0-999": "越界"})
     assert [line["text"] for line in result] == ["甲", "已确认", "乙"]
     assert (result[1]["start_ms"], result[1]["end_ms"], result[-1]["end_ms"]) == (213, 1328, 2200)
+
+
+def test_confirmed_music_discards_crossing_asr_but_preserves_screen_copy(tmp_path):
+    path = tmp_path / "confirmed-lines.json"
+    path.write_text('{"0-1":"真心的买回去感受一下","1-2":false,"2-3":"  "}', encoding="utf-8")
+    assert script._dictionary(path) == {"0-1": "真心的买回去感受一下"}
+    data = dict(speech=[(0, 4)], lines=[(0, .8, "错词"), (.8, 2, "看得紧"), (3, 4, "采访")])
+    lines = script.compose(data, [cue(2100, "展示效果")], [0, 1000, 3000, 4000],
+                           script._dictionary(path, allow_silence=True))
+    assert [(x["text"], x["origin"]) for x in lines] == [
+        ("真心的买回去感受一下", "confirmed"), ("展示效果", "screen"), ("采访", "audio")]
 
 
 def test_product_corrections_and_missing_ocr(tmp_path, monkeypatch):

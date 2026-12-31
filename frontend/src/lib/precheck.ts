@@ -2,7 +2,7 @@ import { apiRequest } from "@/lib/api";
 import type { Cue, Hit, Rule } from "./precheckRules";
 import { scan } from "./precheckRules";
 
-export type MediaSource = { name: string; product?: string; scope?: [number,number]; id?: number; file?: File };
+export type MediaSource = { name: string; product?: string; scope?: [number,number]; id?: number; file?: File; seconds?: number };
 export type Analysis = {
   width: number; height: number; duration: number; audio: boolean; interval?: number;
   warnings: string[]; lines: Cue[];

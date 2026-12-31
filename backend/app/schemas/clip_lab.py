@@ -3,13 +3,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, SecretStr, StrictInt, field_validator
+from pydantic import BaseModel, Field, ConfigDict, StrictInt, field_validator
 
 ClipStatus = Literal["queued", "processing", "ready", "failed"]
 
 
 class ClipUploadIn(BaseModel):
     destination: Literal["benchmark", "material"] = "benchmark"
+    platform_code: str | None = Field(default=None, max_length=64)
     brand_id: int = Field(gt=0)
     spu_id: int = Field(gt=0)
     filename: str = Field(min_length=1, max_length=255)
@@ -42,10 +43,13 @@ class ClipDelete(BaseModel):
 
 class ClipSourceOut(BaseModel):
     id: int
+    cover_version: int = 0
     brand_id: int
     spu_id: int
     brand_name: str
+    brand_color: str | None = None
     spu_name: str
+    platform_code: str = "kuaishou"
     original_name: str
     size_bytes: int
     created_at: datetime
@@ -62,6 +66,9 @@ class ClipSourceOut(BaseModel):
     has_audio: bool = False
     segment_count: int
     confirmed: bool
+    framework_enabled: bool = False
+    engine: str = ""
+    v1_summary: dict | None = None
 
 
 class ClipList(BaseModel):
@@ -85,7 +92,18 @@ class ClipFilters(BaseModel):
     batches: list[ClipBatch]
 
 
+class ClipReviewMember(BaseModel):
+    source_id: int
+    version: int
+    confirmed: bool
+
+
+class ClipReviewRelease(BaseModel):
+    versions: dict[int, StrictInt] = Field(min_length=1)
+
+
 class ClipDetail(ClipSourceOut):
+    review_batch: list[ClipReviewMember] = Field(default_factory=list)
     can_review: bool
     engine: str
     script_enabled: bool = False
@@ -113,16 +131,6 @@ class ClipExportOut(BaseModel):
     error: str | None
 
 
-class VolcKeyIn(BaseModel):
-    key: SecretStr
-
-
-class VolcKeyStatus(BaseModel):
-    configured: bool
-    verified_at: str | None = None
-    seed_visible: bool | None = None
-
-
 class ClipTrialTiming(BaseModel):
     inference: float = Field(gt=0, allow_inf_nan=False)
     total: float = Field(gt=0, allow_inf_nan=False)
@@ -140,26 +148,16 @@ class ClipCleanTrial(BaseModel):
     times: ClipTrialTiming
     device: str | None = None
     peak_mib: int | None = Field(default=None, ge=0)
-    reference: "ClipCloudJob | None" = None
 
 
-class ClipCloudIn(ClipExportIn):
-    consent: Literal["upload-to-mediakit"]
+class ClipCleanIn(ClipExportIn):
+    model_config = ConfigDict(extra="forbid")
     shot: StrictInt | None = Field(gt=0)
 
 
-class ClipCloudTiming(BaseModel):
-    duration_s: float | None = None
-    cloud_s: int | None = None
-    total_s: float | None = None
-
-
-class ClipCloudJob(ClipExportOut):
-    timing: ClipCloudTiming | None = None
+class ClipCleanJob(ClipExportOut):
     shot: int | None
     count: int
-    resume: bool
-    blocked: bool = False
 
 
 class ClipShotRange(BaseModel):
@@ -236,8 +234,7 @@ class ClipOneTakeIn(ClipExportIn):
 class ClipCleanOut(BaseModel):
     originals: list[ClipOriginal] = Field(default_factory=list)
     version: int
-    configured: bool
-    jobs: list[ClipCloudJob]
+    jobs: list[ClipCleanJob]
     trial: ClipCleanTrial | None = None
 
 
@@ -251,6 +248,7 @@ class ClipLine(BaseModel):
 
 
 class ClipScriptOut(BaseModel):
+    groups_pending: bool = False
     job_id: int
     status: ClipStatus
     progress: int

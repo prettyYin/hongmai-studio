@@ -30,25 +30,31 @@ def available(db):
     return max(0, shutil.disk_usage(settings.CLIP_MEDIA_ROOT).free-queued)
 
 
-def reserve(user, source, pictures):
-    return clip_remix.digest([user, source, pictures])
+def reserve(user, source, pictures, speech=""):
+    return clip_remix.digest([user, source, pictures] + ([speech] if speech else []))
 
 
 def add(db, user, studio, picks, batch, parent, submitted, brand, product):
     source = studio.main.source
     plan, frozen = studio.plan(picks)
+    dialogue = studio.dialogue
+    signature = dialogue.signature if dialogue else ""
+    scripts = {sid: studio.inputs.movies[int(sid)].lines for sid in frozen["movies"]}
+    if dialogue:
+        dialogue.check(plan)
     job = ClipJob(source_id=source.id, revision_id=studio.main.revision.id, kind="remix", created_by=user.id,
-                  result=dict(plan=plan.model_dump(), inputs=frozen, studio=True))
+                  result=dict(plan=plan.model_dump(), inputs=frozen, studio=True, dialogue=dialogue.edits if dialogue else {},
+                              recordings=getattr(studio, "recordings", {}), speech_scripts=scripts))
     db.add(job)
     db.flush()
     photos = picture(picks)
     details = dict(brand=brand, product=product, author=user.display_name or user.username,
-                   name=source.original_name, pictures=photos, repeat=sum(p.repeat for p in picks),
+                   name=source.original_name, pictures=photos, speech=signature, repeat=sum(p.repeat for p in picks),
                    total=studio.total, scale=studio.scale, replaced=plan.replaced, seconds=plan.duration_ms/1000,
                    fixed=[p.row.start_frame for p in picks if p.pinned])
     db.add(ClipOutput(job_id=job.id, source_id=source.id, user_id=user.id, trial=studio.trial,
                       parent_id=parent, batch=batch, submitted=submitted, estimate=estimate(source, plan),
-                      reservation=reserve(user.id, source.id, photos), details=details))
+                      reservation=reserve(user.id, source.id, photos, signature), details=details))
     return job.id
 
 
@@ -103,7 +109,7 @@ def publish(db, job):
         cursor += output_duration(row)
         v = row.replacement
         if v and v.edits:
-            from app.services.clip_subshots import intervals
+            intervals = lambda *a, **k: []  # legacy clip_subshots removed in v1.0
             donor = inputs.movies[v.source_id]
             for x, y in intervals(donor, v):
                 edit = v.edits.get(x)

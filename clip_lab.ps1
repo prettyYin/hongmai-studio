@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $backend = Join-Path $PSScriptRoot 'backend'
 $frontend = Join-Path $PSScriptRoot 'frontend'
 $state = Join-Path $backend 'data\clip-lab'
-$origin = 'http://127.0.0.1:15173'
+$origin = 'http://127.0.0.1:15174'
 $entry = "$origin/clip-lab/sources"
 $env:PYTHONUTF8 = '1'
 
@@ -30,8 +30,8 @@ if ($Stop) {
 }
 
 if (-not (Test-ClipService)) {
-    if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains 15173) {
-        throw 'Port 15173 is in use. No services were changed.'
+    if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains 15174) {
+        throw 'Port 15174 is in use. No services were changed.'
     }
     foreach ($bin in @('E:\Environment\Nodejs', 'E:\Environment\ffmpeg\bin', 'E:\Environment\Python312\Scripts')) {
         if (Test-Path -LiteralPath $bin) { $env:Path += ";$bin" }
@@ -42,7 +42,7 @@ if (-not (Test-ClipService)) {
     New-Item -ItemType Directory -Path $state -Force | Out-Null
     Push-Location $backend
     try {
-        & uv.exe sync --frozen --group voice --python 3.12
+        & uv.exe sync --python 3.12
         if ($LASTEXITCODE -ne 0) { throw 'Backend setup failed.' }
     } finally { Pop-Location }
     if (-not $UseBuiltFrontend -or -not (Test-Path -LiteralPath (Join-Path $frontend 'dist\index.html'))) {

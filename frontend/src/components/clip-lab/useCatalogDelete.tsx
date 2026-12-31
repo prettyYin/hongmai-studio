@@ -5,6 +5,7 @@ import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { api } from "@/lib/api";
 import { PERMS } from "@/lib/permissions";
+import { Waiting } from "./ClipProgress";
 
 type Item = { id: number; created_by: number };
 
@@ -21,13 +22,17 @@ export function useCatalogDelete(kind: "sources" | "assets", items: Item[] | und
   const page = (items || []).filter(allowed).map(item => item.id);
   const ids = page.filter(id => selection?.includes(id));
   const label = kind === "sources" ? "原片" : "原料";
-  async function remove(keys: number[], title?: string) {
+  async function remove(item?: Item) {
+    const keys = item ? [item.id] : ids;
     if (busy || !keys.length) return;
-    const message = kind === "sources"
-      ? "从原片库移除。已入库的原料、标注和历史成片保留，重新导入同一文件可恢复原片。"
-      : "所选原料将从库中移除，停止用于新匹配。原片、历史成片和未选中的组合或子镜头保留。";
-    if (!await confirm({ title: title ? "删除「" + title + "」？" : "删除所选 " + keys.length + " 条" + label + "？",
-      message, tone: "danger", confirmText: "确认删除" })) return;
+    if (!await confirm({
+      title: item ? "确定删除该" + label + "？" : "确定删除选中的 " + keys.length + " 条" + label + "？",
+      message: kind === "sources"
+        ? "保留原料、标注和成片，重新导入同一文件可恢复。"
+        : "删除后不再参与匹配，不影响原片和已有成片。",
+      tone: "danger",
+      confirmText: "删除",
+    })) return;
     setBusy(true);
     try {
       const { deleted } = await api.post<{ deleted: number }>("/api/v1/clip-lab/" + kind + "/delete", { ids: keys });
@@ -45,8 +50,8 @@ export function useCatalogDelete(kind: "sources" | "assets", items: Item[] | und
     <div className="inline-flex gap-2 items-center text-sm flex-wrap">
       <label className="flex items-center gap-1"><input type="checkbox" checked={ids.length === page.length}
         onChange={e => setSelection(e.target.checked ? page : [])} />全选本页</label>
-      <button className={danger} disabled={busy || !ids.length} onClick={() => remove(ids)}>
-        <Trash2 size={15} />删除已选（{ids.length}）</button>
+      <button className={danger} disabled={busy || !ids.length} onClick={() => remove()}>
+        {busy ? <Waiting>删除中</Waiting> : <><Trash2 size={15} />删除已选（{ids.length}）</>}</button>
       <button disabled={busy} onClick={() => setSelection(undefined)}>取消</button>
     </div> :
     <button className="inline-flex items-center gap-1.5 text-sm h-10 px-3 rounded-xl theme-btn-secondary"
@@ -57,8 +62,8 @@ export function useCatalogDelete(kind: "sources" | "assets", items: Item[] | und
         checked={ids.includes(item.id)} aria-label={"选择" + name} disabled={busy}
         onChange={e => setSelection(e.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id))} />
     </label>;
-  const single = (item: Item, name: string) => allowed(item) &&
-    <button className={danger} disabled={busy} onClick={() => remove([item.id], name)}>
-      <Trash2 size={15} />删除</button>;
+  const single = (item: Item) => allowed(item) &&
+    <button className={danger} disabled={busy} onClick={() => remove(item)}>
+      {busy ? <Waiting>删除中</Waiting> : <><Trash2 size={15} />删除</>}</button>;
   return { bulk, check, single };
 }

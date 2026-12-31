@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from bisect import bisect_left
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -13,6 +14,34 @@ LOG = logging.getLogger(__name__)
 MANIFEST = "thumbnails-v1.json"
 COLUMNS = 8
 MAX_ROWS = 16
+
+
+@lru_cache(maxsize=128)
+def preview_cover(path: Path, modified_ns: int, *, card: bool) -> bytes | None:
+    """Only library cards crop the first frame. Player posters keep its framing."""
+    import cv2
+    import numpy as np
+
+    try:
+        image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        if image is None:
+            return None
+        h, w = image.shape[:2]
+        if card:
+            # The card is 4:5, object-fit: cover, anchored at the top centre.
+            width, height = min(w, round(h * 4 / 5)), min(h, round(w * 5 / 4))
+            x = (w - width) // 2
+            image = image[:height, x:x + width]
+            if width > 400:
+                image = cv2.resize(image, (400, 500), interpolation=cv2.INTER_AREA)
+        elif max(w, h) > 640:
+            scale = 640 / max(w, h)
+            size = (max(1, round(w * scale)), max(1, round(h * scale)))
+            image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+        ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        return data.tobytes() if ok else None
+    except (cv2.error, OSError):
+        return None
 
 
 def sheet_name(page: int) -> str:

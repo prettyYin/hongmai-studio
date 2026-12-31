@@ -77,10 +77,11 @@ export function SourceFrames({ sourceId, children, clean = false }: { sourceId: 
   return <FrameContext.Provider value={pool}>{children}</FrameContext.Provider>;
 }
 
-export function SourceFrame({ frame, mode = "thumbnail", priority = false }: {
+export function SourceFrame({ frame, mode = "thumbnail", priority = false, onImage }: {
   frame: number;
   mode?: "thumbnail" | "compare" | "overlay";
   priority?: boolean;
+  onImage?: (frame: number, blob: Blob) => void;
 }) {
   const full = mode !== "thumbnail";
   const pool = useContext(FrameContext)!;
@@ -97,6 +98,7 @@ export function SourceFrame({ frame, mode = "thumbnail", priority = false }: {
     if (!visible) return;
     let url: string | null;
     const unwatch = pool.watch(frame, full ? 2 : priority ? 1 : 0, (blob) => {
+      if (blob) onImage?.(frame, blob);
       url = blob ? URL.createObjectURL(blob) : null;
       setImage({ frame, url });
     });
@@ -105,7 +107,7 @@ export function SourceFrame({ frame, mode = "thumbnail", priority = false }: {
       if (url) URL.revokeObjectURL(url);
       setImage(undefined);
     };
-  }, [frame, pool, visible, full, priority]);
+  }, [frame, pool, visible, full, priority, onImage]);
 
   const alt = (pool.clean ? "去字幕第 " : "原片第 ") + frame + " 帧";
   // The video is already paused underneath. Only cover it with a loaded

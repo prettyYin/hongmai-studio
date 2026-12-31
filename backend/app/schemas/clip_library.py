@@ -8,7 +8,9 @@ class LibraryItem(BaseModel):
     created_by: int
     source_id: int
     original_name: str
-    kind: Literal["one_take", "kol", "interview", "promo", "demo", "part", "shot", "fragment"]
+    platform_code: str = "kuaishou"
+    kind: Literal["framework", "group", "shot", "one_take", "kol", "interview", "promo", "demo", "part", "fragment"]
+    v1_meta: dict | None = None
     original: bool
     display_name: str
     category: str
@@ -26,6 +28,9 @@ class LibraryItem(BaseModel):
     segment: int | None = None
     has_profile: bool = False
     continuous: bool = False
+    visual_group_id: str | None = None
+    variant_count: int = 1
+    variant_durations_ms: list[int] = Field(default_factory=list)
 
 
 class LibraryPage(BaseModel):
@@ -41,6 +46,7 @@ class LibraryDetail(BaseModel):
     boundaries_ms: list[float]
     segments: list[LibraryItem] = Field(default_factory=list)
     actions: list[str] = Field(default_factory=list)
+    visual_variants: list[LibraryItem] = Field(default_factory=list)
 
 
 class LibraryCandidates(BaseModel):
@@ -80,6 +86,16 @@ class LibraryImportItem(BaseModel):
     count: int
     progress: int
     errors: list[str]
+
+
+class LibraryImportPage(BaseModel):
+    items: list[LibraryImportItem]
+    total: int
+    all_total: int = 0
+    completed: int
+    active: int
+    pending: int = 0
+    failed: int
 
 
 class LibraryRetry(BaseModel):

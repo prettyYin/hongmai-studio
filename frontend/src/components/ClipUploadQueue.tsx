@@ -1,18 +1,20 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { clipApi } from "@/lib/clipLab";
+import { uploadResult } from "@/lib/clipProgress";
 import { ApiError } from "@/lib/api";
 import { useToast } from "@/components/Toast";
 
 interface Item {
   file: File;
   state: "pending" | "running" | "error" | "done" | "duplicate" | "cancelled";
-  percent: number;
+  uploaded: number;
   error?: string;
   uploadId?: number;
 }
 
-interface Batch {
+export interface Batch {
   destination: "benchmark" | "material";
+  platformCode?: string;
   id: string;
   product: string;
   spuId: number;
@@ -22,11 +24,12 @@ interface Batch {
 
 interface Queue {
   batch: Batch | null;
+  failures: Batch[];
   busy: boolean;
-  submit: (files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"]) => string;
+  submit: (files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"], platformCode?: string) => string;
   cancel: (index: number) => void;
-  retry: (index: number) => void;
-  dismiss: () => void;
+  retry: (batch: Batch, index: number) => void;
+  dismiss: (id: string) => void;
 }
 
 const Context = createContext<Queue | null>(null);
@@ -39,9 +42,9 @@ export function useClipUploads() {
 // Keep the queue mounted across navigation to the frame review page.
 export function ClipUploadQueue({ children }: { children: ReactNode }) {
   const [batch, setBatch] = useState<Batch | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [failures, setFailures] = useState<Batch[]>([]);
+  const busy = !!batch;
   const active = useRef<Batch | null>(null);
-  const running = useRef(false);
   const { showToast } = useToast();
 
   useEffect(() => () => { active.current = null; }, []);
@@ -57,9 +60,8 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
   }
 
   async function process(value: Batch) {
-    if (running.current) return;
-    running.current = true;
-    setBusy(true);
+    if (active.current) return;
+    active.current = value;
     try {
       while (active.current === value) {
         const item = value.items.find(x => x.state === "pending");
@@ -69,23 +71,25 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
         try {
           const upload = item.uploadId
             ? await clipApi.progress(item.uploadId)
-            : await clipApi.beginUpload(value.brandId, value.spuId, value.id, item.file, value.destination);
+            : await clipApi.beginUpload(value.brandId, value.spuId, value.id, item.file, value.destination, value.platformCode);
           item.uploadId = upload.upload_id;
           const received = new Set(upload.received);
           const count = Math.ceil(item.file.size / upload.chunk_size);
+          const partSize = (n: number) => Math.min(upload.chunk_size, item.file.size - n * upload.chunk_size);
+          item.uploaded = [...received].reduce((total, n) => total + partSize(n), 0);
+          render(value);
           for (let n = 0; n < count; n++) {
             if (active.current !== value) return;
             if (!received.has(n)) {
               const start = n * upload.chunk_size;
               await clipApi.uploadPart(upload.upload_id, n, item.file.slice(start, start + upload.chunk_size));
+              item.uploaded += partSize(n);
+              render(value);
             }
-            item.percent = Math.floor((n + 1) / count * 99);
-            render(value);
           }
           if (active.current !== value) return;
           const result = await clipApi.complete(upload.upload_id);
           item.state = result.duplicate ? "duplicate" : "done";
-          item.percent = 100;
         } catch (error) {
           if (error instanceof ApiError && [404, 410].includes(error.status)) item.uploadId = undefined;
           item.error = error instanceof Error ? error.message : "上传失败";
@@ -94,24 +98,28 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
         if (active.current === value) render(value);
       }
       if (active.current === value) {
-        const failed = value.items.filter(x => x.state === "error").length;
-        const added = value.items.filter(x => x.state === "done").length;
-        const dup = value.items.filter(x => x.state === "duplicate").length;
-        showToast(`新导入 ${added} 条，复用 ${dup} 条${failed ? `，失败 ${failed} 条` : ""}`, failed ? "warning" : "success");
+        const result = uploadResult(value.destination, value.items);
+        if (result.failed) {
+          setFailures(previous => [value, ...previous]);
+          // The open library already shows the failure summary and retry controls.
+          const page = value.destination === "material" ? "/clip-lab/library" : "/clip-lab/sources";
+          if (window.location.pathname === page) return;
+        }
+        showToast(result.message, result.type);
       }
     } finally {
-      running.current = false;
-      setBusy(false);
+      active.current = null;
+      setBatch(null);
     }
   }
-  function submit(files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"]) {
-    if (running.current) throw new Error("上批文件仍在上传");
+  function submit(files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"], platformCode?: string) {
+    if (active.current) throw new Error("上批文件仍在上传");
     const value: Batch = {
-      id: crypto.randomUUID(), brandId, spuId, product, destination,
-      items: files.map(file => ({ file, percent: 0, state: "pending" })),
+      // HTTP on a LAN address lacks randomUUID, but still supports getRandomValues.
+      id: crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join("-"),
+      brandId, spuId, product, destination, platformCode,
+      items: files.map(file => ({ file, uploaded: 0, state: "pending" })),
     };
-    active.current = value;
-    render(value);
     void process(value);
     return value.id;
   }
@@ -121,17 +129,21 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
     value.items[index].state = "cancelled";
     render(value);
   }
-  function retry(index: number) {
-    const value = active.current;
-    if (!value || value.items[index]?.state !== "error") return;
-    Object.assign(value.items[index], { state: "pending", error: undefined });
-    render(value);
-    void process(value);
+  function retry(value: Batch, index: number) {
+    if (active.current) {
+      if (active.current.id !== value.id || active.current.items[index]?.state !== "error") return;
+      Object.assign(active.current.items[index], { state: "pending", error: undefined });
+      render(active.current);
+      return;
+    }
+    if (value.items[index]?.state !== "error") return;
+    dismiss(value.id);
+    const items = value.items.slice();
+    items[index] = { ...items[index], state: "pending", error: undefined };
+    void process({ ...value, items });
   }
-  function dismiss() {
-    if (running.current) return;
-    active.current = null;
-    setBatch(null);
+  function dismiss(id: string) {
+    setFailures(previous => previous.filter(item => item.id !== id));
   }
-  return <Context.Provider value={{ batch, busy, submit, cancel, retry, dismiss }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ batch, failures, busy, submit, cancel, retry, dismiss }}>{children}</Context.Provider>;
 }

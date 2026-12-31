@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Modal } from "@/components/Modal";
+import { Pagination } from "@/components/Pagination";
+import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -6,8 +9,6 @@ import {
   Check,
   CheckCheck,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   History,
   Info,
   RefreshCw,
@@ -105,7 +106,8 @@ export function NotificationBell() {
   const [historyItems, setHistoryItems] = useState<InAppNotification[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyPage, setHistoryPage] = useState(1);
-  const [historyPageSize, setHistoryPageSize] = useState(20);
+  const [historyPageSize, setHistoryPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const historyListRef = useRef<HTMLDivElement>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historySearchInput, setHistorySearchInput] = useState("");
   const [historyKeyword, setHistoryKeyword] = useState("");
@@ -275,15 +277,6 @@ export function NotificationBell() {
     };
   }, [open, updatePosition]);
 
-  useEffect(() => {
-    if (!historyOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setHistoryOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [historyOpen]);
-
   const handleMarkAllRead = async () => {
     setMarkingAll(true);
     try {
@@ -360,7 +353,6 @@ export function NotificationBell() {
     }
   };
 
-  const historyTotalPages = Math.max(1, Math.ceil(historyTotal / historyPageSize));
 
   return (
     <>
@@ -552,221 +544,171 @@ export function NotificationBell() {
           document.body
         )}
 
-      {historyOpen &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
-          >
-            <div className="w-[780px] max-w-[calc(100vw-32px)] max-h-[85vh] flex flex-col rounded-2xl bg-[var(--modal-bg)] border border-[var(--border-strong)] shadow-2xl overflow-hidden">
-              {/* Modal Header */}
-              <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
-                <div className="flex items-center gap-2.5">
-                  <History className="w-4 h-4 text-[var(--accent-1)]" />
-                  <span className="text-sm font-bold text-[var(--text-main)]">全部历史通知</span>
-                  {unreadCount > 0 && (
-                    <span className="text-[11px] px-2 py-0.5 rounded-full border badge-rose font-medium">
-                      {unreadCount} 未读
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={historyLoading}
-                    onClick={() => void fetchHistoryNotifications()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${historyLoading ? "animate-spin" : ""}`} />
-                    <span>刷新</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={markingAll || unreadCount === 0}
-                    onClick={() => void handleMarkAllRead()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs theme-btn-secondary disabled:opacity-40 cursor-pointer"
-                  >
-                    <CheckCheck className="w-3.5 h-3.5" />
-                    <span>全部已读</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setHistoryOpen(false)}
-                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
-                    aria-label="关闭"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Filter Bar */}
-              <div className="px-5 py-3 border-b border-[var(--border-subtle)] bg-[var(--surface)] flex flex-wrap items-center gap-2.5 shrink-0">
-                <div className="relative flex-1 min-w-[220px]">
-                  <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={historySearchInput}
-                    onChange={(e) => setHistorySearchInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        setHistoryPage(1);
-                        setHistoryKeyword(historySearchInput.trim());
-                      }
-                    }}
-                    placeholder="搜索通知标题或正文（如订单号、素材名）..."
-                    className="w-full pl-8 pr-7 py-1.5 rounded-lg text-xs bg-[var(--surface-inset)] border border-[var(--border-subtle)] text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-1)]"
-                  />
-                  {historySearchInput && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHistorySearchInput("");
-                        setHistoryKeyword("");
-                        setHistoryPage(1);
-                      }}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
-                      aria-label="清空搜索"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-
-                <select
-                  value={historyCategory}
-                  onChange={(e) => {
-                    setHistoryCategory(e.target.value);
-                    setHistoryPage(1);
+      {historyOpen && (
+        <Modal
+          open
+          title="全部历史通知"
+          onClose={() => setHistoryOpen(false)}
+          maxWidthClass="max-w-[780px]"
+          bodyRef={historyListRef}
+          footer={
+            <Pagination name="通知" inline showTotal loading={historyLoading} scrollRef={historyListRef}
+              page={historyPage} pageSize={historyPageSize} total={historyTotal}
+              onChange={(page, size) => { setHistoryPage(page); setHistoryPageSize(size); }} />
+          }
+        >
+          <div className="sm:sticky sm:top-0 z-10 bg-[var(--modal-bg)]">
+            <div className="flex items-center justify-end flex-wrap gap-2">
+              {unreadCount > 0 && (
+                <span className="mr-auto text-[11px] px-2 py-0.5 rounded-full border badge-rose font-medium">
+                  {unreadCount} 未读
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={historyLoading}
+                onClick={() => void fetchHistoryNotifications()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${historyLoading ? "animate-spin" : ""}`} />
+                <span>刷新</span>
+              </button>
+              <button
+                type="button"
+                disabled={markingAll || unreadCount === 0}
+                onClick={() => void handleMarkAllRead()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs theme-btn-secondary disabled:opacity-40 cursor-pointer"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                <span>全部已读</span>
+              </button>
+            </div>
+            <div className="py-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center gap-2.5 shrink-0">
+              <div className="relative flex-1 min-w-[min(220px,100%)]">
+                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={historySearchInput}
+                  onChange={(e) => setHistorySearchInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      setHistoryPage(1);
+                      setHistoryKeyword(historySearchInput.trim());
+                    }
                   }}
-                  className="px-2.5 py-1.5 rounded-lg text-xs bg-[var(--surface-inset)] border border-[var(--border-subtle)] text-[var(--text-main)] focus:outline-none focus:border-[var(--accent-1)] cursor-pointer"
-                >
-                  {CATEGORY_OPTIONS.map((opt) => (
-                    <option key={opt.value || "all"} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-
-                <div className="inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-0.5 text-xs">
-                  {(
-                    [
-                      { value: "", label: "全部" },
-                      { value: "unread", label: "未读" },
-                      { value: "read", label: "已读" },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.value || "all"}
-                      type="button"
-                      onClick={() => {
-                        setHistoryReadStatus(opt.value);
-                        setHistoryPage(1);
-                      }}
-                      className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                        historyReadStatus === opt.value
-                          ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] font-semibold"
-                          : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Modal List */}
-              <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
-                {historyLoading && historyItems.length === 0 ? (
-                  <div className="py-16 text-center text-xs text-[var(--text-muted)]">
-                    加载历史通知中...
-                  </div>
-                ) : historyItems.length === 0 ? (
-                  <div className="py-16 text-center text-xs text-[var(--text-muted)]">
-                    暂无符合条件的历史通知
-                  </div>
-                ) : (
-                  historyItems.map((item) => {
-                    const catLabel = CATEGORY_LABELS[item.category] || item.category;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => void handleItemClick(item)}
-                        className={`w-full text-left px-5 py-3.5 flex items-start gap-3 transition-colors hover:bg-[var(--surface-hover)] cursor-pointer ${
-                          item.is_read ? "opacity-80" : "bg-[var(--surface-inset)]"
-                        }`}
-                      >
-                        {renderLevelIcon(item.level)}
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="text-xs font-semibold text-[var(--text-main)] truncate">
-                                {renderHighlightedNotificationText(item.title)}
-                              </span>
-                              <span className="text-[10px] px-1.5 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--text-muted)] shrink-0">
-                                {catLabel}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                                {formatDateTime(item.created_at)}
-                              </span>
-                              {!item.is_read && (
-                                <span className="w-2 h-2 rounded-full bg-rose-500" />
-                              )}
-                            </div>
-                          </div>
-                          <p className="text-xs text-[var(--text-secondary)] leading-relaxed break-words">
-                            {renderHighlightedNotificationText(item.content)}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })
+                  placeholder="搜索通知标题或正文（如订单号、素材名）..."
+                  className="w-full pl-8 pr-7 py-1.5 rounded-lg text-xs bg-[var(--surface-inset)] border border-[var(--border-subtle)] text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-1)]"
+                />
+                {historySearchInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHistorySearchInput("");
+                      setHistoryKeyword("");
+                      setHistoryPage(1);
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                    aria-label="清空搜索"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 )}
               </div>
 
-              {/* Pagination Footer */}
-              <div className="px-5 py-3 border-t border-[var(--border-subtle)] bg-[var(--surface)] flex items-center justify-between gap-3 shrink-0 text-xs">
-                <span className="text-[var(--text-muted)] tabular-nums">
-                  共 {historyTotal} 条 · 第 {historyPage} / {historyTotalPages} 页
-                </span>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={historyPageSize}
-                    onChange={(e) => {
-                      setHistoryPageSize(Number(e.target.value));
+              <select
+                value={historyCategory}
+                onChange={(e) => {
+                  setHistoryCategory(e.target.value);
+                  setHistoryPage(1);
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs bg-[var(--surface-inset)] border border-[var(--border-subtle)] text-[var(--text-main)] focus:outline-none focus:border-[var(--accent-1)] cursor-pointer"
+              >
+                {CATEGORY_OPTIONS.map((opt) => (
+                  <option key={opt.value || "all"} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+
+              <div className="inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-0.5 text-xs">
+                {(
+                  [
+                    { value: "", label: "全部" },
+                    { value: "unread", label: "未读" },
+                    { value: "read", label: "已读" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.value || "all"}
+                    type="button"
+                    onClick={() => {
+                      setHistoryReadStatus(opt.value);
                       setHistoryPage(1);
                     }}
-                    className="px-2 py-1 rounded-lg text-xs bg-[var(--surface-inset)] border border-[var(--border-subtle)] text-[var(--text-main)] cursor-pointer"
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                      historyReadStatus === opt.value
+                        ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] font-semibold"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                    }`}
                   >
-                    <option value={20}>20 条/页</option>
-                    <option value={50}>50 条/页</option>
-                  </select>
-                  <button
-                    type="button"
-                    disabled={historyPage <= 1 || historyLoading}
-                    onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-[var(--text-main)] hover:bg-[var(--surface-hover)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                    <span>上一页</span>
+                    {opt.label}
                   </button>
-                  <button
-                    type="button"
-                    disabled={historyPage >= historyTotalPages || historyLoading}
-                    onClick={() => setHistoryPage((p) => Math.min(historyTotalPages, p + 1))}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-[var(--text-main)] hover:bg-[var(--surface-hover)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    <span>下一页</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                ))}
               </div>
             </div>
-          </div>,
-          document.body
-        )}
+          </div>
+          <div className="divide-y divide-[var(--border-subtle)]">
+            {historyLoading && historyItems.length === 0 ? (
+              <div className="py-16 text-center text-xs text-[var(--text-muted)]">
+                加载历史通知中...
+              </div>
+            ) : historyItems.length === 0 ? (
+              <div className="py-16 text-center text-xs text-[var(--text-muted)]">
+                暂无符合条件的历史通知
+              </div>
+            ) : (
+              historyItems.map((item) => {
+                const catLabel = CATEGORY_LABELS[item.category] || item.category;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => void handleItemClick(item)}
+                    className={`w-full text-left px-2 py-3.5 flex items-start gap-3 transition-colors hover:bg-[var(--surface-hover)] cursor-pointer ${
+                      item.is_read ? "opacity-80" : "bg-[var(--surface-inset)]"
+                    }`}
+                  >
+                    {renderLevelIcon(item.level)}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-xs font-semibold text-[var(--text-main)] truncate">
+                            {renderHighlightedNotificationText(item.title)}
+                          </span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--text-muted)] shrink-0">
+                            {catLabel}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                            {formatDateTime(item.created_at)}
+                          </span>
+                          {!item.is_read && (
+                            <span className="w-2 h-2 rounded-full bg-rose-500" />
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-xs text-[var(--text-secondary)] leading-relaxed break-words">
+                        {renderHighlightedNotificationText(item.content)}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </Modal>
+      )}
     </>
   );
 }

@@ -1,11 +1,37 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Download, Film, Layers, LoaderCircle, Play, X } from "lucide-react";
-import { Modal } from "@/components/Modal";
+import { ArrowLeft, ChevronRight, Download, Film, Layers, LoaderCircle, Play } from "lucide-react";
+import { Modal, ModalCloseButton } from "@/components/Modal";
+import { UsageCount } from "./ClipCardMetrics";
 import type { useCatalogDelete } from "./useCatalogDelete";
 import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
-import { library, type Asset, type AssetDetail, type Related } from "@/lib/clipLibrary";
+import { library, type Asset, type AssetDetail, type CrossVideoMatches, type Related, type V1AssetMeta } from "@/lib/clipLibrary";
+
+const GENERIC_PERSONA_RE = /通用|多位|多人|单人|女生|男生|素人|主讲|模特|博主|未知|路人|受访/;
+
+function levelLabel(level?: V1AssetMeta["level"]) {
+  if (level === "framework") return "整段框架";
+  if (level === "group") return "镜头组";
+  return "单个镜头";
+}
+
+function formatNamedPersona(meta?: V1AssetMeta | null) {
+  const persona = meta?.persona?.trim();
+  if (!persona) return null;
+  if (meta?.persona_role === "GENERIC" || meta?.persona_role === "UGC") return null;
+  if (GENERIC_PERSONA_RE.test(persona)) return null;
+  return `${persona}${meta?.persona_role_label ? `（${meta.persona_role_label}）` : ""}`;
+}
+
+function rowDisplayTitle(item: Asset, preferSummary: boolean) {
+  const summary = item.v1_meta?.visual_summary?.trim();
+  return preferSummary && summary ? summary : item.display_name;
+}
+
+function formatZone(zone?: string) {
+  return zone ? zone.replace(/\s*·\s*/g, " · ") : "";
+}
 
 const SetPreviewOpen = createContext<(open: boolean) => void>(() => {});
 
@@ -18,15 +44,17 @@ export function shotLabel(item: Pick<Asset, "first_shot" | "last_shot">) {
   return "第 " + item.first_shot + (item.first_shot === item.last_shot ? "" : "～" + item.last_shot) + " 镜";
 }
 
-export function DownloadAsset({ item, compact = false }: { item: Asset; compact?: boolean }) {
+export function DownloadAsset({ item, compact = false, mediaEdition = "default" }: {
+  item: Asset; compact?: boolean; mediaEdition?: "default" | "original";
+}) {
   const { can } = useAuth();
   const { showToast } = useToast();
   const [pending, setPending] = useState(false);
   if (!can(PERMS.CLIP_LAB_EXPORT)) return null;
-  if (item.kind === "fragment") return <span className="text-xs theme-text-muted">残片仅供核对</span>;
+  if (item.kind === "fragment") return <span className="text-xs theme-text-muted">片段过短，仅供预览</span>;
   async function save() {
     setPending(true);
-    try { await library.download(item); }
+    try { await library.download(item, mediaEdition); }
     catch (e) { showToast(e instanceof Error ? e.message : "导出失败", "error"); }
     finally { setPending(false); }
   }
@@ -35,11 +63,11 @@ export function DownloadAsset({ item, compact = false }: { item: Asset; compact?
     className={"inline-flex items-center justify-center gap-1.5 shrink-0 rounded-xl h-9 text-sm disabled:opacity-50 " +
       (compact ? "theme-btn-secondary w-9" : "theme-btn-primary px-4")}>
     {pending ? <LoaderCircle size={15} className="animate-spin" /> : <Download size={15} />}
-    {!compact && (pending ? "导出中" : "导出 MP4")}
+    {!compact && (pending ? "导出中" : (mediaEdition === "original" ? "导出原声 MP4" : "导出 MP4"))}
   </button>;
 }
 
-function useAssetMedia(item: Asset, part: "preview" | "cover" | "playback", enabled = true) {
+function useAssetMedia(item: Asset, part: "preview" | "cover" | "playback", enabled = true, mediaEdition: "default" | "original" = "default") {
   const { can } = useAuth();
   const edition = part === "playback" && (item.kind === "fragment" || !can(PERMS.CLIP_LAB_EXPORT))
     ? "preview" : part;
@@ -52,21 +80,21 @@ function useAssetMedia(item: Asset, part: "preview" | "cover" | "playback", enab
     if (!enabled) return;
     const controller = new AbortController();
     let src = "";
-    library.media(item, edition, controller.signal).then(file => {
+    library.media(item, edition, controller.signal, mediaEdition).then(file => {
       if (!controller.signal.aborted) {
         src = URL.createObjectURL(file);
         setUrl(src);
       }
     }).catch(e => { if (!controller.signal.aborted) setError(e.message || "加载媒体失败"); });
     return () => { controller.abort(); if (src) URL.revokeObjectURL(src); };
-  }, [item.id, item.segment, item.original, edition, enabled, retry]);
+  }, [item.id, item.segment, item.original, edition, mediaEdition, enabled, retry]);
   return { url, error, retry: () => setRetry(n => n + 1), fail: () => setError("无法播放该片段") };
 }
 
-export function AssetMedia({ item, player = false, suspended = false }: {
-  item: Asset; player?: boolean; suspended?: boolean;
+export function AssetMedia({ item, player = false, suspended = false, mediaEdition = "default" }: {
+  item: Asset; player?: boolean; suspended?: boolean; mediaEdition?: "default" | "original";
 }) {
-  const { url, error, retry, fail } = useAssetMedia(item, player ? "playback" : "cover");
+  const { url, error, retry, fail } = useAssetMedia(item, player ? "playback" : "cover", true, mediaEdition);
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const el = video.current;
@@ -81,10 +109,8 @@ export function AssetMedia({ item, player = false, suspended = false }: {
       onError={fail} /> :
       <div className="flex items-center gap-2 text-white/75 text-sm"><LoaderCircle size={16} className="animate-spin" />正在载入原速预览</div>;
   }
-  return url ? <>
-    <img alt="" className="absolute inset-0 w-full h-full object-cover blur-xl opacity-50 scale-125" src={url} />
-    <img alt="" className="absolute inset-0 w-full h-full object-contain" src={url} />
-  </> : <Film className="text-white/50" aria-hidden />;
+  return url ? <img alt="" className="absolute inset-0 size-full object-cover object-[center_40%] transition-transform duration-300 group-hover:scale-105" src={url} />
+    : <Film className="text-white/50" aria-hidden />;
 }
 
 function Thumbnail({ item }: { item: Asset }) {
@@ -147,8 +173,7 @@ function Thumbnail({ item }: { item: Asset }) {
       <header className="flex gap-3 items-center py-3 px-4">
         <h3 className="font-semibold text-sm truncate">{item.display_name}</h3>
         <span className="text-xs theme-text-muted tabular-nums shrink-0 ml-auto">{duration(item)}</span>
-        <button type="button" className="size-8 shrink-0 rounded-full grid place-items-center theme-btn-secondary"
-          aria-label="关闭预览" onClick={close}><X size={16} /></button>
+        <ModalCloseButton closeLabel="关闭预览" onClose={close} />
       </header>
       <div className="h-[min(74dvh,800px)] bg-black grid place-items-center">
         {preview.error ? <button className="text-white text-sm" onClick={preview.retry}>{preview.error} · 重新加载</button>
@@ -160,8 +185,8 @@ function Thumbnail({ item }: { item: Asset }) {
   </>;
 }
 
-function AssetRow({ item, select, matched, source = false }: {
-  item: Asset; select: (a: Asset) => void; matched?: boolean; source?: boolean;
+function AssetRow({ item, select, matched, source = false, preferSummary = false }: {
+  item: Asset; select: (a: Asset) => void; matched?: boolean; source?: boolean; preferSummary?: boolean;
 }) {
   return <div className="flex gap-3 items-center py-2.5 border-b border-[var(--border-subtle)] last:border-0">
     <Thumbnail item={item} />
@@ -170,7 +195,7 @@ function AssetRow({ item, select, matched, source = false }: {
       <span className="flex-1 min-w-0">
         <span className="block text-sm font-medium break-all">
           {matched && <span className="badge-emerald rounded px-1.5 py-0.5 mr-1.5 text-xs">匹配</span>}
-          {item.display_name}
+          {rowDisplayTitle(item, preferSummary)}
         </span>
         <span className="block text-xs theme-text-muted mt-1.5 tabular-nums">{item.has_children && "组合 · "}{duration(item)}</span>
         {source && <span className="block text-xs theme-text-muted truncate mt-1" title={item.original_name}>来源：{item.original_name}</span>}
@@ -197,7 +222,7 @@ function Relatives({ item, select }: { item: Asset; select: (a: Asset) => void }
     <h3 className="font-semibold text-sm">同类素材</h3>
     {error && <p className="text-xs theme-text-muted">{error}</p>}
     {data && <>
-      {!data.alternatives.length && <p className="text-xs theme-text-muted">暂无符合条件的已确认不同源素材</p>}
+      {!data.alternatives.length && <p className="text-xs theme-text-muted">暂无其他来源的同类素材</p>}
       {data.alternatives.map(([first, ...others]) => <div key={first.id}>
         <AssetRow item={first} select={select} source />
         {others.length > 0 && <details className="pl-4">
@@ -206,16 +231,56 @@ function Relatives({ item, select }: { item: Asset; select: (a: Asset) => void }
         </details>}
       </div>)}
       <h3 className="font-semibold text-sm">同源素材</h3>
-      {!data.same_origin.length && <p className="text-xs theme-text-muted">暂无已确认的同源剪法</p>}
+      {!data.same_origin.length && <p className="text-xs theme-text-muted">暂无该素材的其他剪辑版本</p>}
       {data.same_origin.map(a => <AssetRow key={a.id} item={a} select={select} source />)}
     </>}
   </section>;
 }
 
-function PlayerContent({ item, select, search }: { item: Asset; select: (a: Asset) => void; search: string }) {
+function CrossMatches({ item, select }: { item: Asset; select: (a: Asset) => void }) {
+  const [data, setData] = useState<CrossVideoMatches>();
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setData(undefined);
+    library.matches(item.id, ctrl.signal).then(res => {
+      if (!ctrl.signal.aborted) setData(res);
+    }).catch(() => {});
+    return () => ctrl.abort();
+  }, [item.id]);
+  if (!data || data.blocked_reason) return null;
+  const allMatches = [...data.exact_matches, ...data.semantic_matches];
+  if (allMatches.length === 0) return null;
+  return <section className="space-y-1.5 mt-5 pt-4 border-t border-[var(--border-subtle)]">
+    <h3 className="flex items-center gap-2 font-semibold text-sm">
+      可互换同类素材
+      <span className="rounded-full bg-[var(--surface-inset)] px-2 py-0.5 text-[11px] font-semibold theme-text-muted tabular-nums">
+        {allMatches.length}
+      </span>
+    </h3>
+    {allMatches.map(({ item: cand }) => (
+      <AssetRow key={cand.id} item={cand} select={select} source />
+    ))}
+  </section>;
+}
+
+function PlayerContent({ item, select, search, deleteAction }: {
+  item: Asset; select: (a: Asset) => void; search: string; deleteAction?: React.ReactNode;
+}) {
   const [detail, setDetail] = useState<AssetDetail>();
   const [error, setError] = useState("");
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [mediaEdition, setMediaEdition] = useState<"default" | "original">("default");
+  const hasCleanEdition = !!item.v1_meta?.clean_edition;
+  const v1 = item.v1_meta;
+  const namedPersona = formatNamedPersona(v1);
+  const categoryParts = v1
+    ? [levelLabel(v1.level), v1.fw_class_label, v1.sg_function_label].filter(Boolean)
+    : Array.from(new Set([item.category, item.subtype, ...item.groups].filter((x): x is string => Boolean(x))));
+  const zoneText = formatZone(v1?.subject_zone_label);
+  const showAlerts = Boolean(v1?.has_festival_timing || v1?.is_aigc);
+  useEffect(() => {
+    setMediaEdition("default");
+  }, [item.id]);
   useEffect(() => {
     const ctrl = new AbortController();
     library.detail(item, search, ctrl.signal).then(data => {
@@ -224,38 +289,114 @@ function PlayerContent({ item, select, search }: { item: Asset; select: (a: Asse
     return () => ctrl.abort();
   }, [item, search]);
   return <SetPreviewOpen.Provider value={setPreviewOpen}>
-    <div className="grid gap-5 md:grid-cols-[minmax(240px,0.85fr)_minmax(300px,1fr)]">
-      <div className="rounded-2xl bg-black h-[42vh] md:h-[62vh] flex justify-center items-center overflow-hidden">
-        <AssetMedia item={item} player suspended={previewOpen} />
-      </div>
-      <div className="min-w-0 pb-3 md:max-h-[62vh] md:overflow-y-auto md:pr-2">
-        <div className="flex flex-wrap gap-3 justify-between items-center">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="text-sm font-semibold tabular-nums">{duration(item)}</span>
-            <span className="theme-text-muted text-xs">裂变引用 {item.usage_count} 次</span>
-          </div>
-          <DownloadAsset item={item} />
+    <div className="grid gap-5 max-md:-mb-2 md:grid-cols-[minmax(240px,0.85fr)_minmax(300px,1fr)]">
+      <div className="flex flex-col gap-2.5">
+        <div className="rounded-2xl bg-black h-[42vh] md:h-[58vh] flex justify-center items-center overflow-hidden">
+          <AssetMedia item={item} player suspended={previewOpen} mediaEdition={hasCleanEdition ? mediaEdition : "default"} />
         </div>
-        <p className="mt-3 text-xs leading-relaxed theme-text-muted break-all">来源：{item.original_name}</p>
-        {item.groups.length > 0 && <div className="flex flex-wrap gap-2 text-xs mt-3">
-          {item.groups.map(group => <span key={group} className="badge-slate px-2 py-1 rounded-lg">{group}</span>)}
-        </div>}
-        {detail && detail.actions.length > 0 && <p className="text-xs theme-text-muted mt-3">
-          镜内动作 · {detail.actions.join(" → ")}</p>}
-        {error && <p className="text-sm theme-text-muted mt-4">{error}</p>}
-        {detail?.parent && <button className="flex items-center text-left break-all text-sm theme-text-accent gap-1 mt-5"
-          onClick={() => select(detail.parent!)}><ArrowLeft className="shrink-0" size={15} />
-          {item.segment == null ? "查看所属组合" : "查看完整单镜"} · {detail.parent.display_name}</button>}
-        {detail && detail.segments.length > 0 && <section className="mt-5">
-          <h3 className="text-sm font-semibold">可独立使用的动作</h3>
-          {detail.segments.map(part => <AssetRow key={part.segment} item={part} select={select} />)}
-        </section>}
-        {detail && detail.children.length > 0 && <section className="mt-5">
-          <h3 className="text-sm font-semibold">组合内容</h3>
-          {detail.children.map(child => <AssetRow key={child.id} item={child} select={select}
-            matched={detail.matched_children.includes(child.id)} />)}
-        </section>}
-        {item.portrait && <Relatives item={item} select={select} />}
+        {hasCleanEdition && (
+          <div className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--surface-inset)] p-1 text-xs">
+            <button type="button"
+              onClick={() => setMediaEdition("default")}
+              className={"flex-1 rounded-lg py-1.5 px-2.5 font-medium transition-colors " +
+                (mediaEdition === "default" ? "bg-[var(--surface)] text-emerald-600 shadow-sm" : "theme-text-muted hover:text-[var(--text-main)]")}>
+              干净无声版（已去字幕）
+            </button>
+            <button type="button"
+              onClick={() => setMediaEdition("original")}
+              className={"flex-1 rounded-lg py-1.5 px-2.5 font-medium transition-colors " +
+                (mediaEdition === "original" ? "bg-[var(--surface)] theme-text-accent shadow-sm" : "theme-text-muted hover:text-[var(--text-main)]")}>
+              回听原声原画
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="min-w-0 flex flex-col md:h-[62vh]">
+        <div className="min-h-0 flex-1 md:overflow-y-auto md:pr-2">
+          <div className="flex flex-wrap gap-3 justify-between items-center">
+            <span className="text-base font-bold tabular-nums">{duration(item)}</span>
+            <DownloadAsset item={item} mediaEdition={hasCleanEdition ? mediaEdition : "default"} />
+          </div>
+          <div className="mt-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-3.5 py-1 text-xs divide-y divide-[var(--border-subtle)]">
+            {categoryParts.length > 0 && (
+              <div className="flex items-baseline gap-3.5 py-2.5 leading-relaxed">
+                <span className="w-9 shrink-0 theme-text-muted">分类</span>
+                <span className="min-w-0 theme-text-main [overflow-wrap:anywhere]">{categoryParts.join(" · ")}</span>
+              </div>
+            )}
+            {zoneText && (
+              <div className="flex items-baseline gap-3.5 py-2.5 leading-relaxed">
+                <span className="w-9 shrink-0 theme-text-muted">部位</span>
+                <span className="min-w-0 theme-text-main [overflow-wrap:anywhere]">{zoneText}</span>
+              </div>
+            )}
+            {namedPersona && (
+              <div className="flex items-baseline gap-3.5 py-2.5 leading-relaxed">
+                <span className="w-9 shrink-0 theme-text-muted">人物</span>
+                <span className="min-w-0 theme-text-main [overflow-wrap:anywhere]">{namedPersona}</span>
+              </div>
+            )}
+            <div className="flex items-baseline gap-3.5 py-2.5 leading-relaxed">
+              <span className="w-9 shrink-0 theme-text-muted">来源</span>
+              <span className="min-w-0 theme-text-main [overflow-wrap:anywhere]">{item.original_name}</span>
+            </div>
+            {showAlerts && (
+              <div className="flex items-center gap-3.5 py-2.5 leading-relaxed">
+                <span className="w-9 shrink-0 theme-text-muted">提醒</span>
+                <div className="flex flex-wrap gap-1.5 min-w-0">
+                  {v1?.has_festival_timing && (
+                    <span className="badge-amber rounded-md px-2 py-0.5 font-medium">
+                      节日时效 · {v1.festival_tag || "大促节点"}
+                    </span>
+                  )}
+                  {v1?.is_aigc && (
+                    <span className="badge-amber rounded-md px-2 py-0.5 font-medium">含 AIGC</span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+          {error && <p className="text-sm theme-text-muted mt-4">{error}</p>}
+          {detail && detail.segments.length > 0 && <section className="mt-5">
+            <h3 className="text-sm font-semibold">可独立使用的动作</h3>
+            {detail.segments.map(part => <AssetRow key={part.segment} item={part} select={select} />)}
+          </section>}
+          {detail && detail.children.length > 0 && <section className="mt-5">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              包含镜头
+              <span className="rounded-full bg-[var(--surface-inset)] px-2 py-0.5 text-[11px] font-semibold theme-text-muted tabular-nums">
+                {detail.children.length}
+              </span>
+            </h3>
+            {detail.children.map(child => <AssetRow key={child.id} item={child} select={select} preferSummary
+              matched={detail.matched_children.includes(child.id)} />)}
+          </section>}
+          {detail && (detail.visual_variants?.length ?? 0) > 0 && <section className="space-y-1.5 mt-5 pt-4 border-t border-[var(--border-subtle)]">
+            <h3 className="flex items-center gap-2 font-semibold text-sm">
+              同画面不同时长版本
+              <span className="rounded-full bg-[var(--surface-inset)] px-2 py-0.5 text-[11px] font-semibold theme-text-muted tabular-nums">
+                {detail.visual_variants!.length}
+              </span>
+            </h3>
+            {detail.visual_variants!.map(variant => (
+              <AssetRow key={variant.id} item={variant} select={select} source />
+            ))}
+          </section>}
+          {v1 && <CrossMatches item={item} select={select} />}
+          {item.portrait && <Relatives item={item} select={select} />}
+        </div>
+      </div>
+    </div>
+    <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-4 max-md:sticky max-md:-bottom-6 max-md:z-20 max-md:pb-6 max-md:bg-[var(--modal-bg)]">
+      {detail?.parent && <button type="button" title={detail.parent.display_name}
+        className="inline-flex items-center gap-1.5 min-w-0 text-sm theme-text-accent hover:underline"
+        onClick={() => select(detail.parent!)}>
+        <Layers className="shrink-0" size={15} />
+        {item.segment == null ? "查看所属组合" : "查看完整单镜"}
+      </button>}
+      <div className="ml-auto flex items-center gap-4">
+        <UsageCount count={detail?.item.usage_count ?? item.usage_count} />
+        {deleteAction}
       </div>
     </div>
   </SetPreviewOpen.Provider>;
@@ -265,13 +406,11 @@ export function LibraryPlayer({ initial, search, close, remove }: { initial: Ass
   remove: ReturnType<typeof useCatalogDelete>["single"] }) {
   const [history, setHistory] = useState([initial]);
   const item = history[history.length - 1];
-  return <Modal open onClose={close} title={item.display_name} subtitle={[item.category, item.subtype, item.person].filter(Boolean).join(" · ")}
-    maxWidthClass="max-w-4xl">
+  return <Modal open onClose={close} title={item.display_name} maxWidthClass="max-w-4xl">
     {history.length > 1 && <button className="theme-text-accent inline-flex gap-1 items-center text-sm mb-3"
       onClick={() => setHistory(h => h.slice(0, -1))}><ArrowLeft size={15} />返回上一条</button>}
-    <PlayerContent key={item.id + "/" + item.segment} item={item} search={search} select={next => setHistory(h => [...h, next])} />
-    <div className="mt-4 max-md:mt-8 flex gap-3 items-center justify-end empty:hidden">
-      {item.segment == null && remove(item, item.display_name)}
-    </div>
+    <PlayerContent key={item.id + "/" + item.segment} item={item} search={search}
+      select={next => setHistory(h => [...h, next])}
+      deleteAction={item.segment == null ? remove(item) : null} />
   </Modal>;
 }

@@ -67,7 +67,7 @@ def _make(source, info, times, a, b, sound, speech, folder, processors):
         graph.write_text("settb=AVTB,setpts='" + _clock_expr(expected[:-1]) + "'", encoding="ascii")
         timed = folder / "timed.mp4"
         engine._run([engine._tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(silent),
-                     "-filter_script:v", str(graph), "-fps_mode", "passthrough", "-enc_time_base:v", "1/1000000",
+                     "-/filter:v", str(graph), "-fps_mode", "passthrough", "-enc_time_base:v", "1/1000000",
                      "-c:v", "libx264", "-bf", "0", "-crf", "17", str(timed)])
         silent = timed
     if not sound:
@@ -81,7 +81,9 @@ def _make(source, info, times, a, b, sound, speech, folder, processors):
 
 
 def prepare(claim, source, revision, info, times, bounds, units, progress, errors, *, reuse_only=False):
-    shots = [unit for unit in units if unit.kind in ("shot", "fragment") and not unit.data.get("retain_section")]
+    shots = [unit for unit in units if unit.kind in ("shot", "fragment")
+             and not (unit.first == 1 and unit.kind == "fragment" and not unit.original)
+             and not unit.data.get("retain_section")]
     previous = _previous(source)
     if reuse_only and not any(job.revision_id != revision.id for job, _ in previous.values()):
         return []
@@ -89,8 +91,7 @@ def prepare(claim, source, revision, info, times, bounds, units, progress, error
     media_path(parent).mkdir(parents=True, exist_ok=True)
     jobs = []
     with ExitStack() as stack:
-        processors = clip_captions.processors(stack, os.getenv("CLIP_OCR_PYTHON") or
-                                             "E:/Environment/ocr-venv/Scripts/python.exe")
+        processors = clip_captions.processors(stack)
         for index, unit in enumerate(shots):
             progress[0] = 5 + 65 * index // len(shots)
             n = unit.first

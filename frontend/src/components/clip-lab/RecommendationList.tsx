@@ -12,12 +12,21 @@ import type { Preview } from "./usePreview";
 
 const names = { person: "人物推荐", celebrity: "明星推荐", creator: "达人推荐", exclude: "已排除" };
 export const groupName = "KOL/KOC推荐";
-export const sectionNames = { kol: groupName, one_take: "一镜到底", interview: "街头采访", promo: "福利促销" };
+export const sectionNames = {
+  narration: "N段式口播",
+  kol: groupName,
+  one_take: "一镜到底",
+  interview: "街头采访",
+  promo: "福利促销",
+  drama: "微剧情",
+};
 export const typeTint = {
-  interview: { "--group-tint": "hsl(207 92% 65%)" } as CSSProperties,
-  promo: { "--group-tint": "hsl(34 98% 59%)" } as CSSProperties,
+  narration: { "--group-tint": "hsl(217 91% 60%)" } as CSSProperties,
+  interview: { "--group-tint": "hsl(193 90% 48%)" } as CSSProperties,
+  promo: { "--group-tint": "hsl(28 96% 56%)" } as CSSProperties,
   kol: { "--group-tint": "hsl(169 79% 47%)" } as CSSProperties,
-  one_take: { "--group-tint": "hsl(255 94% 71%)" } as CSSProperties,
+  one_take: { "--group-tint": "hsl(258 90% 66%)" } as CSSProperties,
+  drama: { "--group-tint": "hsl(344 85% 58%)" } as CSSProperties,
 };
 export const shotRange = (g: ShotRange) => g.first_shot + "~" + g.last_shot;
 const score = (s: number | null) => s == null ? "—" : s.toFixed(3);
@@ -43,7 +52,7 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
         const result = await clipApi.groups(id, signal);
         if (signal.aborted) return;
         setData(result);
-        setError(result.version !== version ? "切点版本已更新，请刷新页面" : "");
+        setError(result.version !== version ? "镜头切割位置已更新，请刷新页面" : "");
         if (["queued", "processing"].includes(result.status)) timer = window.setTimeout(refresh, 1800);
       } catch (e) {
         if (!signal.aborted) setError((e as Error).message || "分组读取失败");
@@ -96,7 +105,7 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
       if (inner.some((cut, i) => segments[first + 1 + i].start !== cut)) return [];
       const tint = { "--group-tint": "var(--accent-1)" } as CSSProperties;
       const offset = first + 1 - g.first_shot;
-      return [g, ...(g.parts ?? [])].map((span): Fold => {
+      return [g, ...(g.parts ?? []).filter(p => p.first_shot < p.last_shot)].map((span): Fold => {
         const key = "action-" + span.start_frame + "-" + span.end_frame;
         return { ...span, first_shot: span.first_shot + offset, last_shot: span.last_shot + offset,
           tint, key, kind: "action", expanded: expanded.includes(key) };

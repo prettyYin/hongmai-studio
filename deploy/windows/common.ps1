@@ -1,4 +1,4 @@
-# Shared paths for HongMai Studio Windows deployment scripts
+# Shared paths for HongQing Windows deployment scripts
 $ErrorActionPreference = 'Continue'
 $AppRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $BackendDir = Join-Path $AppRoot 'backend'
@@ -22,5 +22,6 @@ $UvExe = Find-Exe @(
 $NodeDir = Join-Path (Split-Path $AppRoot -Parent) 'tools\node'
 $NodeExe = Find-Exe @((Join-Path $NodeDir 'node.exe')) 'node'
 
-$BackendTaskName = 'HongMaiStudio-Backend'
-$FrontendTaskName = 'HongMaiStudio-Frontend'
+$BackendTaskName = 'HongQing-Backend'
+$FrontendTaskName = 'HongQing-Frontend'
+$WorkerTaskName = 'HongMai-ClipWorker'

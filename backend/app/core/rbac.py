@@ -223,6 +223,10 @@ PRESET_ROLES: dict[str, dict[str, object]] = {
             "material:delete",
             "rename:execute",
             "material:recover_tag",
+            "clip_lab:read",
+            "clip_lab:import",
+            "clip_lab:annotate",
+            "clip_lab:export",
             "order:read",
             "order:create",
             "order:reply",
@@ -254,21 +258,109 @@ PRESET_ROLES: dict[str, dict[str, object]] = {
             "comment:read",
             "visibility:read",
             "brand:read",
+            "clip_lab:read",
         ],
     },
 }
+
+
+DEFAULT_CLIP_ONLY_ALLOWED_PERMS: list[str] = sorted(
+    {
+        code
+        for code in ALL_PERMISSION_CODES
+        if code.startswith("clip_lab:") or code.endswith(":read") or code.endswith(":read_all")
+    }
+)
 
 
 def get_user_role_codes(user: User) -> list[str]:
     return sorted({role.code for role in user.roles})
 
 
-def get_user_permissions(user: User) -> list[str]:
+def get_user_role_permissions(user: User) -> list[str]:
+    if is_super_admin(user):
+        return sorted(ALL_PERMISSION_CODES)
     perms: set[str] = set()
     for role in user.roles:
         for perm in role.permissions:
             perms.add(perm.code)
     return sorted(perms)
+
+
+def get_user_platform_ceiling(user: User) -> set[str] | None:
+    """Return allowed permission set across user's active platforms, or None if unrestricted.
+
+    Within platforms: union (if empty or any active platform is unrestricted -> None).
+    """
+    platforms = [
+        p for p in (getattr(user, "platforms", None) or [])
+        if p.is_active and getattr(p, "deleted_at", None) is None
+    ]
+    if not platforms:
+        return None
+    if any(not p.restrict_permissions for p in platforms):
+        return None
+    allowed: set[str] = set()
+    for p in platforms:
+        for code in p.allowed_permissions or []:
+            if code in ALL_PERMISSION_CODES:
+                allowed.add(code)
+    return allowed
+
+
+def get_user_brand_ceiling(user: User) -> set[str] | None:
+    """Return allowed permission set across user's active non-demo brands, or None if unrestricted.
+
+    Within brands: union (if empty or any active non-demo brand is unrestricted -> None).
+    """
+    if is_pure_viewer(user):
+        return None
+    brands = [
+        b for b in (getattr(user, "brands", None) or [])
+        if b.is_active and getattr(b, "deleted_at", None) is None and b.code != DEMO_BRAND_CODE
+    ]
+    if not brands:
+        return None
+    if any(not b.restrict_permissions for b in brands):
+        return None
+    allowed: set[str] = set()
+    for b in brands:
+        for code in b.allowed_permissions or []:
+            if code in ALL_PERMISSION_CODES:
+                allowed.add(code)
+    return allowed
+
+
+def get_user_inherited_permissions(user: User) -> list[str]:
+    """Role permissions intersected with platform and brand ceilings (before user overrides)."""
+    if is_super_admin(user):
+        return sorted(ALL_PERMISSION_CODES)
+    effective = set(get_user_role_permissions(user))
+    platform_ceiling = get_user_platform_ceiling(user)
+    if platform_ceiling is not None:
+        effective &= platform_ceiling
+    brand_ceiling = get_user_brand_ceiling(user)
+    if brand_ceiling is not None:
+        effective &= brand_ceiling
+    return sorted(effective)
+
+
+def get_user_permissions(user: User) -> list[str]:
+    if is_super_admin(user):
+        return sorted(ALL_PERMISSION_CODES)
+    effective = set(get_user_inherited_permissions(user))
+    allow_set: set[str] = set()
+    deny_set: set[str] = set()
+    for ov in getattr(user, "permission_overrides", None) or []:
+        if ov.permission_code not in ALL_PERMISSION_CODES:
+            continue
+        if ov.effect == "allow":
+            allow_set.add(ov.permission_code)
+        elif ov.effect == "deny":
+            deny_set.add(ov.permission_code)
+    effective = (effective | allow_set) - deny_set
+    canonical = set(ALL_PERMISSION_CODES)
+    return sorted(c for c in effective if c in canonical)
 
 
 def user_has_permissions(user: User, required: tuple[str, ...] | list[str]) -> bool:

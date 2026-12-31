@@ -517,7 +517,11 @@ class AuditMiddleware(BaseHTTPMiddleware):
         content_type = (request.headers.get("content-type") or "").lower()
         request_summary: dict[str, Any] = {}
 
-        if "multipart/form-data" in content_type:
+        if (request.method == "PATCH" and request.url.path.startswith("/api/v1/clip-lab/studio/")
+                and request.url.path.rstrip("/").endswith("/speech")):
+            # Audit the operation without exposing an owner's unpublished script.
+            request_summary = {"personal_draft": True}
+        elif "multipart/form-data" in content_type:
             # Never call request.json() or read raw binary bytes on multipart requests
             request_summary = {
                 "multipart": True,

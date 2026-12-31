@@ -1,0 +1,641 @@
+{
+  "meta": {
+    "version": "1.0.0",
+    "updated_at": "2026-12-29",
+    "title": "三资堂 & 造物者 · 全品类视频自动切分与统一命名规范",
+    "brands": [
+      {
+        "brand_code": "SZT",
+        "brand_name": "三资堂",
+        "domain": "彩妆",
+        "core_products": [
+          "眉笔（二叉眉笔 4.0 / 弯头 / 3D）",
+          "单头睫毛膏 / 睫毛打底膏（小蛮腰）",
+          "双头睫毛打底 / 黑白睫毛膏",
+          "遮瑕液（快遮遮瑕液 / 双色快遮笔）",
+          "眼线笔（双头内外眼线笔）",
+          "染眉膏",
+          "高光 / 卧蚕笔（嘭嘭高光棒 / 双头卧蚕笔）"
+        ]
+      },
+      {
+        "brand_code": "ZWZ",
+        "brand_name": "造物者",
+        "domain": "护肤",
+        "core_products": [
+          "软膜（山茶花精华调理软膜 5.0 等）",
+          "泥膜（清洁泥膜）",
+          "小气泡（清洁护理）",
+          "眼膜（紧致/淡纹/补水眼膜）"
+        ]
+      }
+    ],
+    "validated_video_count": 10,
+    "validated_totals": {
+      "total_frameworks": 32,
+      "total_groups": 133,
+      "total_shots": 315,
+      "raw_ffmpeg_cuts": 984,
+      "overall_fp_reduction_pct": 68.0
+    },
+    "design_principles": [
+      "双轨并行：L3 管跨片 N 段式拼装抽换，L2 管段内功能槽位替换与长段裁剪，L1 管帧级干净原子切片。",
+      "主枚举绝对稳定：只固化 7 大 L3 框架主类与 8 大 L2 镜头组功能，品牌/达人/品类/价格/是否 AIGC 全部解耦到独立属性或动态标签。",
+      "音画绑定优先：L3 必须以人设/声线/音轨形态/字幕包装切换作为硬判据，严禁像传统拉片那样按“起承转合”把同一口播拆碎。",
+      "新品零改表扩展：新增任意 SKU（如新唇釉、新洁面）只需动态填写 action_tags[]，无需改动主词表。"
+    ]
+  },
+  "l3_frameworks": {
+    "definition": "可独立抽换、跨成片拼装的 N 段式母模块（含完整音轨、人设主体与包装体系）。",
+    "mandatory_boundary_triggers": [
+      "主讲人 / 人物身份切换（如通用配音 ↔ 明星原声 ↔ KOC 达人 ↔ 素人）",
+      "音轨形态切换（BGM_ONLY 纯音乐 ↔ VOICEOVER 配音旁白 ↔ LIVE_SPEECH 真人同期原声）",
+      "字幕与角标包装体系切换（如无角标通用白底字幕 ↔ @徐艺洋同款 黄字角标 ↔ 包文婧/痞幼栏目标题）",
+      "3–10s 独立可替换前贴片钩子（即使与后段配音同声线，若视觉与句式构成独立可换前贴，允许单列 FW_HOOK）"
+    ],
+    "anti_patterns": [
+      "严禁仅因画面从“人脸口播”切到“微距/B-roll”就把同一条连续配音/原声拆成两个 L3 框架（反例：把包文婧 19–54s 劈成两段）。",
+      "严禁把同一配音尾部的 3–5s 收口/购物车/返场镜头单独抬升为独立 L3 框架（必须归入当前框架的 SG_CTA 镜头组）。",
+      "严禁将 >60s 的同一达人深度测评（如 114s 孟1）强行拆成多个平级 L3 框架；段内精简一律通过 L2 的 trimmable 字段完成。"
+    ],
+    "classes": [
+      {
+        "code": "FW_HOOK",
+        "name_zh": "钩子拉停",
+        "color": "#e11d48",
+        "bg": "#fff1f2",
+        "typical_duration": "3–25s",
+        "role": "黄金前贴或反差长钩子，独立完成人群拦截与停留拉升",
+        "sub_forms": [
+          { "code": "CONTRAST", "name_zh": "猎奇反差", "example": "西装大叔/高颜值帅哥单眼刷睫毛 15–24s" },
+          { "code": "SUSPENSE", "name_zh": "悬念前贴", "example": "AIGC 车内「幸亏1.0没买」7.7s 前贴" },
+          { "code": "SCENARIO", "name_zh": "场景痛点", "example": "早班机暗沉/暴晒出油/黑头堵塞急诊开场" },
+          { "code": "AMBIENCE", "name_zh": "高颜值氛围", "example": "跨年/圣诞/阳光车内氛围抓停开场" }
+        ]
+      },
+      {
+        "code": "FW_GENERIC",
+        "name_zh": "通用种草",
+        "color": "#2563eb",
+        "bg": "#eff6ff",
+        "typical_duration": "25–55s",
+        "role": "强配音高密度通用卖点模块，跨达人/跨素材包高频复用",
+        "sub_forms": [
+          { "code": "FAST_PITCH", "name_zh": "高频快切种草", "example": "均镜 1.5–2.8s 密集串联开箱/微距/上妆/场景" },
+          { "code": "LISTICLE", "name_zh": "多维卖点总述", "example": "“第一…第二…第三…第四…”结构化卖点拆解" },
+          { "code": "PERSONIFIED", "name_zh": "第一人称拟人转化", "example": "产品口吻自述「我不是普通睫毛膏/眉笔」" }
+        ]
+      },
+      {
+        "code": "FW_UGC",
+        "name_zh": "素人实证",
+        "color": "#0d9488",
+        "bg": "#f0fdfa",
+        "typical_duration": "15–45s",
+        "role": "低粉感真实素人/职业场景实时操作与街采口碑建立可信度",
+        "sub_forms": [
+          { "code": "ONE_TAKE", "name_zh": "素人一镜到底", "example": "机场空姐 27s 实时点拍高光棒/高铁补遮瑕" },
+          { "code": "SHARING", "name_zh": "素人分享+街采", "example": "街头多路人采访评价/真实素颜对比" },
+          { "code": "DIARY", "name_zh": "日常通勤打卡", "example": "早八出门/居家敷软膜记录前后变化" }
+        ]
+      },
+      {
+        "code": "FW_KOL",
+        "name_zh": "达人测评",
+        "color": "#7c3aed",
+        "bg": "#f5f3ff",
+        "typical_duration": "20–120s",
+        "role": "垂类美妆/护肤达人深度拆解痛点、技巧教学与复购口碑",
+        "sub_forms": [
+          { "code": "DEEP_REVIEW", "name_zh": "深度干货测评", "example": "KOC「孟1」114s 选笔逻辑+双头实测+万能公式" },
+          { "code": "TUTORIAL", "name_zh": "分步保姆教学", "example": "从填根部到拉眼尾、从调膜到揭膜保姆教程" },
+          { "code": "REPURCHASE", "name_zh": "复购口碑推荐", "example": "痞幼「第三次推荐」/空管空瓶真实证言" }
+        ]
+      },
+      {
+        "code": "FW_CELEB",
+        "name_zh": "明星背书",
+        "color": "#d97706",
+        "bg": "#fffbeb",
+        "typical_duration": "15–55s",
+        "role": "借明星信任势能与角标切片快速放大转化率",
+        "sub_forms": [
+          { "code": "DEMO_ENDORSE", "name_zh": "明星实测教学", "example": "徐艺洋睫毛实测/孙怡亲敷造物者软膜" },
+          { "code": "TALK_ENDORSE", "name_zh": "明星口播背书", "example": "包文婧/陈紫函居家切片口播推荐" },
+          { "code": "PROMO_ENDORSE", "name_zh": "明星大促带货", "example": "吴昕直播故事背书/毛林林年终大促喊单" }
+        ]
+      },
+      {
+        "code": "FW_PROMO",
+        "name_zh": "机制转化",
+        "color": "#ea580c",
+        "bg": "#fff7ed",
+        "typical_duration": "10–35s",
+        "role": "以价格锚点、赠品堆头或直播间紧迫感强迫下单",
+        "sub_forms": [
+          { "code": "STACK_DEAL", "name_zh": "大促堆头机制", "example": "造物者 23 件超级堆头+机制算账迫单" },
+          { "code": "LIVE_HOOK", "name_zh": "直播间福利引流", "example": "限时宠粉倒钩引导进直播间" },
+          { "code": "GIFT_BOX", "name_zh": "礼盒套组促单", "example": "节日礼盒开盖展示多支/多盒套组价值" }
+        ]
+      },
+      {
+        "code": "FW_OUTRO",
+        "name_zh": "氛围尾段",
+        "color": "#475569",
+        "bg": "#f8fafc",
+        "typical_duration": "5–35s",
+        "role": "无声高颜值一镜反转或品牌定格收尾，拉高尾段信任与完播",
+        "sub_forms": [
+          { "code": "SILENT_FLIP", "name_zh": "纯BGM高颜值一镜反转", "example": "礼服/古风/圣诞美女单眼刷睫/半脸对比 25–30s" },
+          { "code": "BRAND_CLOSE", "name_zh": "品牌产品定格收尾", "example": "多支陈列/品牌包装定格收束（独立尾包时使用）" }
+        ]
+      }
+    ],
+    "decoupled_attributes": [
+      { "field": "persona", "type": "string", "desc": "主体人设/达人名/明星名（如 痞幼、徐艺洋、包文婧、吴昕、素人空姐），不写入枚举 Code" },
+      { "field": "audio_mode", "type": "enum", "values": ["BGM_ONLY", "VOICEOVER", "LIVE_SPEECH"], "desc": "音轨形态：纯BGM / 配音旁白 / 真人同期原声" },
+      { "field": "visual_pack", "type": "string", "desc": "包装体系标识（如 白底居中字幕、@徐艺洋同款黄角标、无字幕纯画面）" },
+      { "field": "is_aigc", "type": "boolean", "desc": "是否含 AIGC 生成主体/镜头（便于投放合规与审核标记）" },
+      { "field": "has_price_mechanism", "type": "boolean", "desc": "是否含具体价格/买赠/堆头机制（大促过期后可快速筛除或替换）" },
+      { "field": "reusability", "type": "enum", "values": ["STANDALONE", "CONTEXT_BOUND"], "desc": "可复用等级：可独立跨片拼装 / 依赖前文语境" }
+    ]
+  },
+  "l2_shot_groups": {
+    "definition": "框架内部由 1 个或多个连续物理镜头组成、承担单一营销功能的最小语义模块。",
+    "clustering_rules": [
+      "同人同机位剪气口形成的连续 JUMP_CUT（如徐艺洋/痞幼/孟1 连续口播）必须聚拢为同一镜头组。",
+      "严格区分「使用实操（过程动作）」与「效果对比（静态/转头/分屏结果）」；长镜头内部转折使用 semantic_markers 软标记。",
+      "同一素材包多次复用时（如小蛮腰「拧管→拉丝→模具」3连），标注相同的 asset_pack 标识以便资产库去重与检索。",
+      "超长框架（>60s）内部可标 trimmable = CORE | OPTIONAL，自动化剪辑可一键剔除 OPTIONAL 组生成短版。"
+    ],
+    "functions": [
+      {
+        "code": "SG_HOOK",
+        "name_zh": "爆款吸睛",
+        "color": "#be123c",
+        "bg": "#ffe4e6",
+        "desc": "四无视觉特征（无产品本体、无涂抹实操、无瑕疵痛点、无分屏/防水实测）的外采高点赞吸睛与开场抓停画面，意图固定为「颜值氛围」或「猎奇反差」",
+        "szt_examples": {
+          "眉笔": "开盒抽笔+「不要懒」/ 眉笔拟人重生",
+          "睫毛膏/打底": "十支银管爆款大字 / 帅哥大叔反差 / 车内氛围",
+          "眼线笔": "AIGC 车内画眼线「幸亏1.0没买」",
+          "遮瑕液": "车内 3s 黑眼圈瞬间遮盖钩子",
+          "染眉膏": "浅发深眉对比造型图抓停",
+          "高光/卧蚕": "早班机暗沉急救大字 / 名媛甩发氛围"
+        },
+        "zwz_examples": {
+          "软膜": "吴昕直播故事抛悬念「敷完像换张皮」",
+          "泥膜": "草莓鼻/毛孔出油怼脸强钩子",
+          "小气泡": "鼻翼白头/黑头导出仪微距震撼开场",
+          "眼膜": "熬夜垮眼泪沟眼纹近景抓停"
+        }
+      },
+      {
+        "code": "SG_PAIN",
+        "name_zh": "痛点引入",
+        "color": "#c2410c",
+        "bg": "#ffedd5",
+        "desc": "竞品翻车反例、常见手法误区、皮肤/妆容瑕疵痛点暴露",
+        "szt_examples": {
+          "眉笔": "普通粗眉笔结块/生硬蜡笔小新眉/一擦就掉",
+          "睫毛膏/打底": "普通粗毛刷刷出苍蝇腿/下睫粘连黑晕",
+          "眼线笔": "拉扯/卡皮/断芯三联图；单用胶笔或液笔翻车",
+          "遮瑕液": "卡纹起皮斑驳/遮不住反发灰",
+          "染眉膏": "眉色发色不搭/蹭到皮肤结块",
+          "高光/卧蚕": "贵价粉底仍显老显脏/珠光粉感重"
+        },
+        "zwz_examples": {
+          "软膜": "普通贴片面膜不服帖/角质层干燥暗沉",
+          "泥膜": "厚涂干裂拔干/洗完紧绷发红",
+          "小气泡": "暴力挤黑头毛孔越挤越大/黑头针伤肤",
+          "眼膜": "熬夜干纹卡粉/普通眼膜精华流进眼睛滑落"
+        }
+      },
+      {
+        "code": "SG_PRODUCT",
+        "name_zh": "产品特写",
+        "color": "#7e22ce",
+        "bg": "#f3e8ff",
+        "desc": "开箱、外观双头结构、刷头/膏体/膜粉微距、成分工艺与色号展示",
+        "szt_examples": {
+          "眉笔": "极细二叉笔尖微距 / 多色手臂画毛流",
+          "睫毛膏/打底": "拧管→拉丝→假睫毛模具 3连微距 / 2mm纤维",
+          "眼线笔": "双头开盖 / 针眼对比极细尖 / 圆形放大镜双头",
+          "遮瑕液": "软糯奶油膏体刮板/滴管质地/色号试色",
+          "染眉膏": "小巧梳齿刷头微距/多色号手臂对比",
+          "高光/卧蚕": "拔盖水润膏体蹭拭/亚洲膨胀色试色/Q弹海绵扑"
+        },
+        "zwz_examples": {
+          "软膜": "撕开粉包倒入精华/搅拌拉丝微距/山茶花成分可视化",
+          "泥膜": "挖勺冰激凌泥膜质地微距/丝滑延展涂抹",
+          "小气泡": "吸头微距/精华水瓶身气泡沸腾微距",
+          "眼膜": "果冻膜体夹取弹性特写/满满精华拉丝"
+        }
+      },
+      {
+        "code": "SG_DEMO",
+        "name_zh": "使用实操",
+        "color": "#1d4ed8",
+        "bg": "#dbeafe",
+        "desc": "彩妆上妆与护肤护理全流程操作（取代仅适用于彩妆的“上妆实操”）",
+        "szt_examples": {
+          "眉笔": "顺毛流根根画眉/勾眉尾/填眉缝",
+          "睫毛膏/打底": "素眼直刷/360°正反侧刷/反复叠刷上下睫毛",
+          "眼线笔": "挑眼皮填内眼线/指甲拉尾/烟灰粉下至/液笔勾尖角",
+          "遮瑕液": "黑眼圈泪沟精准点涂/指腹或粉扑拍开",
+          "染眉膏": "逆刷上色顺刷梳理定型",
+          "高光/卧蚕": "点涂泪沟法令纹/翻转海绵扑垂直点拍嘭起"
+        },
+        "zwz_examples": {
+          "软膜": "调配搅拌成糊/刮棒全脸厚敷/15分钟整张撕膜",
+          "泥膜": "T区重点避眼厚敷/打圈乳化/湿巾或清水洗净",
+          "小气泡": "热敷开毛孔/吸头滑过鼻翼额头吸出油脂白头",
+          "眼膜": "镊子取膜贴合眼下/按压抚平/15分钟揭下轻拍吸收"
+        }
+      },
+      {
+        "code": "SG_COMPARE",
+        "name_zh": "效果对比",
+        "color": "#0e7490",
+        "bg": "#cffafe",
+        "desc": "独立拆出的 Before/After 视觉兑现组：半脸、单眼、分屏、揭膜前后对比",
+        "szt_examples": {
+          "眉笔": "正脸半边画眉 vs 素眉强烈精神度反差",
+          "睫毛膏/打底": "放刷眨眼单眼放大/横移对比太阳花与素眼",
+          "眼线笔": "遮眼对比精致深邃大眼/完妆转头展示",
+          "遮瑕液": "左右眼下黑眼圈对比/全脸磨皮级净透对比",
+          "染眉膏": "左右眉色融发色对比/全脸柔雾氛围对比",
+          "高光/卧蚕": "放下棒体左右脸饱满度对比/苹果肌嘭起定格"
+        },
+        "zwz_examples": {
+          "软膜": "整张撕膜后皮肤水光透亮/前后暗沉对比",
+          "泥膜": "洗前油腻暗沉 vs 洗后毛孔干净白净对比",
+          "小气泡": "鼻翼前后对比/棉片导出脏污视觉对比",
+          "眼膜": "揭膜后眼周干纹淡化/双侧眼下饱满对比"
+        }
+      },
+      {
+        "code": "SG_PROOF",
+        "name_zh": "极端实测",
+        "color": "#047857",
+        "bg": "#d1fae5",
+        "desc": "硬核实验与极限环境证言：防水喷雾、揉搓、擦拭、熬夜/全天持妆",
+        "szt_examples": {
+          "眉笔": "喷水搓眉/纸巾按压不掉色/持妆8小时",
+          "睫毛膏/打底": "闭眼喷水珠/双指横搓眼下/化妆棉擦拭不晕",
+          "眼线笔": "手背喷水指腹大力揉搓/湿发场景防水实测",
+          "遮瑕液": "喷水按压不浮粉/戴口罩不蹭妆",
+          "染眉膏": "手指搓揉测试/防水防汗不结块",
+          "高光/卧蚕": "户外强光融肤实测/傍晚原相机不暗沉"
+        },
+        "zwz_examples": {
+          "软膜": "水分仪数值前后暴涨/撕下膜体透光弹性拉扯",
+          "泥膜": "吸油纸按压前后测试/敏感肌泛红舒缓监测",
+          "小气泡": "高清镜头直拍吸出脏污角栓/微距毛孔测算",
+          "眼膜": "眼膜越敷越薄变化实测/水分值与纹路检测"
+        }
+      },
+      {
+        "code": "SG_TRUST",
+        "name_zh": "信任背书",
+        "color": "#b45309",
+        "bg": "#fef3c7",
+        "desc": "明星/KOL/化妆师/素人出镜口播、空管复购证言、街采口碑与权威背书",
+        "szt_examples": {
+          "眉笔": "陈紫函/痞幼居家口播复购推荐",
+          "睫毛膏/打底": "包文婧/徐艺洋/痞幼「第三次推荐」口播",
+          "眼线笔": "KOC 孟1 展示用空笔芯/万能公式口播复盘",
+          "遮瑕液": "街头多路人采访/毛林林背书",
+          "染眉膏": "垂类美妆达人持管定调口播",
+          "高光/卧蚕": "空姐职业背书/素人真实通勤自述"
+        },
+        "zwz_examples": {
+          "软膜": "吴昕直播故事背书/孙怡亲敷口碑证言",
+          "泥膜": "皮肤科背景/成分党达人口播背书",
+          "小气泡": "美容院同源技术背书/真实顾客反馈",
+          "眼膜": "熬夜党/宝妈素人真实打卡证言"
+        }
+      },
+      {
+        "code": "SG_CTA",
+        "name_zh": "转化促单",
+        "color": "#334155",
+        "bg": "#e2e8f0",
+        "desc": "价格机制、赠品堆头、礼盒开盖、迷你购物车、LOGO 滑入与行动号召",
+        "szt_examples": {
+          "眉笔": "多盒陈列/竖大拇指性价比收口",
+          "睫毛膏/打底": "粉购物车推入银管撒娇收口/多支捧品定格",
+          "眼线笔": "双画中画复盘+举笔定格/迷你购物车",
+          "遮瑕液": "年终大促价格角标迫单",
+          "染眉膏": "持管指向推荐/直播间福利提示",
+          "高光/卧蚕": "礼盒开盖4支装宠粉福利/3支捧品定格"
+        },
+        "zwz_examples": {
+          "软膜": "23件超级堆头展示+算账式买赠迫单",
+          "泥膜": "正装+挖勺+洗脸扑套组堆头机制",
+          "小气泡": "机器+替换头+导出液礼盒套组价促单",
+          "眼膜": "多盒囤货装单价锚点+限时秒杀引导"
+        }
+      }
+    ],
+    "dynamic_action_tags_policy": "品类专属动作（如“钢管控量”“2mm纤维”“撕膜透亮”“吸黑头”“泪沟嘭起”）一律写入动态字符串数组 action_tags[]，严禁硬编码进 8 大 L2 主枚举，保证任意新品零改表即可切分。",
+    "reuse_fields": {
+      "asset_pack": "可跨框架复用的固定短镜头包 ID（如 STD_MACRO_3PACK 对应拧管→拉丝→模具 3连）",
+      "trimmable": "CORE（核心不可删，如主卖点/对比） | OPTIONAL（短版裁剪时可优先剔除，如重复痛点/次要场景）"
+    }
+  },
+  "l1_cut_rules": {
+    "cut_types": [
+      { "code": "HARD_CUT", "name_zh": "硬切换景", "desc": "机位、人物、场景或主物体明显切换的真实剪辑点" },
+      { "code": "JUMP_CUT", "name_zh": "同景跳切", "desc": "同人同机位剪去换气口/停顿形成的跳跃切点，L1 如实切开，L2 强制聚拢" },
+      { "code": "LONG_TAKE", "name_zh": "一镜长镜头", "desc": "无剪辑连续拍摄 >= 8s 的实操/反转镜头，保留完整断点并挂 semantic_markers 软标记" },
+      { "code": "MISSED_RECOVERED", "name_zh": "补漏硬切", "desc": "因前后帧亮度/色相接近导致 ffmpeg score < 0.12，经二检视觉差异复核人工/VLM 补回的硬切" }
+    ],
+    "semantic_markers_spec": {
+      "purpose": "在保持 L1 物理长镜头完整性的同时，精确记录动作阶段转折（如实操→放品对比），支撑双模式调用（整条长镜 vs 局部高光切片）。",
+      "fields": {
+        "time_sec": "number (秒)",
+        "frame": "integer (round(time_sec * fps))",
+        "from_func": "L2 code (如 SG_DEMO)",
+        "to_func": "L2 code (如 SG_COMPARE)",
+        "desc": "转折描述（如 化妆师撤手，帅哥正脸眨眼对比双眼）"
+      },
+      "example": {
+        "time_sec": 15.40,
+        "frame": 924,
+        "from_func": "SG_DEMO",
+        "to_func": "SG_COMPARE",
+        "desc": "化妆师撤手，帅哥睁眼微笑展示刷过与未刷的左右眼放大反差"
+      }
+    },
+    "false_positive_rules": [
+      {
+        "rule_id": "FP_BURST_CLUSTER",
+        "name_zh": "高频动作伪切簇抑制",
+        "trigger": "0.6s 时间窗内连续触发 >= 3 次 scene_score > 0.12，且簇首前 0.3s 与簇尾后 0.3s 画面相似度高（SSIM >= 0.80 或 CLIP >= 0.85）",
+        "action": "整簇合并丢弃，不切开镜头",
+        "real_cases": [
+          "1000337805 S48（123.30–127.10s）：手背揉搓防晕实测触发 69 帧超级风暴",
+          "1000356345 S06（34.83–35.17s）：白西装美女甩发触发 11 帧簇",
+          "1000356345 S24（69.67–70.00s）：掀开礼盒盖遮挡曝光突变触发 11 帧簇",
+          "1000337805 S20 / S53：达人挥笔口播触发 19 帧 / 23 帧簇"
+        ]
+      },
+      {
+        "rule_id": "FP_VFX_FLASH_FADE",
+        "name_zh": "闪白 / 特效 / 淡出抑制",
+        "trigger": "片尾最后 0.5s 亮度单调降至黑场，或全屏放射特效/闪白持续 < 0.4s 后回到原人物机位",
+        "action": "标记为特效/转场装饰，不新增独立物理镜",
+        "real_cases": [
+          "1000337805 S32（64.87–70.10s）：金光放射旋转特效触发 48 帧簇",
+          "1000057303 S13（53.87–54.13s）：F2→F3 切换前后的闪白过渡 7 帧簇",
+          "1000057303 S32（100.27–100.40s）：片尾黑场淡出 5 帧簇"
+        ]
+      },
+      {
+        "rule_id": "FP_OVERLAY_PROP_PIP",
+        "name_zh": "贴片 / 道具入画 / 画中画内切抑制",
+        "trigger": "主体背景 ROI 帧差低（< 0.08），仅局部滑入 LOGO、举起道具、手指短遮挡或画中画小窗内容变化",
+        "action": "主镜未切换，忽略该候选切点并记入 filtered_cuts",
+        "real_cases": [
+          "1000057303 S04（23.87 / 26.30s）：包文婧举银管与黑镜盒入画",
+          "1000057303 S18（68.27s）：薄荷绿眼妆底部滑入银管 LOGO 贴片",
+          "1000337805 S50（132.53s）：万能公式左画中画素材切换"
+        ]
+      },
+      {
+        "rule_id": "FP_CAMERA_PAN",
+        "name_zh": "连续运镜横移 / 轻推拉抑制",
+        "trigger": "全局光流方向一致（平移/缩放），无帧间突变断层，score 多在 0.12–0.22 之间",
+        "action": "合并为连续镜头",
+        "real_cases": [
+          "1000057303 S28（90.83s）：紫眼妆从左眼横移扫过鼻梁对比右素眼",
+          "12.29 原片 S08（34.45s）：假睫毛模具轻微推拉"
+        ]
+      }
+    ],
+    "missed_cut_recovery": {
+      "trigger": "ffmpeg scene_score < 0.12，但相邻 1fps 抽帧的语义向量余弦距离显著变化或 VLM 判定主体/物体跳变",
+      "action": "在前后 1s 内以 0.05s 步长回溯精定位边界，标记 cut_type = MISSED_RECOVERED",
+      "real_case": "1000057303 S10→S11（00:48.60）：刮板黑色膏体切至灰蓝美瞳微距，因均值灰度接近被 ffmpeg 漏检"
+    },
+    "validation_assertions": [
+      "shots[0].start_sec == 0.0",
+      "abs(shots[-1].end_sec - video.duration_sec) < 0.05",
+      "任意相邻镜头 abs(shots[i].end_sec - shots[i+1].start_sec) < 0.01",
+      "frame 必须由 round(time_sec * fps) 计算，禁止使用 ffmpeg select 输出序号",
+      "每个 shot_group 和 framework 的起止时间必须严格等于其首尾子镜边界",
+      "每个 framework.code 必须命中 7 大 FW_* 主类，每个 group.func_code 必须命中 8 大 SG_* 功能"
+    ]
+  },
+  "output_json_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "SZT_ZWZ_VideoCutManifest_v1",
+    "type": "object",
+    "required": ["schema_version", "video_id", "brand_code", "product", "fps", "nb_frames", "duration_sec", "frameworks", "shot_groups", "shots", "filtered_cuts"],
+    "properties": {
+      "schema_version": { "const": "1.0.0" },
+      "video_id": { "type": "string" },
+      "brand_code": { "enum": ["SZT", "ZWZ"] },
+      "product": { "type": "string" },
+      "fps": { "type": "number", "exclusiveMinimum": 0 },
+      "nb_frames": { "type": "integer", "minimum": 1 },
+      "duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+      "frameworks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id", "fw_code", "sub_form", "start_sec", "end_sec", "persona", "audio_mode", "visual_pack", "is_aigc", "has_price_mechanism", "reusability", "boundary_reason"],
+          "properties": {
+            "id": { "type": "string", "pattern": "^F[0-9]+$" },
+            "fw_code": { "enum": ["FW_HOOK", "FW_GENERIC", "FW_UGC", "FW_KOL", "FW_CELEB", "FW_PROMO", "FW_OUTRO"] },
+            "sub_form": { "type": "string" },
+            "start_sec": { "type": "number", "minimum": 0 },
+            "end_sec": { "type": "number", "exclusiveMinimum": 0 },
+            "persona": { "type": "string" },
+            "audio_mode": { "enum": ["BGM_ONLY", "VOICEOVER", "LIVE_SPEECH"] },
+            "visual_pack": { "type": "string" },
+            "is_aigc": { "type": "boolean" },
+            "has_price_mechanism": { "type": "boolean" },
+            "reusability": { "enum": ["STANDALONE", "CONTEXT_BOUND"] },
+            "boundary_reason": { "type": "string" }
+          }
+        }
+      },
+      "shot_groups": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id", "framework_id", "func_code", "title", "start_sec", "end_sec", "action_tags", "trimmable", "cluster_reason"],
+          "properties": {
+            "id": { "type": "string", "pattern": "^G[0-9]+\\.[0-9]+$" },
+            "framework_id": { "type": "string" },
+            "func_code": { "enum": ["SG_HOOK", "SG_PAIN", "SG_PRODUCT", "SG_DEMO", "SG_COMPARE", "SG_PROOF", "SG_TRUST", "SG_CTA"] },
+            "title": { "type": "string" },
+            "start_sec": { "type": "number", "minimum": 0 },
+            "end_sec": { "type": "number", "exclusiveMinimum": 0 },
+            "action_tags": { "type": "array", "items": { "type": "string" } },
+            "asset_pack": { "type": ["string", "null"] },
+            "trimmable": { "enum": ["CORE", "OPTIONAL"] },
+            "cluster_reason": { "type": "string" }
+          }
+        }
+      },
+      "shots": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id", "group_id", "start_sec", "end_sec", "start_frame", "end_frame", "cut_type", "scene_score", "desc", "vo"],
+          "properties": {
+            "id": { "type": "string", "pattern": "^S[0-9]{2,}$" },
+            "group_id": { "type": "string" },
+            "start_sec": { "type": "number", "minimum": 0 },
+            "end_sec": { "type": "number", "exclusiveMinimum": 0 },
+            "start_frame": { "type": "integer", "minimum": 0 },
+            "end_frame": { "type": "integer", "minimum": 1 },
+            "cut_type": { "enum": ["HARD_CUT", "JUMP_CUT", "LONG_TAKE", "MISSED_RECOVERED"] },
+            "scene_score": { "type": "number", "minimum": 0 },
+            "desc": { "type": "string" },
+            "vo": { "type": "string" },
+            "semantic_markers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["time_sec", "frame", "from_func", "to_func", "desc"],
+                "properties": {
+                  "time_sec": { "type": "number" },
+                  "frame": { "type": "integer" },
+                  "from_func": { "type": "string" },
+                  "to_func": { "type": "string" },
+                  "desc": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "filtered_cuts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id", "time_sec", "frame", "score", "rule_id", "merged_into", "reason"],
+          "properties": {
+            "id": { "type": "string" },
+            "time_sec": { "type": "number" },
+            "frame": { "type": "integer" },
+            "score": { "type": "number" },
+            "rule_id": { "enum": ["FP_BURST_CLUSTER", "FP_VFX_FLASH_FADE", "FP_OVERLAY_PROP_PIP", "FP_CAMERA_PAN"] },
+            "merged_into": { "type": "string" },
+            "reason": { "type": "string" }
+          }
+        }
+      }
+    }
+  },
+  "llm_prompts": {
+    "stage_a_l1_audit": "你是三资堂/造物者视频自动切分质检引擎（Stage A：L1 物理镜审计）。\n输入：视频画面（1fps 帧序列 + 可疑区间 2-3fps 加密帧）与 ffmpeg 初检候选切点列表（gt(scene,0.12)）。\n\n严格执行以下规则：\n1. 物理切点分类枚举仅允许：HARD_CUT（换景/换人/换主体硬切）、JUMP_CUT（同人同机位剪气口跳切）、LONG_TAKE（>=8s 无硬切一镜到底）、MISSED_RECOVERED（ffmpeg 漏检但语义已切换的硬切）。\n2. 必须逐条过滤 4 类伪切并写入 filtered_cuts（标明 rule_id）：\n   - FP_BURST_CLUSTER：挥笔、甩发、手背揉搓、快速掀盒盖等高频动作簇（0.6s内>=3帧且前后背景相似）。\n   - FP_VFX_FLASH_FADE：金光放射、闪白过渡、片尾黑场淡出。\n   - FP_OVERLAY_PROP_PIP：LOGO贴片滑入、举道具入画、画中画小窗素材切换而主背景不变。\n   - FP_CAMERA_PAN：连续运镜横移/轻推拉。\n3. 遇到 15-30s 无硬切一镜到底（如刷睫毛/拍高光/敷撕软膜后放品正脸对比），【禁止硬拆物理镜】，保持为一个 LONG_TAKE，并在 semantic_markers 中写入动作转折时间点、from_func、to_func 与描述。\n4. 主动检查是否存在低帧差漏切（如深色膏体切眼部微距），如有则补为 MISSED_RECOVERED。\n5. 时间轴必须从 0.0 连续铺满至 duration_sec 无缝隙无重叠；frame = round(time_sec * fps)。只输出符合 Schema 的 JSON。",
+    "stage_b_l2_l3_structuring": "你是三资堂/造物者全品类剪辑结构编排引擎（Stage B：L2 镜头组 + L3 框架归并）。\n输入：Stage A 已清洗的 L1 物理镜清单 + 音频转写/音轨模式 + 角标字幕特征。\n\n【L3 框架切分红线——严禁违背】\n1. L3 代表“N 段式可独立抽换拼装的母模块”，【绝对禁止】像写影评大纲一样按“引入-痛点-演示-收口”切碎同一个主讲人的连续内容！\n2. 触发 L3 切分的硬判据（满足其一才切）：① 主讲人/声线切换；② 音轨模式切换（BGM_ONLY ↔ VOICEOVER ↔ LIVE_SPEECH）；③ 角标/字幕包装体系切换；④ 独立可替换的 3-10s 前贴钩子（单列 FW_HOOK）。\n3. 严禁把包文婧/徐艺洋/痞幼口播切出的微距 B-roll 劈成新框架；严禁把同一配音末尾 3-5s 的购物车/收口单列成框架；>60s 的单人干货测评（如 114s 孟1）保留为 1 个 FW_KOL，靠 L2 标 trimmable=CORE/OPTIONAL 支持裁剪。\n4. fw_code 必须且只能选：FW_HOOK / FW_GENERIC / FW_UGC / FW_KOL / FW_CELEB / FW_PROMO / FW_OUTRO；sub_form 填对应二级编码；人名/品牌/是否AIGC/价格机制必须放独立解耦字段。\n\n【L2 镜头组规则】\n1. func_code 必须且只能选 8 大跨品牌通用功能：SG_HOOK / SG_PAIN / SG_PRODUCT / SG_DEMO / SG_COMPARE / SG_PROOF / SG_TRUST / SG_CTA。\n2. 同人同机位连续 JUMP_CUT 必须聚拢进同一镜头组。\n3. 品类专属动作（如 钢管控量、二叉画眉、撕膜透亮、吸黑头）一律写入动态 action_tags[]，不修改枚举。\n4. 为每组标注 trimmable（CORE | OPTIONAL），重复复用的微距组合标注相同 asset_pack。\n\n校验：每个 L3/L2 起止时间必须精确等于子项首尾边界。只输出符合 Schema 的 JSON。"
+  },
+  "validated_10_videos": [
+    {
+      "id": "1000331623",
+      "brand": "SZT",
+      "product": "三资堂二叉眉笔(弯头)",
+      "title": "【陈雅欣组】孙哲宇-12.1不要懒+紫+痞13",
+      "duration_sec": 165.3,
+      "fw_grp_shot": "4 / 18 / 33",
+      "raw_to_clean": "73 → 33",
+      "v1_frameworks": ["FW_GENERIC/FAST_PITCH", "FW_CELEB/TALK_ENDORSE (陈紫函)", "FW_KOL/TUTORIAL (痞幼)", "FW_OUTRO/SILENT_FLIP"]
+    },
+    {
+      "id": "1000347242",
+      "brand": "SZT",
+      "product": "三资堂睫毛打底膏(小蛮腰)",
+      "title": "12.21 李明坤 跨年a徐怡",
+      "duration_sec": 125.6,
+      "fw_grp_shot": "3 / 13 / 33",
+      "raw_to_clean": "47 → 33",
+      "v1_frameworks": ["FW_GENERIC/FAST_PITCH (跨年钩子)", "FW_CELEB/DEMO_ENDORSE (徐艺洋)", "FW_OUTRO/SILENT_FLIP (圣诞)"]
+    },
+    {
+      "id": "1000333485",
+      "brand": "SZT",
+      "product": "三资堂双头内外眼线笔",
+      "title": "12月3日 何炅眼线 看我第一次孟婆1",
+      "duration_sec": 155.4,
+      "fw_grp_shot": "3 / 12 / 36",
+      "raw_to_clean": "208 → 36",
+      "v1_frameworks": ["FW_HOOK/SCENARIO (13s车内)", "FW_GENERIC/FAST_PITCH", "FW_KOL/DEEP_REVIEW (孟婆1)"]
+    },
+    {
+      "id": "1000344650",
+      "brand": "SZT",
+      "product": "三资堂快遮遮瑕液",
+      "title": "【宝玲组】-李彤-12.16-你看肖街促",
+      "duration_sec": 74.5,
+      "fw_grp_shot": "4 / 6 / 14",
+      "raw_to_clean": "19 → 14",
+      "v1_frameworks": ["FW_HOOK/SCENARIO (3s车内)", "FW_UGC/ONE_TAKE (高铁补妆)", "FW_UGC/SHARING (街采)", "FW_CELEB/PROMO_ENDORSE (毛林林)"]
+    },
+    {
+      "id": "1000234057",
+      "brand": "SZT",
+      "product": "三资堂染眉膏",
+      "title": "【陈雅欣组】张雪燕-8.25 food+素人4",
+      "duration_sec": 68.2,
+      "fw_grp_shot": "2 / 9 / 19",
+      "raw_to_clean": "63 → 19",
+      "v1_frameworks": ["FW_KOL/DEEP_REVIEW (垂类KOC)", "FW_OUTRO/SILENT_FLIP (古风一镜)"]
+    },
+    {
+      "id": "1000167083",
+      "brand": "ZWZ",
+      "product": "造物者山茶花精华调理软膜5.0(七次装)",
+      "title": "4月22日 (35) · 造物者山茶花软膜",
+      "duration_sec": 100.3,
+      "fw_grp_shot": "3 / 11 / 28",
+      "raw_to_clean": "93 → 28",
+      "v1_frameworks": ["FW_CELEB/PROMO_ENDORSE (吴昕)", "FW_CELEB/DEMO_ENDORSE (孙怡)", "FW_PROMO/STACK_DEAL (23件堆头)"]
+    },
+    {
+      "id": "RAW_1229",
+      "brand": "SZT",
+      "product": "三资堂睫毛打底膏（本地原片）",
+      "title": "12.29 李振鸿 三资堂睫毛打底膏.mp4",
+      "duration_sec": 169.3,
+      "fw_grp_shot": "5 / 23 / 41",
+      "raw_to_clean": "44 → 41",
+      "v1_frameworks": ["FW_HOOK/CONTRAST (大叔)", "FW_GENERIC/FAST_PITCH", "FW_KOL/REPURCHASE (痞幼)", "FW_CELEB/DEMO_ENDORSE (徐艺洋)", "FW_OUTRO/SILENT_FLIP (礼服)"]
+    },
+    {
+      "id": "1000057303",
+      "brand": "SZT",
+      "product": "三资堂睫毛打底膏(小蛮腰)",
+      "title": "7月12日-15-神",
+      "duration_sec": 100.4,
+      "fw_grp_shot": "3 / 16 / 32",
+      "raw_to_clean": "62 → 32",
+      "v1_frameworks": ["FW_HOOK/CONTRAST (帅哥15s)", "FW_CELEB/TALK_ENDORSE (包文婧)", "FW_GENERIC/LISTICLE (四维转化)"]
+    },
+    {
+      "id": "1000356345",
+      "brand": "SZT",
+      "product": "三资堂嘭嘭高光棒",
+      "title": "12.24 cqy 雨欣素人+除非你这个秋冬n",
+      "duration_sec": 73.1,
+      "fw_grp_shot": "2 / 10 / 26",
+      "raw_to_clean": "70 → 26",
+      "v1_frameworks": ["FW_UGC/ONE_TAKE (雨欣空姐)", "FW_GENERIC/FAST_PITCH (秋冬通用)"]
+    },
+    {
+      "id": "1000337805",
+      "brand": "SZT",
+      "product": "三资堂双头内外眼线笔",
+      "title": "12月8日 何炅眼线 幸亏没买第一次孟1",
+      "duration_sec": 149.2,
+      "fw_grp_shot": "3 / 15 / 53",
+      "raw_to_clean": "305 → 53",
+      "v1_frameworks": ["FW_HOOK/SUSPENSE (AIGC前贴)", "FW_GENERIC/FAST_PITCH (1.6s快切)", "FW_KOL/DEEP_REVIEW (孟1 114s)"]
+    }
+  ]
+}

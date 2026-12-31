@@ -207,7 +207,7 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
         id: "mat-filters",
         title: "多维筛选与自定义列",
         description:
-          "支持按品牌/账户、包装状态（未包装/包装中/已包装）、打标状态筛选；右侧图标按钮可自定义表格列显隐与拖拽排序。",
+          "直接选择品牌或账户。点「筛选」可按状态和导入时间查找素材，点右侧「列设置」可调整表格列。",
         selector: '[data-tour="materials-filters"]',
         placement: "bottom",
       },
@@ -333,25 +333,25 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
     steps: [
       {
         id: "user-head",
-        title: "用户与 RBAC 权限中心",
+        title: "用户与权限",
         description:
-          "管理系统成员账号、角色绑定与品牌数据范围，并支持按功能模块精细化勾选增删改查权限。",
+          "在用户列表管理账号、角色和所属品牌。切到「角色权限」可新建角色。",
         selector: '[data-tour="users-header"]',
         placement: "bottom",
       },
       {
         id: "user-tabs",
-        title: "账号列表与角色权限切换",
+        title: "查找用户和角色",
         description:
-          "在「用户管理」与「角色与权限矩阵」两个视图之间切换，分别维护账号信息与角色权限。",
+          "搜索用户名、昵称或角色名称。点「筛选」可按品牌、账号状态或权限模块缩小范围。",
         selector: '[data-tour="users-tabs"]',
         placement: "bottom",
       },
       {
         id: "user-body",
-        title: "精细化权限与唯一超管保护",
+        title: "按模块配置权限",
         description:
-          "系统确保「超级管理员」唯一性，非超管成员严格按所选品牌与「是否可看全部台账」等权限隔离数据。",
+          "进入角色后，选择模块或直接搜索权限。勾选「仅看已选」可核对授权范围。超级管理员权限固定。",
         selector: '[data-tour="users-content"]',
         placement: "top",
       },
@@ -393,50 +393,51 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
     steps: [
       {
         id: "set-head",
-        title: "系统与接口配置中心",
-        description:
-          "页面按您的角色权限自动展示可管理的配置卡片，无权模块将自动隐藏，互不干扰。",
-        selector: '[data-tour="settings-header"]',
+        title: "系统与配置",
+        description: "按类别切换设置。右上角可刷新状态。",
+        selector: '[data-tour="settings-tabs"]',
         placement: "bottom",
       },
       {
         id: "set-oauth",
-        title: "磁力引擎开放平台",
-        description:
-          "配置全局网站应用凭据，并按品牌绑定多个快手 OAuth 授权账户，系统每 30 分钟自动巡检续期。",
+        title: "快手授权",
+        description: "先配置磁力引擎应用，再绑定账号。账号过期后可直接重新授权。",
         selector: '[data-tour="settings-oauth"]',
         placement: "bottom",
       },
       {
-        id: "set-pools",
-        title: "SandBase 短链池 & 嗨创凭据池",
-        description:
-          "支持配置多条凭据实现高可用轮询；额度不足或限流时自动切换下一条，并实时汇总嗨创总余额。",
-        selector: '[data-tour="settings-pools"]',
-        placement: "top",
-      },
-      {
-        id: "set-goods",
-        title: "嗨创商品配置",
-        description:
-          "从嗨创拉取商品并设定备注昵称、包装类型（文评/点赞等）与下单字段映射，供台账多模式组合下单使用。",
-        selector: '[data-tour="settings-goods"]',
-        placement: "top",
-      },
-      {
         id: "set-web",
-        title: "金牛网页后台 & 创作者账号",
-        description:
-          "支持扫码登录或手动粘贴 Cookie 接入金牛网页后台账号（用于打标）和快手创作者账号（用于删除视频）。",
+        title: "网页登录",
+        description: "扫码登录磁力金牛或快手创作者。展开对应行可管理账号。",
         selector: '[data-tour="settings-web-accounts"]',
         placement: "top",
       },
       {
+        id: "set-pools",
+        title: "服务账号",
+        description: "添加短链密钥或嗨创账号，随时检测连接和刷新余额。",
+        selector: '[data-tour="settings-pools"]',
+        placement: "bottom",
+      },
+      {
+        id: "set-goods",
+        title: "嗨创商品",
+        description: "按名称或编号搜索商品，再设置包装方式。",
+        selector: '[data-tour="settings-goods"]',
+        placement: "top",
+      },
+      {
         id: "set-params",
-        title: "全局系统参数与余额告警",
-        description:
-          "统一调整直播监控时段、防抖次数、轮询频率以及嗨创余额不足飞书告警阈值。",
+        title: "运行设置",
+        description: "调整监控时段、抽评条数和余额提醒。检查频率在高级设置里。",
         selector: '[data-tour="settings-params"]',
+        placement: "bottom",
+      },
+      {
+        id: "set-session-alert",
+        title: "登录失效提醒",
+        description: "选择接收账号失效提醒的飞书群，点击保存提醒。",
+        selector: '[data-tour="settings-session-alert"]',
         placement: "top",
       },
     ],

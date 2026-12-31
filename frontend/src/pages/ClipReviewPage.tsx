@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check, ChevronLeft, ChevronRight, CheckCircle2, FileVideo, Keyboard, LoaderCircle, PencilLine, Redo2, RotateCcw, Save, Tags, Trash2, Undo2 } from "lucide-react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeft, Check, ChevronLeft, ChevronRight, CheckCircle2, Keyboard, LoaderCircle, PencilLine, Redo2, RotateCcw, Save, Trash2, Undo2 } from "lucide-react";
+import { Waiting } from "@/components/clip-lab/ClipProgress";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { GlassCard } from "@/components/GlassCard";
 import { Modal } from "@/components/Modal";
 import { useConfirm } from "@/components/ConfirmDialog";
@@ -9,6 +10,7 @@ import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import { clipApi, type ClipDetail } from "@/lib/clipLab";
 import { ExportAction } from "@/components/clip-lab/ExportAction";
+import { FrameworkReview } from "@/components/clip-lab/FrameworkReview";
 import { ReviewDeck } from "@/components/clip-lab/ReviewDeck";
 import { ReviewTimeline } from "@/components/clip-lab/ReviewTimeline";
 import { GroupLabels, useRecommendations } from "@/components/clip-lab/RecommendationList";
@@ -43,7 +45,7 @@ function ShortcutHelp({ close }: { close: () => void }) {
           </div>
         ))}
         <p className="pt-3 text-xs text-[var(--text-muted)] border-t border-[var(--border-subtle)]">
-          草稿会自动保存。确认标注后可随时恢复确认值。试导出按当前已保存的切点分段，1～3 帧的独立残片连同对应音频自动剔除，原片不受影响。
+          草稿会自动保存。确认切点后可随时恢复到这次确认的位置。试导出按当前已保存的切点分段，1～3 帧的独立残片连同对应音频自动剔除，原片不受影响。
         </p>
       </div>
     </Modal>
@@ -55,11 +57,15 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
   const { showToast } = useToast();
   const { can } = useAuth();
   const navigate = useNavigate();
+  const { state, search } = useLocation();
+  const backLabel = state?.fromSources ? "返回原片库" : state?.importHistory ? "返回入库记录" : "返回原料库";
   const preview = usePreview(source);
+  const [framework, setFramework] = useState(() => new URLSearchParams(search).get("framework") === "1");
   const [cut, setCut] = useState<number | null>(null);
   const previousFrame = useRef(0);
   const [help, setHelp] = useState(false);
-  const [committing, setCommitting] = useState(false);
+  const [commit, setCommit] = useState<"batch" | "cuts">();
+  const committing = !!commit;
   const draft = useCutDraft(source);
   const { cuts, saved, saving, dirty, problem, conflict } = draft;
   const segments = useMemo(() => segmentList(cuts, source.frame_count), [cuts, source.frame_count]);
@@ -68,6 +74,29 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
   const current = cut ?? preview.frame;
   const confirmed = saved.confirmed && !dirty && !saving;
   const onBoundary = cuts.includes(current);
+  const batch = saved.review_batch ?? [];
+  const pending = batch.filter(item => item.source_id === saved.id ? !confirmed : !item.confirmed);
+
+  async function releaseBatch() {
+    if (!batch.length || pending.length || saving || dirty || committing || conflict) return;
+    preview.pause();
+    if (!await confirm({
+      title: "确认整批入库",
+      message: "按已确认的最新切点处理本批 " + batch.length + " 条视频。入库后，素材可用于智能裂变。",
+      confirmText: "整批入库", tone: "primary",
+    })) return;
+    setCommit("batch");
+    try {
+      const versions = Object.fromEntries(batch.map(item => [item.source_id, item.version]));
+      const { queued } = await clipApi.releaseBatch(saved.id, versions);
+      showToast("已提交 " + queued + " 条视频，可在入库记录中查看进度", "success");
+      navigate(state?.fromSources ? "/clip-lab/sources" : libraryPath, { replace: true, state });
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "提交入库失败", "error");
+    } finally {
+      setCommit(undefined);
+    }
+  }
 
   function inspect(n: number | null) {
     if (n != null && cut == null) previousFrame.current = preview.frame;
@@ -120,19 +149,19 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
       preview.pause();
       if (!await confirm({
         title: "确认并保存切点",
-        message: "当前共有 " + segments.length + " 个镜头，其中 " + removed + " 个独立残片会在试导出时剔除。确认后可继续编辑草稿，或恢复到本次确认值。",
+        message: "当前共有 " + segments.length + " 个镜头，其中 " + removed + " 个独立残片会在单镜试导出时剔除。带类型标签的整段原料保留完整音画。确认后可继续编辑草稿，或恢复到本次确认的切点。",
         confirmText: "确认切点",
         tone: "warning",
       })) return;
     }
-    setCommitting(freeze);
+    setCommit(freeze ? "cuts" : undefined);
     try {
       await draft.save(freeze);
-      showToast(freeze ? "切点已确认" : "草稿已保存", "success");
+      if (freeze) showToast("切点已确认", "success");
     } catch {
       // The persistent message below offers retry or conflict recovery.
     } finally {
-      setCommitting(false);
+      setCommit(undefined);
     }
   }
 
@@ -144,7 +173,7 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
         if (!await confirm({ title: "仍有未保存的切点", message: "离开将丢失本次未保存的修改。", confirmText: "仍然离开" })) return;
       }
     }
-    navigate(libraryPath);
+    navigate(state?.fromSources ? "/clip-lab/sources" : libraryPath, { replace: true, state });
   }
 
   function restore(values: number[]) {
@@ -154,6 +183,7 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
   }
 
   useEffect(() => {
+    if (framework) return;
     function keydown(event: KeyboardEvent) {
       if (help || committing || event.defaultPrevented || event.altKey || document.querySelector('[aria-modal="true"],.theme-modal')) return;
       const el = event.target instanceof HTMLElement ? event.target : null;
@@ -183,44 +213,53 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
     return () => window.removeEventListener("keydown", keydown);
   });
 
+  if (framework) return <FrameworkReview source={saved} close={() => setFramework(false)} reload={reload} />;
+
   return (
     <section className="clip-review">
-      <div className="flex justify-between gap-3 items-center flex-wrap">
-        <div className="flex items-center gap-3 flex-wrap min-w-0">
-          <button type="button" className="clip-icon" aria-label="返回原料库" title="返回原料库" onClick={() => void leave()}>
-            <ArrowLeft size={20} />
-          </button>
-          <h1 className="text-2xl font-extrabold">切点校对</h1>
-          <span className="border-l border-[var(--border-strong)] pl-3 max-w-full min-w-0 flex">
-            <span className="clip-product" title={source.brand_name + " / " + source.spu_name}>
-              <Tags size={15} /><span className="truncate">{source.spu_name}</span>
-            </span>
-          </span>
+      <header className="flex flex-wrap gap-3 items-center">
+        <button type="button" className="clip-icon theme-btn-secondary" aria-label={backLabel} title={backLabel} onClick={() => void leave()}>
+          <ArrowLeft size={17} />
+        </button>
+        <div className="flex-1 min-w-0 basis-48 max-sm:basis-[75%]">
+          <h1 className="text-xl font-bold">切点校对</h1>
+          <p className="theme-text-muted text-xs truncate mt-1" title={[source.brand_name, source.spu_name, source.original_name,
+            source.width + " × " + source.height, Number(source.fps.toFixed(2)) + " fps"].join(" · ")}>
+            {source.spu_name} · {source.original_name}
+          </p>
         </div>
-        <div className="flex gap-2 flex-wrap">
-          <button type="button" className="clip-button theme-btn-secondary" onClick={() => { preview.pause(); setHelp(true); }}>
-            <Keyboard size={16} />快捷键
+        <div className="flex gap-2 flex-wrap items-center ml-auto">
+          {!confirmed && <button type="button" className="clip-save-state" disabled={!!conflict || saving || committing}
+            onClick={() => void save(false)} title={"保存草稿（Ctrl+S） · " + source.engine + " · v" + saved.version}>
+            {saving ? <LoaderCircle size={14} className="animate-spin" /> : draft.justSaved ? <Check size={14} /> : <PencilLine size={14} />}
+            <span aria-live="polite">{problem ? "未保存" : saving ? "保存中" : draft.justSaved ? "草稿已保存" : "保存草稿"}</span>
+          </button>}
+          {saved.framework_enabled && <button type="button" className="clip-button theme-btn-secondary"
+            disabled={saving || dirty || committing || !!conflict}
+            title="使用已保存切点校对框架"
+            onClick={() => { preview.pause(); setFramework(true); }}>框架校对</button>}
+          {cut == null && <GroupLabels state={recommendations} preview={preview} source={saved} />}
+          <button type="button" className="clip-icon" title="快捷键" aria-label="快捷键" onClick={() => { preview.pause(); setHelp(true); }}>
+            <Keyboard size={17} />
           </button>
           {can(PERMS.CLIP_LAB_EXPORT) && <ExportAction source={saved} count={segments.length - removed}
             disabled={saving || dirty || committing || conflict} pause={preview.pause} />}
+          {confirmed ? <span className="clip-button badge-emerald"><CheckCircle2 size={16} />已确认</span> :
+            <button type="button" className="clip-button theme-btn-primary" onClick={() => void save(true)}
+              disabled={committing || conflict} title="保存并确认当前切点">
+              {commit === "cuts" ? <Waiting>确认中</Waiting> : <><Save size={16} />确认切点</>}
+            </button>}
         </div>
-      </div>
-      <div className="clip-file-line">
-        <div className="clip-file">
-          <FileVideo size={17} />
-          <span className="truncate font-medium flex-1" title={source.original_name}>{source.original_name}</span>
-          <button type="button" className="clip-save-state" disabled={!!conflict || saving || committing}
-            onClick={() => void save(false)} title={"保存草稿（Ctrl+S） · " + source.engine + " · v" + saved.version}>
-            {saving ? <LoaderCircle size={14} className="animate-spin" /> : dirty ? <PencilLine size={14} /> : <Check size={14} />}
-            {problem ? "未保存" : saving ? "保存中" : dirty ? "保存草稿" : confirmed ? "已确认" : "草稿已保存"}
-          </button>
-        </div>
-        {cut == null && <GroupLabels state={recommendations} preview={preview} source={saved} />}
-        <button type="button" className="clip-button theme-btn-primary" onClick={() => void save(true)}
-          disabled={confirmed || committing || conflict} title="保存并确认当前切点">
-          {confirmed ? <CheckCircle2 size={16} /> : <Save size={16} />}{confirmed ? "切点已确认" : "确认切点"}
-        </button>
-      </div>
+      </header>
+      {batch.length > 0 && <div className="clip-alert badge-amber flex-wrap" role="status">
+        <span>待整批入库 · 已确认 {batch.length - pending.length} / {batch.length} 条</span>
+        {pending.length === 0
+          ? <button type="button" className="clip-link" disabled={committing || conflict}
+              onClick={() => void releaseBatch()}>{commit === "batch" ? <Waiting>提交中</Waiting> : "整批入库"}</button>
+          : confirmed && !conflict
+            ? <Link className="clip-link" replace state={state} to={"/clip-lab/review/" + pending[0].source_id}>校对下一条 →</Link>
+            : <span>全部视频确认后，点击「整批入库」即可入库</span>}
+      </div>}
       {problem && (
         <div role="alert" className="clip-alert badge-rose">
           <span>{problem}</span>
@@ -241,26 +280,23 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
           <button className="clip-icon" title="下一切点（↓）" aria-label="检查下一切点" type="button"
             disabled={!cuts.some((n) => n > current)} onClick={() => visit(true)}><ChevronRight size={17} /></button>
         </div>
-        {removed > 0 && <span className="clip-badge badge-amber" title="自动剔除独立成段的 1～3 帧残片及对应音频，不改写原片">
-          导出剔除 {removed} 段残片
+        {removed > 0 && <span className="clip-badge badge-amber" title="试导出按单镜剔除 1～3 帧残片，带类型标签的整段原料入库时保留完整音画">
+          单镜试导出剔除 {removed} 段残片
         </span>}
         <div className="clip-toolbar">
-          {cut == null && <button type="button" className="clip-link" disabled={!onBoundary} onClick={() => remove(current)}>
+          {cut == null && onBoundary && <button type="button" className="clip-link" onClick={() => remove(current)}>
             <Trash2 size={14} />删除切点
           </button>}
-          <button type="button" className="clip-link" disabled={!draft.canUndo} onClick={() => undo(false)} title="Ctrl+Z">
-            <Undo2 size={14} />撤销
+          <button type="button" className="clip-icon" disabled={!draft.canUndo} onClick={() => undo(false)} title="撤销（Ctrl+Z）" aria-label="撤销">
+            <Undo2 size={16} />
           </button>
-          <button type="button" className="clip-link" disabled={!draft.canRedo} onClick={() => undo(true)} title="恢复刚刚撤销的编辑（Ctrl+Shift+Z）">
-            <Redo2 size={14} />重做
+          <button type="button" className="clip-icon" disabled={!draft.canRedo} onClick={() => undo(true)} title="重做（Ctrl+Shift+Z）" aria-label="重做">
+            <Redo2 size={16} />
           </button>
-          {saved.confirmed_cuts != null && <button type="button" className="clip-link"
-            disabled={sameCuts(cuts, saved.confirmed_cuts)} onClick={() => restore(saved.confirmed_cuts!)}>
-            <RotateCcw size={14} />恢复确认值
-          </button>}
-          <button type="button" className="clip-link" disabled={sameCuts(cuts, source.original_cuts)}
-            title="恢复首次自动识别的切点，可撤销"
-            onClick={() => restore(source.original_cuts)}><RotateCcw size={14} />恢复默认</button>
+          {saved.confirmed_cuts != null && !sameCuts(cuts, saved.confirmed_cuts) && <button type="button" className="clip-link"
+            onClick={() => restore(saved.confirmed_cuts!)}><RotateCcw size={14} />恢复已确认的切点</button>}
+          {!sameCuts(cuts, source.original_cuts) && <button type="button" className="clip-link"
+            title="恢复首次自动识别的切点，可撤销" onClick={() => restore(source.original_cuts)}><RotateCcw size={14} />恢复默认</button>}
         </div>
       </ReviewTimeline>
       {help && <ShortcutHelp close={() => setHelp(false)} />}
@@ -269,6 +305,8 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
 }
 
 export function ClipReviewPage() {
+  const { state, search, pathname } = useLocation();
+  const navigate = useNavigate();
   const { sourceId } = useParams();
   const [source, setSource] = useState<ClipDetail>();
   const [error, setError] = useState("");
@@ -280,7 +318,7 @@ export function ClipReviewPage() {
     setError("");
     const id = Number(sourceId);
     if (!Number.isSafeInteger(id) || id <= 0) {
-      setError("无效的成片编号");
+      setError("无效的视频编号");
       return;
     }
     clipApi.detail(id)
@@ -289,12 +327,12 @@ export function ClipReviewPage() {
         if (!result.can_review) {
           setError("当前账号无法校对此视频。");
         } else if (result.status !== "ready") {
-          setError(result.error || "成片分析尚未完成，请稍后重试");
+          setError(result.error || "视频仍在分析中，请稍后重试");
         } else if (!result.frame_count || result.frame_times_ms.length !== result.frame_count || !result.duration_ms) {
-          setError("原帧索引不可用，请重新分析成片");
+          setError("镜头信息读取失败，请重新分析视频");
         } else setSource(result);
       })
-      .catch((err: Error) => { if (active) setError(err.message || "成片读取失败"); });
+      .catch((err: Error) => { if (active) setError(err.message || "视频读取失败"); });
     return () => { active = false; };
   }, [sourceId, generation]);
   if (!source || source.id !== Number(sourceId)) {
@@ -302,11 +340,16 @@ export function ClipReviewPage() {
       {error ? <>
         <p role="alert">{error}</p>
         <div className="flex items-center gap-3">
-          <Link className="theme-btn-secondary rounded-xl px-4 py-2" to={libraryPath}>返回原料库</Link>
+          <Link className="theme-btn-secondary rounded-xl px-4 py-2" replace state={state} to={libraryPath}>{state?.fromSources ? "返回原片库" : state?.importHistory ? "返回入库记录" : "返回原料库"}</Link>
           <button type="button" className="theme-btn-primary rounded-xl px-4 py-2 cursor-pointer" onClick={reload}>重新加载</button>
         </div>
-      </> : <><LoaderCircle className="animate-spin" />读取成片与帧索引…</>}
+      </> : <><LoaderCircle className="animate-spin" />正在加载视频和镜头信息…</>}
     </GlassCard>;
+  }
+  if (source.framework_enabled && new URLSearchParams(search).get("framework") === "1") {
+    return <FrameworkReview key={source.id} source={source} reload={reload}
+      home={() => navigate("/clip-lab/sources", { replace:true })}
+      close={() => navigate(pathname, {replace:true, state:{...state,fromSources:true}})} />;
   }
   return <SourceFrames key={source.id} sourceId={source.id}>
     <ThumbnailSheets sourceId={source.id}>

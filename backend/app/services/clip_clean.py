@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
+from contextlib import ExitStack
 import zipfile
 from bisect import bisect_left, bisect_right
 from difflib import SequenceMatcher
@@ -14,12 +14,14 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from app.services.clip_engine import (
-    _INPUT_OPTIONS, _NO_WINDOW, _audio_trim, _load_index, _run, _streams, _tool,
+    _INPUT_OPTIONS, _audio_trim, _encode, _index, _load_index, _run, _streams, _tool,
 )
 
-BACKEND = Path(__file__).resolve().parents[2]
-LOCAL = BACKEND / "data" / "clip-lab"
-ENGINE = "temporal-migan-v2"
+from app.services.clip_lab_storage import media_path
+
+ENGINE = "propainter"
+# Older finished files remain usable by the library and saved remix projects.
+SAVED_ENGINES = {ENGINE: ENGINE, "mediakit": "mediakit-erase-video-subtitle-pro"}
 PROTECTED = re.compile(r"备案|网备|妆特字|妆字|仅供参考|效果因人|仅为演示|AI生成|人工智能生成", re.I)
 
 
@@ -101,45 +103,25 @@ def plan_regions(rows: list[dict], times: list[float], cuts: list[int]):
     return boxes
 
 
-def render(source: Path, work: Path, cuts: list, rows: list, dest: Path, progress):
-    python = Path(os.getenv("CLIP_CLEAN_PYTHON", LOCAL / "clean-venv/Scripts/python.exe"))
-    model = Path(os.getenv("CLIP_CLEAN_MODEL", LOCAL / "models/migan.onnx"))
-    if not python.is_file() or not model.is_file():
-        raise RuntimeError("缺少本机去字幕环境或 MI-GAN 模型，请完成本机配置后重试")
-    info = _load_index(work)
-    recipe = dest / "regions.json"
-    recipe.write_text(json.dumps({
-        "engine": ENGINE, "cuts": cuts, "regions": plan_regions(rows, info["frame_times_ms"], cuts),
-        "ocr": rows, "protected_bottom": .08,
-    }, ensure_ascii=False), encoding="utf-8")
-    cmd = [
-        _tool("ffmpeg"), "-v", "error", "-nostdin", *_INPUT_OPTIONS, "-i", str(source),
-        "-map", f"0:{info['video_stream']}", "-fps_mode", "passthrough",
-        "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
-    ]
-    args = [str(python), "-I", str(BACKEND / "scripts/clip_inpaint.py"),
-            str(work / "index.json"), str(recipe), str(dest / "render.mp4"), str(model)]
-    # FFmpeg is the only process that parses an uploaded file. The isolated
-    # inference runtime receives raw BGR frames and the server-created index.
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, creationflags=_NO_WINDOW) as decoder:
-        try:
-            with subprocess.Popen(args, stdin=decoder.stdout, stdout=subprocess.PIPE,
-                                  creationflags=_NO_WINDOW) as painter:
-                decoder.stdout.close()
-                try:
-                    for line in painter.stdout:
-                        if line.strip().isdigit():
-                            progress(12 + int(line)*73//info["frame_count"])
-                    if painter.wait():
-                        raise RuntimeError("本机去字幕修复失败，请检查模型和处理日志后重试")
-                finally:
-                    if painter.poll() is None:
-                        painter.kill()
-            if decoder.wait():
-                raise RuntimeError("去字幕时无法完整读取成片")
-        finally:
-            if decoder.poll() is None:
-                decoder.kill()
+def output_directory(data: dict | None) -> Path:
+    """Only serve complete, locally stored files with a known scope."""
+    if (not isinstance(data, dict) or data.get("engine") not in SAVED_ENGINES.values()
+            or not isinstance(data.get("root"), str) or not data["root"].startswith("Clean/")
+            or "shot" not in data or type(data.get("count")) is not int or data["count"] < 1
+            or (data["shot"] is not None and (
+                type(data["shot"]) is not int or data["shot"] < 1 or data["count"] != 1))):
+        raise ValueError("去字幕任务记录不完整，无法定位成品，请核对原任务")
+    names = ["clean.mp4"]
+    if data["shot"] is None:
+        names.extend(["preview.mp4", "clips.zip"])
+    try:
+        folder = media_path(data["root"])
+        if (folder.is_relative_to(media_path("Clean"))
+                and all((folder / name).is_file() and (folder / name).stat().st_size for name in names)):
+            return folder
+    except (ValueError, OSError):
+        pass
+    raise ValueError("本机缺少去字幕成品，请核对原任务或恢复文件")
 
 
 def _verify(path, count, sound):
@@ -151,7 +133,7 @@ def _verify(path, count, sound):
 
 
 def package(source: Path, work: Path, dest: Path, source_id: int, name: str,
-            version: int, cuts: list[int], progress, *, engine: str = ENGINE, protected=()) -> dict:
+            version: int, cuts: list[int], progress, *, protected=()) -> dict:
     """Split at forced IDRs losslessly. Keep even a single-frame shot."""
     info = _load_index(work)
     pts = info["frame_pts"] + [info["end_pts"]]
@@ -200,7 +182,7 @@ def package(source: Path, work: Path, dest: Path, source_id: int, name: str,
             })
             progress(90 + n*8//(len(cuts)+1))
     manifest = {
-        "original_name": name, "source_id": source_id, "version": version, "engine": engine,
+        "original_name": name, "source_id": source_id, "version": version, "engine": ENGINE,
         "range_convention": "[start_frame, end_frame)", "frame_origin": 0,
         "has_audio": info["has_audio"], "cuts": cuts, "segments": segments, "protected": protected,
     }
@@ -211,28 +193,7 @@ def package(source: Path, work: Path, dest: Path, source_id: int, name: str,
         for segment in segments:
             archive.write(clips / segment["file"], segment["file"])
     silent.unlink()
-    return {"engine": engine, "count": len(segments)}
-
-
-def generate(source, revision, progress):
-    from app.services.clip_lab_storage import media_path
-    from app.services.clip_script import screen
-
-    work = media_path(source.work_key)
-    original = media_path(source.storage_key)
-    rows = screen(work)
-    if rows is None:
-        raise RuntimeError("请先配置本机画面文字识别环境，再重试去字幕")
-    key = f"Clean/{source.id}/v{revision.version}/{uuid4().hex}"
-    dest = media_path(key)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=dest.parent) as tmp:
-        folder = Path(tmp)
-        render(original, work, revision.cuts, rows, folder, progress)
-        result = package(original, work, folder, source.id, source.original_name,
-                         revision.version, revision.cuts, progress)
-        folder.replace(dest)
-    return {**result, "root": key}
+    return {"engine": ENGINE, "count": len(segments)}
 
 
 def frame_jpeg(path: Path, times: list[float], n: int) -> bytes:
@@ -250,3 +211,96 @@ def frame_jpeg(path: Path, times: list[float], n: int) -> bytes:
     if not data:
         raise RuntimeError("无法解码去字幕帧")
     return data
+
+
+def _render(pieces, dest, info, first, end, cuts):
+    """Rebuild the original frame clock after per-shot constant-rate inpainting."""
+    from app.services.clip_library_media import clock
+    from app.services.clip_remix_media import _clock_expr
+
+    times = clock(info)
+    expected = [t - times[first] for t in times[first:end+1]]
+    if len(pieces) == 1:
+        inputs = [*_INPUT_OPTIONS, "-i", str(pieces[0])]
+    else:
+        listing = dest / "shots.txt"
+        listing.write_text("".join(f"file '{path.name}'\n" for path in pieces), encoding="ascii")
+        # A change in colour metadata between painted and retained shots would
+        # reinitialise setpts and restart its frame counter at zero.
+        inputs = ["-reinit_filter", "0", "-f", "concat", "-safe", "1", "-i", str(listing)]
+    graph = dest / "clock.txt"
+    tb = Fraction(*info["time_base"])
+    pts = (info["frame_pts"] + [info["end_pts"]])[first:end+1]
+    step = pts[1] - pts[0]
+    if all(b-a == step for a, b in zip(pts, pts[1:])):
+        expression = f"settb={tb},setpts=N*{step}"
+    else:
+        expression = "settb=AVTB,setpts='" + _clock_expr(expected[:-1]) + "'"
+    graph.write_text(expression, encoding="ascii")
+    last = (expected[-1] - expected[-2]) / 1000
+    duration = f"setts=duration='if(eq(N,{end-first-1}),round({last:.9f}/TB),DURATION)'"
+    force = ["-force_key_frames", ",".join(f"{times[c]/1000:.8f}" for c in cuts)] if cuts else []
+    silent = dest / "render.mp4"
+    _run([_tool("ffmpeg"), "-nostdin", "-v", "error", *inputs, "-map", "0:v:0", "-an",
+          "-filter_threads", "1",
+          "-/filter:v", str(graph), "-fps_mode", "passthrough", "-bsf:v", duration,
+          "-enc_time_base:v", str(tb), "-c:v", "libx264",
+          "-threads", "3", "-preset", "veryfast", "-crf", "16", "-bf", "0",
+          "-pix_fmt", "yuv420p", *force, str(silent)])
+    actual = clock(_index(silent))
+    if len(actual) != len(expected) or any(abs(t - ref) > 3 for t, ref in zip(actual, expected)):
+        raise ValueError("本地去字幕后帧数或时间与原片不符，已停止发布")
+    return silent
+
+
+def process(source, revision, request, progress):
+    from app.config import settings
+    from app.services import clip_captions
+
+    if not settings.CLIP_CLEAN:
+        raise ValueError("未启用本地去字幕")
+    work = media_path(source.work_key)
+    original = media_path(source.storage_key)
+    info = _load_index(work)
+    bounds = [0, *revision.cuts, info["frame_count"]]
+    shot, protected = request["shot"], request.get("protected", [])
+    if shot is not None and (type(shot) is not int or not 1 <= shot < len(bounds) or protected):
+        raise ValueError("单镜去字幕范围错误")
+    if any(a not in bounds or b not in bounds or a >= b for a, b in protected):
+        raise ValueError("保留原片范围与镜头边界不符")
+    if shot is not None:
+        bounds = bounds[shot-1:shot+1]
+    key = f"Clean/{source.id}/v{revision.version}/{uuid4().hex}"
+    target = media_path(key)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target.parent) as tmp:
+        folder = Path(tmp)
+        dest = folder / "publish"
+        dest.mkdir()
+        pieces = []
+        with ExitStack() as stack:
+            processors = clip_captions.processors(stack)
+            for i, (a, b) in enumerate(zip(bounds, bounds[1:])):
+                progress(5 + 70*i//(len(bounds)-1))
+                piece = folder / f"shot-{i}.mp4"
+                keep = any(start <= a and b <= stop for start, stop in protected)
+                if keep or not clip_captions.clean(original, a, b, piece, *processors, library=True):
+                    _encode(original, dict(info, has_audio=False), a, b, piece)
+                pieces.append(piece)
+        progress(78)
+        first, end = bounds[0], bounds[-1]
+        silent = _render(pieces, folder, info, first, end, bounds[1:-1])
+        if shot is None:
+            silent.replace(dest / "render.mp4")
+            result = package(original, work, dest, source.id, source.original_name,
+                             revision.version, revision.cuts, progress, protected=protected)
+        else:
+            pts = info["frame_pts"] + [info["end_pts"]]
+            _run([_tool("ffmpeg"), "-nostdin", "-v", "error", "-copyts", "-i", str(silent),
+                  *_INPUT_OPTIONS, "-i", str(original), "-map", "0:v:0", "-c:v", "copy",
+                  *_audio_trim(info, pts[first], pts[end], 1), "-map_metadata", "-1",
+                  "-movflags", "+faststart", str(dest / "clean.mp4")])
+            _verify(dest / "clean.mp4", end-first, info["has_audio"])
+            result = {"engine": ENGINE, "count": 1}
+        dest.replace(target)
+    return {**result, "root": key, "shot": shot, "protected": protected}

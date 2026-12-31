@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import (
     DEMO_BRAND_CODE, apply_brand_scope, assert_brand_access, assert_not_pure_viewer,
-    get_db, is_super_admin, require_permissions,
+    get_db, require_permissions,
 )
 from app.config import settings
 from app.core.rbac import is_admin_or_super, user_has_permissions
@@ -25,17 +25,23 @@ from app.models import (
     Brand, BrandSpu, ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload, User, utcnow_naive,
 )
 from app.schemas.clip_lab import (
-    ClipDelete,
+    ClipDelete, ClipReviewRelease,
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
     ClipOneTakeIn, ClipOriginalItem, ClipPortraitChoices, ClipReplacementIn,
     ClipActionSequence, ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut, ClipShotRange,
-    ClipCleanOut, ClipCleanTrial, ClipCloudIn, ClipCloudJob, ClipLineEdit, ClipScriptOut, ClipStatus,
-    ClipUploaded, ClipUploadIn, ClipUploadOut, VolcKeyIn, VolcKeyStatus,
+    ClipCleanOut, ClipCleanTrial, ClipCleanIn, ClipCleanJob, ClipLineEdit, ClipScriptOut, ClipStatus,
+    ClipUploaded, ClipUploadIn, ClipUploadOut,
 )
-from app.services import clip_originals as originals, clip_portraits, clip_volcengine as volc
-from app.services.clip_groups import MIN_SECONDS, reused
-from app.services.clip_actions import material_groups
-from app.services.clip_thumbnails import MANIFEST, sheet_name
+from app.services import clip_originals as originals, clip_review_batch, clip_clean
+from app.services.v1_engine import ai_config, mediakit_client, model_adapter, taxonomy as v1_taxonomy
+
+MIN_SECONDS = 3
+def reused(*_args, **_kwargs):
+    return False
+def material_groups(*_args, **_kwargs):
+    return []
+from app.services.clip_thumbnails import MANIFEST, preview_cover, sheet_name
+from app.services.clip_feedback import display_error
 from app.services.clip_lab_storage import (
     describe_upload, finish_upload, media_path, read_times, write_part,
 )
@@ -72,11 +78,27 @@ def _upload(db: Session, user: User, upload_id: int) -> ClipUpload:
     return item
 
 
+def _resolve_upload_platform(user: User, requested: str | None) -> str:
+    if requested and requested.strip():
+        return requested.strip().lower()
+    active_platforms = sorted(
+        (
+            p for p in (getattr(user, "platforms", None) or [])
+            if p.is_active and getattr(p, "deleted_at", None) is None
+        ),
+        key=lambda p: (p.sort_order, p.id),
+    )
+    if active_platforms:
+        return active_platforms[0].code.lower()
+    return "kuaishou"
+
+
 @router.post("/uploads")
 def begin_upload(payload: ClipUploadIn, user: Importer, db: DB) -> ClipUploadOut:
     _check_product(db, user, payload.brand_id, payload.spu_id)
     item = ClipUpload(
         destination=payload.destination,
+        platform_code=_resolve_upload_platform(user, payload.platform_code),
         brand_id=payload.brand_id, spu_id=payload.spu_id, created_by=user.id,
         original_name=payload.filename, batch_id=payload.batch_id,
         size_bytes=payload.size_bytes, upload_key=uuid4().hex,
@@ -105,12 +127,17 @@ def complete(upload_id: int, user: Importer, db: DB) -> ClipUploaded:
 
 def _sources(db: Session, user: User, brand_id: int | None = None):
     assert_not_pure_viewer(user)
+    latest_analyze = (
+        select(func.max(ClipJob.id))
+        .where(ClipJob.kind == "analyze")
+        .group_by(ClipJob.source_id)
+    )
     stmt = (
-        select(ClipSource, ClipJob, ClipRevision, Brand.name, BrandSpu.name, User.display_name)
+        select(ClipSource, ClipJob, ClipRevision, Brand.name, Brand.accent_color, BrandSpu.name, User.display_name)
         .join(Brand, ClipSource.brand_id == Brand.id)
         .join(BrandSpu, and_(BrandSpu.id == ClipSource.spu_id, BrandSpu.brand_id == Brand.id))
         .join(User, ClipSource.created_by == User.id)
-        .join(ClipJob, and_(ClipJob.source_id == ClipSource.id, ClipJob.kind == "analyze"))
+        .join(ClipJob, and_(ClipJob.source_id == ClipSource.id, ClipJob.id.in_(latest_analyze)))
         .outerjoin(ClipRevision, and_(
             ClipRevision.source_id == ClipSource.id, ClipRevision.version == ClipSource.version
         ))
@@ -129,17 +156,23 @@ def _one(db: Session, user: User, source_id: int, *, ready: bool = False):
     return row
 
 
-def _summary(row) -> ClipSourceOut:
-    source, job, revision, brand_name, spu_name, creator_name = row
+def _summary(row, user) -> ClipSourceOut:
+    source, job, revision, brand_name, brand_color, spu_name, creator_name = row
     return ClipSourceOut(
         id=source.id, brand_id=source.brand_id, spu_id=source.spu_id,
-        brand_name=brand_name, spu_name=spu_name, creator_name=creator_name,
+        brand_name=brand_name, brand_color=brand_color, spu_name=spu_name, creator_name=creator_name,
+        platform_code=(getattr(source, "platform_code", None) or "kuaishou"),
         created_by=source.created_by, created_at=source.created_at.replace(tzinfo=timezone.utc),
         original_name=source.original_name, size_bytes=source.size_bytes,
-        status=job.status, progress=job.progress, error=job.error,
+        cover_version=source.version,
+        framework_enabled=(job.status == "ready" and bool(source.work_key)
+                           and source.removed_at is None and can_review(user, source)),
+        status=job.status, progress=job.progress, error=display_error(job.error),
         segment_count=len(revision.cuts) + 1 if revision else 0,
         confirmed=revision is not None and revision.kind == "confirmed",
-        **(source.stream_info or {}),
+        engine=(source.stream_info or {}).get("engine", ""),
+        v1_summary=(source.stream_info or {}).get("v1_summary"),
+        **{k: v for k, v in (source.stream_info or {}).items() if k in ("duration_ms", "frame_count", "width", "height", "fps", "has_audio")},
     )
 
 
@@ -166,12 +199,15 @@ def sources(
     db: DB, user: Reader, page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
     brand_id: int | None = None, spu_id: int | None = None, search: str | None = None,
+    platform_code: str | None = None,
     status: ClipStatus | None = None, batch_id: str | None = None, created_by: int | None = None,
     date_from: date | None = None, date_to: date | None = None,
 ) -> ClipList:
     stmt = _sources(db, user, brand_id).where(ClipSource.removed_at.is_(None), ClipSource.destination != "material")
     if spu_id is not None:
         stmt = stmt.where(ClipSource.spu_id == spu_id)
+    if platform_code and platform_code.strip():
+        stmt = stmt.where(ClipSource.platform_code == platform_code.strip().lower())
     if search and search.strip():
         stmt = stmt.where(ClipSource.original_name.icontains(search.strip(), autoescape=True))
     if status:
@@ -191,7 +227,7 @@ def sources(
 
     total = db.scalar(stmt.with_only_columns(func.count(ClipSource.id))) or 0
     rows = db.execute(stmt.order_by(ClipSource.id.desc()).offset((page - 1) * page_size).limit(page_size))
-    return ClipList(items=[_summary(row) for row in rows], total=total)
+    return ClipList(items=[_summary(row, user) for row in rows], total=total)
 
 
 def _check_removal(user, ids, rows):
@@ -230,12 +266,16 @@ def detail(source_id: int, db: DB, user: Reader) -> ClipDetail:
         times = read_times(source.work_key) if source.work_key else []
     except (OSError, ValueError, KeyError) as exc:
         raise HTTPException(409, "找不到有效帧索引，请检查媒体目录") from exc
+    detail_kwargs = _summary(row, user).model_dump()
+    detail_kwargs.pop("engine", None)
     return ClipDetail(
-        **_summary(row).model_dump(), frame_times_ms=times, version=source.version,
+        **detail_kwargs, frame_times_ms=times, version=source.version,
         cuts=revision.cuts if revision else [], original_cuts=original or [],
         confirmed_cuts=confirmed, engine=(source.stream_info or {}).get("engine", ""),
         script_enabled=settings.CLIP_SCRIPTS, clean_enabled=settings.CLIP_CLEAN and source.destination != "material",
         can_review=can_review(user, source),
+        review_batch=[dict(source_id=s.id, version=r.version, confirmed=r.kind == "confirmed")
+                      for s, r, _ in clip_review_batch.members(db, source)] if can_review(user, source) else [],
     )
 
 
@@ -252,6 +292,98 @@ def retry(source_id: int, db: DB, user: Importer) -> ClipDetail:
     return detail(source_id, db, user)
 
 
+@router.post("/sources/{source_id}/reanalyze")
+def reanalyze(source_id: int, db: DB, user: Importer) -> ClipDetail:
+    """Enqueue a fresh v1.0 multimodal analysis job for any source (including migrated videos)."""
+    source, job = _one(db, user, source_id)[:2]
+    if job.status in ("queued", "processing"):
+        return detail(source_id, db, user)
+    if job.status == "failed":
+        db.execute(
+            update(ClipJob)
+            .where(ClipJob.id == job.id)
+            .values(status="queued", progress=0, error=None, attempt=0)
+        )
+    else:
+        db.add(ClipJob(
+            source_id=source.id,
+            created_by=user.id,
+            kind="analyze",
+            status="queued",
+            progress=0,
+        ))
+    db.commit()
+    return detail(source_id, db, user)
+
+
+@router.get("/taxonomy")
+def get_taxonomy(user: Reader) -> dict:
+    return v1_taxonomy.public_taxonomy()
+
+
+@router.get("/ai-config")
+def read_ai_config(user: Reader) -> dict:
+    if not is_admin_or_super(user):
+        raise HTTPException(403, "仅管理员可查看 AI 引擎配置")
+    return ai_config.get_ai_config().public_view()
+
+
+@router.put("/ai-config")
+def update_ai_config(payload: dict, db: DB, user: Reader) -> dict:
+    if not is_admin_or_super(user):
+        raise HTTPException(403, "仅管理员可修改 AI 引擎配置")
+    provider = str(payload.get("provider") or "ark")
+    if provider not in ("ark", "gemini", "openai_compat"):
+        raise HTTPException(422, "不支持的模型提供商")
+    base_url = str(payload.get("base_url") or "")
+    model = str(payload.get("model") or "")
+    api_key = payload.get("api_key")
+    timeout_seconds = int(payload.get("timeout_seconds") or 180)
+    return ai_config.save_ai_config(
+        db,
+        provider=provider,  # type: ignore[arg-type]
+        base_url=base_url,
+        model=model,
+        api_key=str(api_key) if api_key is not None else None,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+@router.post("/ai-config/test")
+def test_ai_config(payload: dict | None, user: Reader) -> dict:
+    if not is_admin_or_super(user):
+        raise HTTPException(403, "仅管理员可测试 AI 引擎连接")
+    current = ai_config.get_ai_config()
+    if payload:
+        provider = str(payload.get("provider") or current.provider)
+        raw_key = str(payload.get("api_key") or "").strip()
+        use_key = current.api_key if (not raw_key or raw_key.startswith("****")) else raw_key
+        cfg = ai_config.AIConfig(
+            provider=provider if provider in ("ark", "gemini", "openai_compat") else current.provider,  # type: ignore[arg-type]
+            base_url=str(payload.get("base_url") or current.base_url).rstrip("/"),
+            model=str(payload.get("model") or current.model),
+            api_key=use_key,
+            timeout_seconds=max(15, min(120, int(payload.get("timeout_seconds") or 45))),
+            source="test",
+        )
+    else:
+        cfg = current
+    try:
+        return model_adapter.build_adapter(cfg).test_connection()
+    except Exception as exc:
+        raise HTTPException(502, str(exc)[:400]) from exc
+
+
+@router.post("/ai-config/test-mediakit")
+def test_mediakit_config(user: Reader) -> dict:
+    if not is_admin_or_super(user):
+        raise HTTPException(403, "仅管理员可测试 AI MediaKit 连接")
+    try:
+        return mediakit_client.MediaKitClient().test_connection()
+    except Exception as exc:
+        raise HTTPException(502, str(exc)[:400]) from exc
+
+
 def _media(source: ClipSource, filename: str, mime: str) -> FileResponse:
     path = media_path(f"{source.work_key}/{filename}")
     if not path.is_file():
@@ -260,8 +392,14 @@ def _media(source: ClipSource, filename: str, mime: str) -> FileResponse:
 
 
 @router.get("/sources/{source_id}/cover")
-def cover(source_id: int, db: DB, user: Reader) -> FileResponse:
-    return _media(_one(db, user, source_id, ready=True)[0], "cover.jpg", "image/jpeg")
+def cover(source_id: int, db: DB, user: Reader, card: bool = False, poster: bool = False) -> Response:
+    source = _one(db, user, source_id, ready=True)[0]
+    original = _media(source, "cover.jpg", "image/jpeg")
+    if card or poster:
+        path = Path(original.path)
+        if data := preview_cover(path, path.stat().st_mtime_ns, card=card):
+            return Response(data, media_type="image/jpeg", headers=PRIVATE_MEDIA)
+    return original
 
 
 @router.get("/sources/{source_id}/preview")
@@ -318,22 +456,23 @@ def save_cuts(source_id: int, payload: ClipCutsIn, db: DB, user: Reader) -> Clip
         kind="confirmed" if payload.confirm else "draft", cuts=payload.cuts,
     )
     db.add(revision)
-    if source.destination == "material":
-        from app.services.clip_library_jobs import schedule
-        db.flush()
-        # The importer can adjust cuts while speech analysis is still queued.
-        # Coalesce autosaves and group against the final physical boundaries.
-        group = originals.latest_group_job(db, source_id)
-        if group and db.get(ClipRevision, group.revision_id).cuts != payload.cuts:
-            pending = db.execute(update(ClipJob).where(
-                ClipJob.id == group.id, ClipJob.status == "queued").values(revision_id=revision.id))
-            if not pending.rowcount and settings.CLIP_RECOMMENDATIONS:
-                db.add(ClipJob(source_id=source_id, kind="recommend", revision_id=revision.id,
-                               created_by=user.id))
-        schedule(db, source, revision)
-    originals.enqueue(db, source, revision)
+    db.flush()
     db.commit()
     return detail(source_id, db, user)
+
+
+@router.post("/sources/{source_id}/review-batch/release")
+def release_review_batch(source_id: int, payload: ClipReviewRelease, user: Reader, db: DB):
+    source = _one(db, user, source_id, ready=True)[0]
+    if not can_review(user, source):
+        raise HTTPException(403, "无权确认本批视频")
+    try:
+        count = clip_review_batch.release(db, source, payload.versions)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
+    db.commit()
+    return {"queued": count}
 
 
 def can_review(user, source):
@@ -355,13 +494,18 @@ def _script_job(db: Session, user: User, source_id: int):
 
 
 def _script_out(job: ClipJob) -> ClipScriptOut:
-    return ClipScriptOut(job_id=job.id, status=job.status, progress=job.progress, error=job.error,
-                         **(job.result if job.status == "ready" else {}))
+    visible = job.status == "ready" or (job.status == "processing" and (job.result or {}).get("provisional"))
+    return ClipScriptOut(job_id=job.id, status=job.status, progress=job.progress, error=display_error(job.error),
+                         **(job.result if visible else {}))
 
 
 @router.get("/sources/{source_id}/script")
 def script(source_id: int, db: DB, user: Reader) -> ClipScriptOut:
-    return _script_out(_script_job(db, user, source_id)[1])
+    result = _script_out(_script_job(db, user, source_id)[1])
+    if result.status == "ready":
+        latest = originals.latest_group_job(db, source_id)
+        result.groups_pending = bool(latest and latest.status in ("queued", "processing"))
+    return result
 
 
 @router.get("/sources/{source_id}/script/tracks/{track}")
@@ -451,7 +595,7 @@ def recommendations(source_id: int, db: DB, user: Reader) -> ClipGroupsOut:
 def _recommendations(db, user, source, revision, job, groups) -> ClipGroupsOut:
     if not settings.CLIP_RECOMMENDATIONS:
         return ClipGroupsOut(version=source.version, status="disabled")
-    if not source.stream_info["has_audio"] or source.stream_info["duration_ms"] < MIN_SECONDS * 1000:
+    if not job and (not source.stream_info["has_audio"] or source.stream_info["duration_ms"] < MIN_SECONDS * 1000):
         reason = "原片没有音轨" if not source.stream_info["has_audio"] else f"成片短于 {MIN_SECONDS} 秒"
         return ClipGroupsOut(version=source.version, status="skipped", message=reason)
     out = ClipGroupsOut(version=source.version, status=job.status if job else "missing",
@@ -558,39 +702,14 @@ def label_one_take(source_id: int, payload: ClipOneTakeIn, user: Editor, db: DB)
 @router.get("/sources/{source_id}/portrait-replacements/{version}/{shot}")
 def portrait_replacements(source_id: int, version: int, shot: int, user: Editor, db: DB,
                           keep_others: bool = True) -> ClipPortraitChoices:
-    """Developer preview only. Reading candidates never exports or counts a placement."""
-    if not settings.CLIP_LAB_DEV:
-        raise HTTPException(403, "当前未启用开发标注")
-    source, _, revision = _one(db, user, source_id, ready=True)[:3]
-    if source.deleted_at is not None:
-        raise HTTPException(404, "成片不存在或无权访问")
-    if source.version != version:
-        raise HTTPException(409, "成片切点已更新，请重新选择镜头")
-    try:
-        current = clip_portraits.portraits(db, source, revision)
-    except (OSError, ValueError, KeyError, IndexError) as exc:
-        raise HTTPException(409, "成片原料索引不可用") from exc
-    target = next((u for u in current if u.first_shot <= shot <= u.last_shot), None)
-    if target is None:
-        raise HTTPException(404, "该镜头没有对应的爆款美好妆造单元")
-    used = [u for u in current if u is not target] if keep_others else []
-    pool = current.copy()
-    rows = _sources(db, user, source.brand_id).where(
-        ClipSource.spu_id == source.spu_id, ClipSource.id != source_id, ClipSource.deleted_at.is_(None),
-        ClipJob.status == "ready",
-    )
-    for other, _, rev, *_ in db.execute(rows):
-        try:
-            pool.extend(clip_portraits.portraits(db, other, rev))
-        except (OSError, ValueError, KeyError, IndexError):
-            continue
-    return clip_portraits.choices(target, pool, used=used)
+    raise HTTPException(404, "旧版妆造替换已由 v1.0 双轨框架替代")
 
 
 @router.get("/sources/{source_id}/originals")
 def original_library(source_id: int, user: Reader, db: DB) -> list[ClipOriginalItem]:
     source = _one(db, user, source_id, ready=True)[0]
     stmt = _sources(db, user, source.brand_id).where(
+        ClipSource.id.not_in(clip_review_batch.held_sources()),
         ClipSource.spu_id == source.spu_id, ClipSource.deleted_at.is_(None), ClipJob.status == "ready",
     ).order_by(ClipSource.id)
     results = []
@@ -615,6 +734,9 @@ def original_library(source_id: int, user: Reader, db: DB) -> list[ClipOriginalI
 
 def _original(db, user, source_id, version, start, end):
     source, _, revision = _one(db, user, source_id, ready=True)[:3]
+    if db.scalar(select(ClipSource.id).where(ClipSource.id == source_id,
+                                            ClipSource.id.in_(clip_review_batch.held_sources()))):
+        raise HTTPException(409, "本批视频仍在校对，暂不提供整段素材")
     if source.version != version:
         raise HTTPException(409, "成片切点已更新，请重新打开整段素材")
     item = next((s for s in originals.ranges(db, source, revision)
@@ -654,7 +776,7 @@ def replace_original(source_id: int, payload: ClipReplacementIn, user: Exporter,
 
 
 def _export_out(job: ClipJob) -> ClipExportOut:
-    return ClipExportOut(id=job.id, status=job.status, progress=job.progress, error=job.error)
+    return ClipExportOut(id=job.id, status=job.status, progress=job.progress, error=display_error(job.error))
 
 
 @router.post("/sources/{source_id}/exports")
@@ -703,65 +825,42 @@ def download_export(job_id: int, db: DB, user: Exporter) -> FileResponse:
                         headers=PRIVATE_MEDIA)
 
 
-Service = Literal["ark", "mediakit"]
-
-
 def _require_clean() -> None:
     if not settings.CLIP_CLEAN:
         raise HTTPException(404, "未启用去字幕")
 
 
-def _key_admin(user: Reader) -> User:
-    _require_clean()
-    if not is_super_admin(user):
-        raise HTTPException(403, "仅超级管理员可以管理本机密钥")
-    return user
-
-
-KeyAdmin = Annotated[User, Depends(_key_admin)]
-
-
-@router.get("/volcengine/keys/{service}")
-def volc_key_status(service: Service, db: DB, user: KeyAdmin) -> VolcKeyStatus:
-    return VolcKeyStatus(**volc.status(db, service))
-
-
-@router.put("/volcengine/keys/{service}")
-def save_volc_key(service: Service, db: DB, user: KeyAdmin, payload: VolcKeyIn | None = None) -> VolcKeyStatus:
-    try:
-        value = payload.key.get_secret_value() if payload else None
-        return VolcKeyStatus(**volc.verify(db, service, user.id, value))
-    except volc.CloudError as exc:
-        raise HTTPException(400, str(exc)) from None
-
-
-@router.delete("/volcengine/keys/{service}")
-def clear_volc_key(service: Service, db: DB, user: KeyAdmin) -> VolcKeyStatus:
-    volc.forget(db, service, user.id)
-    return VolcKeyStatus(configured=False)
-
-
-def _cloud_jobs(db, revision, *, lock=False):
+def _clean_jobs(db, revision, keep, *, lock=False):
     query = select(ClipJob).where(
-        ClipJob.source_id == revision.source_id, ClipJob.kind == "mediakit",
+        ClipJob.source_id == revision.source_id, ClipJob.kind == clip_clean.ENGINE,
         ClipJob.revision_id == revision.id,
     ).order_by(ClipJob.id.desc())
-    return db.scalars(query.with_for_update() if lock else query).all()
+    protected = [[s.start_frame, s.end_frame] for s in keep]
+    # Group labels can change without a cut revision. Never offer an older
+    # render as the result for a newly protected (or newly unlocked) interval.
+    for job in db.scalars(query.with_for_update() if lock else query):
+        data = job.result
+        if not isinstance(data, dict) or "shot" not in data:
+            continue
+        shot = data["shot"]
+        if shot is None:
+            if data.get("protected", []) == protected:
+                yield job
+        elif type(shot) is int and 1 <= shot <= len(revision.cuts)+1 and not any(
+                s.first_shot <= shot <= s.last_shot for s in keep):
+            yield job
 
 
-def _cloud_out(job):
+def _clean_out(job):
     data = job.result if isinstance(job.result, dict) else {}
     state = _export_out(job)
     if state.status == "ready":
         try:
-            volc.output_directory(data)
-        except volc.CloudError as exc:
-            resume = "shot" in data and bool(data.get("task_id") and data.get("token"))
-            return ClipCloudJob(id=job.id, status="failed", progress=0, error=str(exc),
-                                shot=data.get("shot") if type(data.get("shot")) is int else None,
-                                count=0, resume=resume, blocked=not resume)
-    return ClipCloudJob(**state.model_dump(), shot=data.get("shot"), timing=data.get("timing"),
-                        count=data.get("count", 0), resume=bool(data.get("task_id")) and state.status != "ready")
+            clip_clean.output_directory(data)
+        except ValueError as exc:
+            return ClipCleanJob(id=job.id, status="failed", progress=0, error=str(exc),
+                                shot=data.get("shot"), count=0)
+    return ClipCleanJob(**state.model_dump(), shot=data.get("shot"), count=data.get("count", 0))
 
 
 def _trial_path(source: ClipSource, name: str):
@@ -774,7 +873,7 @@ def _clean_trial(source: ClipSource, revision: ClipRevision) -> ClipCleanTrial |
         return None
     try:
         data = json.loads(_trial_path(source, "report.json").read_bytes())
-        trial = ClipCleanTrial.model_validate({**data, "reference": None}) if isinstance(data, dict) else None
+        trial = ClipCleanTrial.model_validate(data) if isinstance(data, dict) else None
         if trial is None:
             return None
         info = source.stream_info or {}
@@ -792,33 +891,13 @@ def _clean_trial(source: ClipSource, revision: ClipRevision) -> ClipCleanTrial |
         return None
 
 
-def _trial_reference(db: Session, source: ClipSource, trial: ClipCleanTrial) -> ClipCloudJob | None:
-    """Use a completed single-shot reference only if both original frame boundaries match."""
-    rows = db.execute(select(ClipJob, ClipRevision.cuts).join(
-        ClipRevision, ClipRevision.id == ClipJob.revision_id,
-    ).where(ClipJob.source_id == source.id, ClipRevision.source_id == source.id,
-            ClipJob.kind == "mediakit", ClipJob.status == "ready").order_by(ClipJob.id.desc()))
-    for job, cuts in rows:
-        if not isinstance(job.result, dict) or job.result.get("shot") != trial.shot:
-            continue
-        bounds = [0, *cuts, source.stream_info["frame_count"]]
-        if bounds[trial.shot-1:trial.shot+1] == [trial.start_frame, trial.end_frame]:
-            cloud = _cloud_out(job)
-            if cloud.status == "ready":
-                return cloud
-    return None
-
-
 @router.get("/sources/{source_id}/clean")
 def clean_status(source_id: int, db: DB, user: Reader) -> ClipCleanOut:
     _require_clean()
     source, _, revision = _one(db, user, source_id, ready=True)[:3]
-    trial = _clean_trial(source, revision)
-    if trial:
-        trial.reference = _trial_reference(db, source, trial)
-    return ClipCleanOut(version=revision.version, originals=originals.ranges(db, source, revision),
-                        configured=volc.status(db, "mediakit")["configured"],
-                        trial=trial, jobs=[_cloud_out(j) for j in _cloud_jobs(db, revision)])
+    keep = originals.ranges(db, source, revision)
+    return ClipCleanOut(version=revision.version, originals=keep, trial=_clean_trial(source, revision),
+                        jobs=[_clean_out(j) for j in _clean_jobs(db, revision, keep)])
 
 
 @router.get("/sources/{source_id}/clean/trial/{version}/shot")
@@ -830,15 +909,13 @@ def clean_trial_video(source_id: int, version: int, db: DB, user: Reader) -> Fil
 
 
 @router.post("/sources/{source_id}/clean")
-def start_clean(source_id: int, payload: ClipCloudIn, db: DB, user: Exporter) -> ClipCloudJob:
+def start_clean(source_id: int, payload: ClipCleanIn, db: DB, user: Exporter) -> ClipCleanJob:
     _require_clean()
     source, _, revision = _one(db, user, source_id, ready=True)[:3]
     if source.version != payload.version:
         raise HTTPException(409, "切点版本已变更，请刷新后再生成")
     if payload.shot is not None and payload.shot > len(revision.cuts)+1:
         raise HTTPException(400, "镜头序号超出范围")
-    if not volc.status(db, "mediakit")["configured"]:
-        raise HTTPException(409, "请先配置 AI MediaKit 密钥")
     # A write lock also serializes SQLite, where FOR UPDATE is ignored.
     locked = db.execute(update(ClipSource).where(
         ClipSource.id == source_id, ClipSource.version == payload.version, ClipSource.deleted_at.is_(None),
@@ -854,39 +931,29 @@ def start_clean(source_id: int, payload: ClipCloudIn, db: DB, user: Exporter) ->
     protected = [] if payload.shot else [[s.start_frame, s.end_frame] for s in keep]
     if sum(b-a for a, b in protected) >= source.stream_info["frame_count"]:
         raise HTTPException(409, "全部镜头都保留原片，无需去字幕")
-    jobs = _cloud_jobs(db, revision, lock=True)
-    if any(not isinstance(j.result, dict) or "shot" not in j.result for j in jobs):
-        raise HTTPException(409, "有去字幕任务缺少范围记录，请先核对原任务，避免重复扣费")
+    jobs = _clean_jobs(db, revision, keep, lock=True)
+    request = {"shot": payload.shot, "protected": protected}
     job = next((j for j in jobs if j.result["shot"] == payload.shot), None)
-    if job and job.result.get("protected", []) != protected:
-        raise HTTPException(409, "原任务与当前保留范围不同，已停止重复提交")
     if job is None:
-        job = ClipJob(source_id=source_id, kind="mediakit", revision_id=revision.id, created_by=user.id,
-                      result={"token": uuid4().hex, "shot": payload.shot, "protected": protected})
+        job = ClipJob(source_id=source_id, kind=clip_clean.ENGINE, revision_id=revision.id,
+                      created_by=user.id, result=request)
         db.add(job)
-    elif job.status == "ready":
-        existing = _cloud_out(job)
-        if existing.blocked:
-            raise HTTPException(409, existing.error)
-        if existing.resume:
-            job.status, job.progress, job.error = "queued", 0, None
-    elif job.status == "failed":
-        # Preserve the idempotency token and the remote task ID across network failures.
-        job.status, job.progress, job.error = "queued", 0, None
+    elif _clean_out(job).status == "failed":
+        job.status, job.progress, job.error, job.result = "queued", 0, None, request
     db.commit()
-    return _cloud_out(job)
+    return _clean_out(job)
 
 
 def _clean_file(db, user, job_id, name, *, full_only=False):
     job = db.get(ClipJob, job_id)
-    if not settings.CLIP_CLEAN or not job or job.kind != "mediakit":
+    if not settings.CLIP_CLEAN or not job or job.kind not in clip_clean.SAVED_ENGINES:
         raise HTTPException(404, "去字幕任务不存在")
     source = _one(db, user, job.source_id, ready=True)[0]
     if job.status != "ready":
         raise HTTPException(409, "去字幕尚未完成")
     try:
-        folder = volc.output_directory(job.result)
-    except volc.CloudError as exc:
+        folder = clip_clean.output_directory(job.result)
+    except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
     if job.result.get("shot") is not None:
         if full_only or name == "clips.zip":

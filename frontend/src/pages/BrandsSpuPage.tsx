@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { GlassCard } from "@/components/GlassCard";
-import { Modal } from "@/components/Modal";
+import { Modal, ModalFormActions } from "@/components/Modal";
 import { PermissionGate } from "@/components/PermissionGate";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/Toast";
@@ -886,22 +886,9 @@ export function BrandsSpuPage() {
             启用该品牌（停用后不再展示于级联筛选栏）
           </label>
 
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setBrandModalOpen(false)}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={savingBrand}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-60 cursor-pointer"
-            >
-              {savingBrand ? "保存中..." : "保存品牌"}
-            </button>
-          </div>
+          <ModalFormActions onCancel={() => setBrandModalOpen(false)} submitDisabled={savingBrand}>
+            {savingBrand ? "保存中..." : "保存品牌"}
+          </ModalFormActions>
         </form>
       </Modal>
 
@@ -961,22 +948,9 @@ export function BrandsSpuPage() {
             />
             启用该商品
           </label>
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setSpuModalOpen(false)}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={savingSpu}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-60 cursor-pointer"
-            >
-              {savingSpu ? "保存中..." : "保存商品"}
-            </button>
-          </div>
+          <ModalFormActions onCancel={() => setSpuModalOpen(false)} submitDisabled={savingSpu}>
+            {savingSpu ? "保存中..." : "保存商品"}
+          </ModalFormActions>
         </form>
       </Modal>
 
@@ -1003,22 +977,9 @@ export function BrandsSpuPage() {
               className="w-full px-3.5 py-2.5 rounded-xl theme-input text-sm font-mono"
             />
           </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setBatchModalOpen(false)}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={importingBatch}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-60 cursor-pointer"
-            >
-              {importingBatch ? "导入中..." : "确认批量导入"}
-            </button>
-          </div>
+          <ModalFormActions onCancel={() => setBatchModalOpen(false)} submitDisabled={importingBatch}>
+            {importingBatch ? "导入中..." : "确认批量导入"}
+          </ModalFormActions>
         </form>
       </Modal>
     </div>

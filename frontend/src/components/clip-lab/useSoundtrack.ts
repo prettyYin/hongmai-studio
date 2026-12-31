@@ -21,7 +21,7 @@ export function useSoundtrack({ video }: Preview, sourceId: number, enabled: boo
       if (controller.signal.aborted) return;
       sound.pause();
       setAudio(undefined);
-      setError("分轨加载失败，当前播放原声");
+      setError("人声或伴奏加载失败，已切换为原声");
     }
     function sync() {
       if (!player || player.paused || player.seeking || player.ended) return sound.pause();

@@ -42,8 +42,37 @@ export interface BrandItem {
   accent_color?: string | null;
   sort_order: number;
   is_active: boolean;
+  restrict_permissions?: boolean;
+  allowed_permissions?: string[];
   created_at: string;
   updated_at: string;
+}
+
+export interface PlatformBrief {
+  id: number;
+  code: string;
+  name: string;
+  accent_color?: string | null;
+}
+
+export interface PlatformRecord {
+  id: number;
+  code: string;
+  name: string;
+  accent_color?: string | null;
+  sort_order: number;
+  is_active: boolean;
+  is_system: boolean;
+  restrict_permissions: boolean;
+  allowed_permissions: string[];
+  user_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UserPermissionOverrideItem {
+  permission_code: string;
+  effect: "allow" | "deny";
 }
 
 export interface BrandTreeItem extends BrandItem {
@@ -63,8 +92,13 @@ export interface UserProfile {
   roles: string[];
   role_ids?: number[];
   permissions: string[];
+  role_permissions?: string[];
+  inherited_permissions?: string[];
+  permission_overrides?: UserPermissionOverrideItem[];
   brand_ids?: number[];
   brands?: BrandBrief[];
+  platform_ids?: number[];
+  platforms?: PlatformBrief[];
   last_login_at?: string | null;
   must_change_password?: boolean;
   is_deleted?: boolean;
@@ -103,8 +137,14 @@ export interface UserRecord {
   is_active: boolean;
   roles: string[];
   role_ids?: number[];
+  permissions?: string[];
+  role_permissions?: string[];
+  inherited_permissions?: string[];
+  permission_overrides?: UserPermissionOverrideItem[];
   brand_ids?: number[];
   brands?: BrandBrief[];
+  platform_ids?: number[];
+  platforms?: PlatformBrief[];
   last_login_at?: string | null;
   must_change_password?: boolean;
   is_deleted?: boolean;

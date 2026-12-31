@@ -140,6 +140,31 @@ def _recover_stretched(work: Path, raw: dict) -> dict:
     return {**raw, "lines": lines}
 
 
+def _recover_tail(work: Path, raw: dict, duration: float) -> dict:
+    """A full-file decode can stop early. Retry a voiced tail on its own audio clock."""
+    last = max((b for _, b, _ in raw["lines"]), default=0)
+    length = duration - last
+    if not 5 <= length <= 45:
+        return raw
+    voiced = sum(max(0, min(duration, b) - max(last, a)) for a, b in raw["speech"])
+    if voiced < .65 * length:
+        return raw
+    try:
+        with TemporaryDirectory(dir=work) as tmp:
+            excerpt = Path(tmp) / "tail.wav"
+            _ffmpeg(work / "preview.mp4", "-ss", str(last), "-t", str(length),
+                    "-ar", str(clip_voice.RATE), "-ac", "1", "-c:a", "pcm_s16le", str(excerpt))
+            retry = clip_voice._transcript(excerpt, retry=False)
+    except (OSError, ValueError, ClipEngineError):
+        LOG.warning("片尾口播复核失败，保留首次转写", exc_info=True)
+        return raw
+    cues = [(last + a, min(last + b, duration), text) for a, b, text in retry
+            if 0 <= a < min(b, length) and re.search(r"[\u3400-\u9fff]", text)]
+    if len(cues) < 2 or cues[-1][1] < duration - .2 * length:
+        return raw
+    return {**raw, "lines": [*raw["lines"], *cues]}
+
+
 def screen(work: Path) -> list[dict] | None:
     folder = work / ENGINE
     folder.mkdir(exist_ok=True)
@@ -261,7 +286,23 @@ def _align(spoken, captions):
             yield from chunks
             i = j + 1
         else:
-            yield first
+            # A damaged earlier caption (especially a number) must not prevent
+            # a later, independently verified clause from owning its own time.
+            end = first["end_ms"]
+            suffix = next((c for c in subtitles if start + 300 <= c["start_ms"] < end - 350
+                           and abs(c["end_ms"] - end) <= 250 and c["confidence"] >= .94
+                           and 5 <= len(c["text"]) <= len(first["text"]) - 2
+                           and c["text"].isalpha()
+                           and not re.search(r"[零一二三四五六七八九十百千万亿两点]", c["text"])
+                           and sounds(first["text"][-len(c["text"]):]) == sounds(c["text"])
+                           and any(p["end_ms"] == c["start_ms"] and abs(p["start_ms"] - start) <= 400
+                                   for p in subtitles)), None)
+            if suffix:
+                cut = suffix["start_ms"]
+                yield dict(first, end_ms=cut, text=first["text"][:-len(suffix["text"])])
+                yield dict(start_ms=cut, end_ms=end, text=suffix["text"], origin="matched")
+            else:
+                yield first
             i += 1
 
 
@@ -269,8 +310,24 @@ def compose(raw: dict, detections: list[dict], times: list[float], confirmed: di
     """Use single source intervals. A sentence crossing a cut is stored only once."""
     captions = _captions(detections)
     spoken = list(_align(_spoken(raw, round(times[-1])), captions))
+    spoken = _apply_confirmed(spoken, times, confirmed)
+    for cue in captions:
+        a, b = cue["start_ms"], cue["end_ms"]
+        if any(row["start_ms"] < b - 150 and row["end_ms"] > a + 150 for row in spoken
+               if row["origin"] != "screen"):
+            continue
+        if b - a < 500 or cue["confidence"] < .91:
+            continue
+        spoken.append(dict(start_ms=a, end_ms=b, text=cue["text"], origin="screen"))
+    return sorted(spoken, key=lambda row: row["start_ms"])
+
+
+def _apply_confirmed(spoken, times, confirmed):
     for key, text in confirmed.items():
-        if not isinstance(text, str) or not text.strip() or not re.fullmatch(r"\d+-\d+", key):
+        # Explicit JSON false confirms a music-only interval. Blank strings remain no-ops.
+        if text is not False and (not isinstance(text, str) or not text.strip()):
+            continue
+        if not re.fullmatch(r"\d+-\d+", key):
             continue
         left, right = map(int, key.split("-"))
         if not 0 <= left < right < len(times):
@@ -285,32 +342,83 @@ def compose(raw: dict, detections: list[dict], times: list[float], confirmed: di
             if row["start_ms"] < b < row["end_ms"]:
                 row["start_ms"] = b
             kept.append(row)
-        spoken = [*kept, dict(start_ms=a, end_ms=b, text=text.strip(), origin="confirmed")]
-    # Treat unvoiced copy separately. Never add screen-only words to spoken text.
-    for cue in captions:
-        a, b = cue["start_ms"], cue["end_ms"]
-        if any(row["start_ms"] < b - 150 and row["end_ms"] > a + 150 for row in spoken
-               if row["origin"] != "screen"):
-            continue
-        if b - a < 500 or cue["confidence"] < .91:
-            continue
-        spoken.append(dict(start_ms=a, end_ms=b, text=cue["text"], origin="screen"))
+        spoken = kept
+        if text is not False:
+            spoken.append(dict(start_ms=a, end_ms=b, text=text.strip(), origin="confirmed"))
     return sorted(spoken, key=lambda row: row["start_ms"])
 
 
-def _dictionary(path: Path | None) -> dict[str, str]:
+def _dictionary(path: Path | None, *, allow_silence=False):
     if path and path.is_file():
         try:
             data = json.loads(path.read_bytes())
             if isinstance(data, dict):
-                return {k: v.strip() for k, v in data.items() if k and isinstance(v, str) and v.strip()}
+                words = {k: v.strip() for k, v in data.items() if k and isinstance(v, str) and v.strip()}
+                if allow_silence:
+                    words.update({k: False for k, v in data.items() if k and v is False})
+                return words
         except (ValueError, OSError):
             LOG.warning("跳过损坏的本地文稿校对文件", exc_info=True)
     return {}
 
 
-def analyze(work: Path, times: list[float], has_audio: bool, progress, terms: Path | None = None):
+def _review_gaps(work, raw, lines, duration):
+    """Retry short gaps between voiced phrases, with independent audio evidence per subtitle."""
+    try:
+        from app.services import clip_local_speech as local, clip_transcript
+    except ImportError:
+        return lines
+
+    if not raw["separated"] or not local.sense_ready():
+        return lines
+    spans = []
+    last = None
+    budget = min(30000, max(5000, round(duration * .12)))
+    for i, row in enumerate(lines):
+        if row["origin"] == "screen":
+            continue
+        if last is not None and i - last >= 3:
+            a, b = lines[last]["end_ms"], row["start_ms"]
+            if (900 <= b - a <= min(budget, 12000)
+                    and any(x*1000 <= a and b <= y*1000 for x, y in raw["speech"])):
+                spans.append((last + 1, i, a, b))
+                budget -= b - a
+        last = i
+    if not spans:
+        return lines
+    audio = clip_speech._samples(work / ENGINE / "vocals.m4a")
+    windows = [dict(start_ms=max(0, a - 1300), end_ms=min(round(duration), b + 1300))
+               for _, _, a, b in spans]
+    result = lines.copy()
+    for (left, right, a, b), part in zip(spans, local.sense(audio, windows)):
+        tokens = clip_transcript.tokens([part])
+        for i in range(left, right):
+            row = lines[i]
+            start, end = row["start_ms"], row["end_ms"]
+            if not a <= start < end <= b:
+                continue
+            text = clip_transcript.plain(row["text"])
+            if len(text) < 5:
+                continue
+            for j, tok in enumerate(tokens):
+                if abs(tok["start"] - start) > 300:
+                    continue
+                run = tokens[j:j+len(text)]
+                heard = "".join(r["char"] for r in run)
+                if (len(run) != len(text) or abs(run[-1]["end"] - end) > 320
+                        or not clip_transcript.safe(heard, text)
+                        or any(y["start"] - x["end"] > 420 for x, y in zip(run, run[1:]))):
+                    continue
+                if _ratio(clip_transcript.sounds(heard), clip_transcript.sounds(text)) >= .92:
+                    result[i] = dict(row, origin="matched")
+                    break
+    return result
+
+
+def _legacy(work: Path, times: list[float], has_audio: bool, progress, terms: Path | None = None):
     raw = _recover_stretched(work, audio(work, progress)) if has_audio else dict(separated=False, speech=[], lines=[])
+    if has_audio:
+        raw = _recover_tail(work, raw, times[-1] / 1000)
     progress(60)
     try:
         detections = screen(work)
@@ -328,10 +436,87 @@ def analyze(work: Path, times: list[float], has_audio: bool, progress, terms: Pa
         pattern = re.compile("|".join(re.escape(k) for k in sorted(glossary, key=len, reverse=True)))
         for row in detections:
             row["text"] = pattern.sub(lambda m: glossary[m.group()], row["text"])
-    lines = compose(raw, detections or [], times, _dictionary(work / "confirmed-lines.json"))
+    confirmed = _dictionary(work / "confirmed-lines.json", allow_silence=True)
+    lines = compose(raw, detections or [], times, confirmed)
     result = dict(engine=ENGINE, revision=1, separated=raw["separated"], ocr=detections is not None, lines=lines)
+    candidate = lines
+    if has_audio and not confirmed and any(row["origin"] == "screen" for row in lines):
+        try:
+            candidate = _review_gaps(work, raw, lines, times[-1])
+        except (ImportError, OSError, RuntimeError, ValueError, ClipEngineError):
+            LOG.warning("补听不可用，保留原有识别", exc_info=True)
     try:
-        return clip_speech.review(work, work / ENGINE, result)
+        return clip_speech.review(work, work / ENGINE, dict(result, lines=candidate))
     except (ImportError, OSError, RuntimeError, ValueError):
         LOG.warning("声音分类失败，保留原稿，可用 clip_recheck_speech 重新复核", exc_info=True)
         return result
+
+def _prepare_tracks(work: Path):
+    folder = work / ENGINE
+    folder.mkdir(exist_ok=True)
+    if all((folder / f"{key}.m4a").is_file() for key in TRACKS):
+        return
+    models = Path(os.environ.get("CLIP_VOICE_MODELS", clip_voice.DEFAULT_MODELS))
+    try:
+        separator = _separator(models)
+        if separator is not None:
+            with TemporaryDirectory(dir=folder) as name:
+                tmp = Path(name)
+                _separate(work / "preview.mp4", tmp, separator)
+                for key in TRACKS:
+                    (tmp / f"{key}.m4a").replace(folder / f"{key}.m4a")
+    except (ImportError, OSError, RuntimeError, ValueError, ClipEngineError):
+        LOG.warning("人声分离失败，使用原声", exc_info=True)
+
+
+def _projection(prediction, times, confirmed, glossary):
+    lines = [dict(row) for row in prediction["lines"]]
+    if glossary:
+        pattern = re.compile("|".join(re.escape(k) for k in sorted(glossary, key=len, reverse=True)))
+        for row in lines:
+            if row["origin"] == "matched":
+                row["text"] = pattern.sub(lambda m: glossary[m.group()], row["text"])
+    for row in lines:
+        row["end_ms"] = min(round(times[-1]), row["end_ms"])
+    lines = _apply_confirmed([r for r in lines if r["start_ms"] < r["end_ms"]], times, confirmed)
+    for row in lines:
+        if row["origin"] == "confirmed":
+            row["is_speech"] = True
+    return dict(engine=prediction["engine"], model=prediction["model"], revision=1,
+                separated=prediction["separated"], ocr=bool(prediction.get("ocr")), lines=lines)
+
+
+def analyze(work: Path, times: list[float], has_audio: bool, progress, terms: Path | None = None,
+            *, provisional=None):
+    """Use the laboratory pipeline for both source types, keeping its raw evidence isolated."""
+    try:
+        from app.services import clip_speech_pipeline, clip_local_speech
+    except ImportError:
+        clip_speech_pipeline = None
+        clip_local_speech = None
+    publish = lambda *_a, **_k: None
+
+    if (
+        clip_speech_pipeline is not None
+        and clip_local_speech is not None
+        and has_audio
+        and (work / "index.json").is_file()
+        and clip_local_speech.sense_ready()
+    ):
+        confirmed = _dictionary(work / "confirmed-lines.json", allow_silence=True)
+        glossary = _dictionary(terms)
+
+        def checkpoint(result):
+            provisional(_projection(result, times, confirmed, glossary))
+
+        progress(15)
+        try:
+            prediction = clip_speech_pipeline.analyze(
+                work, prepare=_prepare_tracks, provisional=checkpoint if provisional else None)
+        except (ImportError, OSError, RuntimeError, ValueError, ClipEngineError):
+            LOG.warning("本地新版口播识别不可用，回退兼容流程", exc_info=True)
+        else:
+            progress(94)
+            publish(work / "script-v2" / "prediction.json", prediction)
+            return _projection(prediction, times, confirmed, glossary)
+    return _legacy(work, times, has_audio, progress, terms)

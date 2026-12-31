@@ -16,6 +16,7 @@ from app.models import ClipJob, ClipOutputUsage
 from app.models.clip_studio import ClipLocks, ClipOutput
 from app.schemas.clip_remix import RemixJob, RemixPlan, RemixRequest
 from app.services import clip_engine, clip_library, clip_library_media, clip_remix as remix
+from app.services.clip_feedback import display_error
 from app.services.clip_lab_storage import media_path
 
 router = APIRouter(prefix="/clip-lab", tags=["原片换画面"])
@@ -35,6 +36,13 @@ def _checked():
 
 def _require_script(db, source):
     if not settings.CLIP_SCRIPTS or not source.stream_info.get("has_audio"):
+        return
+    if source.work_key and (media_path(source.work_key) / "speech_cues.json").is_file():
+        return
+    from app.models import ClipRevision
+    from app.services.v1_engine import catalog_v1
+    rev = db.scalar(select(ClipRevision).filter_by(source_id=source.id, version=source.version))
+    if rev and catalog_v1.latest_v1_payload(db, source.id, rev.id) is not None:
         return
     status = db.scalar(select(ClipJob.status).filter_by(source_id=source.id, kind="script")
                        .order_by(ClipJob.id.desc()).limit(1))
@@ -65,7 +73,7 @@ def match_source(source_id: int, db: DB, user: Reader, trial: bool = False) -> R
 def _status(db, job):
     exported = db.scalar(select(ClipOutputUsage.output_id).where(
         ClipOutputUsage.output_id == job.id).limit(1)) is not None
-    return RemixJob(id=job.id, status=job.status, progress=job.progress, error=job.error,
+    return RemixJob(id=job.id, status=job.status, progress=job.progress, error=display_error(job.error),
                     plan=job.result["plan"], exported=exported, frame_count=job.result.get("frame_count"))
 
 

@@ -17,6 +17,17 @@ class ClipLocks(Base):
     opening_unlocked: Mapped[bool] = mapped_column(default=False, server_default=false())
 
 
+class ClipSpeechDraft(Base):
+    __tablename__ = "clip_speech_drafts"
+    __table_args__ = MYSQL_TABLE_ARGS
+    user_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("users.id"), primary_key=True)
+    source_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("clip_sources.id"), primary_key=True)
+    # Zero is the original workspace. Removing a parent never cascades to another draft.
+    parent: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    version: Mapped[int]
+    edits: Mapped[dict] = mapped_column(JSON)
+
+
 class ClipOutput(Base):
     __tablename__ = "clip_outputs"
     __table_args__ = (Index("ix_output_history", "user_id", "source_id"), MYSQL_TABLE_ARGS)

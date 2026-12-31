@@ -24,6 +24,7 @@ import { ForcePasswordResetModal } from "@/components/ForcePasswordResetModal";
 import { AnnouncementBell } from "@/components/AnnouncementBell";
 import { NotificationBell } from "@/components/NotificationBell";
 import { OnboardingTour } from "@/components/OnboardingTour";
+import { PageViewport } from "@/components/Pagination";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { useAuth } from "@/lib/auth";
@@ -37,6 +38,7 @@ import { PERMS, SYSTEM_ANY_READ_PERMS, type PermCode } from "@/lib/permissions";
 interface NavItem {
   to: string;
   label: string;
+  badge?: string;
   icon: React.ReactNode;
   perm?: PermCode | PermCode[];
   section?: "main" | "admin";
@@ -68,6 +70,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: "/clip-lab/sources",
     label: "剪辑工作台",
+    badge: "NEW",
     icon: <Scissors className="w-4 h-4" />,
     perm: PERMS.CLIP_LAB_READ,
     section: "main",
@@ -133,6 +136,8 @@ export function Layout() {
   const mustResetPassword = Boolean(user?.must_change_password && !isPureViewer);
 
   const currentTourKey = resolveTourKey(location.pathname);
+  const compactHeader = location.pathname.startsWith("/clip-lab/") ||
+    location.pathname === "/materials" || location.pathname === "/admin/users" || location.pathname === "/admin/settings";
   const [tourOpen, setTourOpen] = useState(false);
   const [tourRunId, setTourRunId] = useState(0);
 
@@ -173,7 +178,7 @@ export function Layout() {
             红脉工坊
           </div>
           <div className="text-[10px] tracking-[1.8px] uppercase text-[var(--text-muted)]">
-            HONGMAI STUDIO
+            HONGMAI
           </div>
         </div>
       </div>
@@ -210,6 +215,11 @@ export function Layout() {
                 <span className="relative z-10 flex items-center gap-3">
                   <span className={active ? "text-[var(--accent-1)]" : ""}>{item.icon}</span>
                   <span>{item.label}</span>
+                  {item.badge && (
+                    <span className="badge-crimson rounded-full border px-1.5 text-[10px] font-bold leading-4 tracking-wide">
+                      {item.badge}
+                    </span>
+                  )}
                 </span>
               </NavLink>
             );
@@ -260,7 +270,7 @@ export function Layout() {
   );
 
   return (
-    <div className="min-h-screen flex text-[var(--text-main)] relative">
+    <div className="min-h-dvh flex text-[var(--text-main)] relative">
       <AuroraBackground />
 
       {/* Desktop Sidebar */}
@@ -274,9 +284,9 @@ export function Layout() {
           <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[var(--accent-1)] to-[var(--accent-3)] flex items-center justify-center">
             <Activity className="w-4 h-4 text-[var(--text-on-accent)]" />
           </div>
-          <span className="font-bold text-sm text-[var(--text-main)]">红脉工坊</span>
+          <span className={`font-bold text-sm text-[var(--text-main)] ${compactHeader ? "max-[430px]:sr-only" : ""}`}>红脉工坊</span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className={`flex items-center gap-2 ${compactHeader ? "max-[375px]:gap-1" : ""}`}>
           {currentTourKey && (
             <button
               type="button"
@@ -298,7 +308,7 @@ export function Layout() {
               演示访客 · 只读
             </span>
           )}
-          <UserProfileMenu />
+          <UserProfileMenu compact={compactHeader} />
           <ThemeSwitcher variant="compact" />
           <button
             type="button"
@@ -344,7 +354,7 @@ export function Layout() {
       </AnimatePresence>
 
       {/* Main Content */}
-      <main className="flex-1 lg:pl-64 pt-14 lg:pt-0 relative z-10 min-w-0">
+      <PageViewport className="flex-1 lg:pl-64 pt-14 lg:pt-0 relative z-10 min-w-0">
         <div
           data-tour="topbar-actions"
           className="hidden lg:flex max-w-7xl mx-auto px-8 pt-4 -mb-3 justify-end items-center gap-3"
@@ -374,7 +384,7 @@ export function Layout() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
           <Outlet />
         </div>
-      </main>
+      </PageViewport>
 
       {mustResetPassword && <ForcePasswordResetModal />}
       <OnboardingTour

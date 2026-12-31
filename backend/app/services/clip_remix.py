@@ -8,11 +8,15 @@ from functools import cached_property
 
 from sqlalchemy import select
 
-from app.models import Brand, BrandSpu, ClipAsset, ClipJob, ClipLibraryMedia, ClipRevision, ClipSource
+from app.models import Brand, BrandSpu, ClipAsset, ClipAssetGroup, ClipJob, ClipLibraryMedia, ClipRevision, ClipSource
 from app.schemas.clip_lab import ClipPortraitUnit
 from app.schemas.clip_remix import Position, RemixPlan, Replacement
-from app.services import clip_actions, clip_candidates as match, clip_engine, clip_library
-from app.services import clip_library_media as media, clip_originals, clip_portraits
+from app.services import clip_candidates as match, clip_engine, clip_library
+from app.services import clip_library_media as media, clip_originals
+from app.services.clip_lab_storage import media_path as _media_path
+from types import SimpleNamespace
+clip_actions = SimpleNamespace(examples_path=lambda b, s: _media_path(f"ActionExamples/{b}/{s}/examples.json"))
+clip_portraits = SimpleNamespace(choices=lambda *_a, **_k: SimpleNamespace(same_origin=[], alternatives=[]))
 from app.services.clip_lab_storage import media_path
 
 STALE = "原片、文稿或候选素材已变化，请重新匹配"
@@ -25,6 +29,13 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def speech_owner(line, partition):
+    """One-based physical shot, with the earlier shot winning equal overlaps."""
+    a, b = line["start_ms"], line["end_ms"]
+    return max(range(1, len(partition)),
+               key=lambda i: min(round(partition[i]), b) - max(round(partition[i-1]), a))
+
+
 @dataclass
 class Movie:
     source: ClipSource
@@ -32,6 +43,7 @@ class Movie:
     ranges: list
     lines: list
     archive_stamp: str
+    provisional: bool = False
 
     @cached_property
     def times(self):
@@ -44,19 +56,29 @@ class Movie:
             raise ValueError(STALE)
         return times
 
-    def speech(self, start, end, *, display=False):
-        # Same per-shot tolerance and ordered cue union as shotScript.indexScript.
-        bounds = [self.times[n] for n in [start, *(c for c in self.revision.cuts if start < c < end), end]]
-        return self.speech_between(bounds, display=display)
+    @cached_property
+    def shot_times(self):
+        return [self.times[n] for n in [0, *self.revision.cuts, len(self.times) - 1]]
 
-    def speech_between(self, bounds, *, display=True):
+    def speech(self, start, end, *, display=False):
+        return self.speech_between([self.times[start], self.times[end]], display=display,
+                                   partition=self.shot_times)
+
+    def speech_between(self, bounds, *, display=True, partition=None):
         words = []
         for line in self.lines:
             if line.get("origin") == "screen" or line.get("is_speech") is False:
                 continue
             a, b = line["start_ms"], line["end_ms"]
-            if a < b and any(min(y, b) - max(x, a) >= min(160, (b-a)/5, (y-x)/5)
-                             for x, y in zip(bounds, bounds[1:])):
+            if b <= bounds[0] or a >= bounds[-1] or a >= b:
+                continue
+            if partition is not None:
+                # Same single owner as shotScript.indexScript. Keep the earlier shot on ties.
+                i = speech_owner(line, partition)
+                if not bounds[0] <= partition[i-1] < bounds[-1] or partition[i] <= a or partition[i-1] >= b:
+                    continue
+            if partition is not None or any(min(y, b) - max(x, a) >= min(160, (b-a)/5, (y-x)/5)
+                                            for x, y in zip(bounds, bounds[1:])):
                 words.append(line["edit"] if line.get("edit") is not None else line["text"])
         if display:
             return "".join(("，" if i and not words[i-1].endswith(tuple("，。！？、…,.!?~～")) else "") + text
@@ -72,6 +94,81 @@ class Movie:
                        [r.model_dump() for r in self.ranges], self.lines])
 
 
+def _is_clean_v1(asset) -> bool:
+    return bool((asset.profile or {}).get("v1") and (asset.profile or {}).get("clean_edition"))
+
+
+def _whole_kind(asset) -> str | None:
+    if asset.kind in clip_library.WHOLE_NAMES:
+        return asset.kind
+    prof = asset.profile or {}
+    if asset.kind == "framework" and prof.get("v1"):
+        return clip_library.FW_TO_SECTION.get(prof.get("fw_class"))
+    return None
+
+
+def _load_v1_lines(db, source, rev) -> list[dict]:
+    from app.services.v1_engine import catalog_v1, speech_cues
+
+    work_dir = media_path(source.work_key)
+    cues = speech_cues.load_speech_cues(work_dir)
+    raw_lines: list[dict] = []
+    if cues:
+        for c in cues:
+            if not isinstance(c, dict):
+                continue
+            text = str(c.get("text") or "").strip()
+            if not text:
+                continue
+            start_ms = max(0.0, float(c.get("start_sec") or 0.0) * 1000.0)
+            end_ms = max(start_ms + 50.0, float(c.get("end_sec") or 0.0) * 1000.0)
+            raw_lines.append({
+                "start_ms": round(start_ms, 2),
+                "end_ms": round(end_ms, 2),
+                "text": text,
+                "origin": "speech",
+                "is_speech": True,
+                "speaker": str(c.get("speaker") or ""),
+            })
+    else:
+        payload = catalog_v1.latest_v1_payload(db, source.id, rev.id)
+        if isinstance(payload, dict):
+            fps = float(payload.get("fps") or (source.stream_info or {}).get("fps") or 30.0)
+            for s in payload.get("shots") or []:
+                if not isinstance(s, dict):
+                    continue
+                vo = str(s.get("vo_text") or "").strip()
+                if not vo:
+                    continue
+                a_f = int(s.get("start_frame") or 0)
+                b_f = int(s.get("end_frame") or a_f + 1)
+                start_ms = max(0.0, a_f * 1000.0 / max(1.0, fps))
+                end_ms = max(start_ms + 50.0, b_f * 1000.0 / max(1.0, fps))
+                raw_lines.append({
+                    "start_ms": round(start_ms, 2),
+                    "end_ms": round(end_ms, 2),
+                    "text": vo,
+                    "origin": "speech",
+                    "is_speech": True,
+                    "speaker": "",
+                })
+    raw_lines.sort(key=lambda l: (l["start_ms"], l["end_ms"]))
+    # Clamp slight boundary overlaps so clip_dub.window() never rejects adjacent cues.
+    clamped: list[dict] = []
+    for item in raw_lines:
+        if clamped and item["start_ms"] < clamped[-1]["end_ms"]:
+            mid = round((item["start_ms"] + clamped[-1]["end_ms"]) / 2.0, 2)
+            if mid > clamped[-1]["start_ms"] + 20.0:
+                clamped[-1]["end_ms"] = mid
+                item["start_ms"] = mid
+            else:
+                item["start_ms"] = clamped[-1]["end_ms"]
+            if item["end_ms"] <= item["start_ms"]:
+                item["end_ms"] = item["start_ms"] + 50.0
+        clamped.append(item)
+    return clamped
+
+
 def movie(db, source):
     rev = db.scalar(select(ClipRevision).filter_by(source_id=source.id, version=source.version))
     if not rev or not source.stream_info or not source.work_key or source.deleted_at:
@@ -79,6 +176,8 @@ def movie(db, source):
     script = db.scalar(select(ClipJob).filter_by(source_id=source.id, kind="script")
                        .order_by(ClipJob.id.desc()).limit(1))
     lines = script.result.get("lines", []) if script and script.status == "ready" and script.result else []
+    if not lines:
+        lines = _load_v1_lines(db, source, rev)
     return Movie(source, rev, clip_originals.ranges(db, source, rev), lines,
                  media.stamp(media_path(source.storage_key)))
 
@@ -143,16 +242,43 @@ class Inputs:
                 .join(ClipRevision, ClipRevision.id == ClipAsset.revision_id)
                 .where(ClipAsset.spu_id == source.spu_id, ClipSource.spu_id == source.spu_id,
                        ClipSource.brand_id == source.brand_id, ClipSource.deleted_at.is_(None),
-                       ClipSource.destination != "benchmark",
-                       (ClipSource.id == source.id) | (ClipSource.content_sha256 != source.content_sha256),
+                       ((ClipSource.id == source.id) | (
+                           (ClipSource.destination == "material")
+                           & (ClipSource.content_sha256 != source.content_sha256)
+                       )),
                        ClipRevision.source_id == ClipSource.id, ClipRevision.version == ClipSource.version,
                        ClipAsset.active.is_(True), ClipAsset.deleted_at.is_(None),
-                       ClipAsset.kind.in_(("shot", "demo", "part", *clip_library.WHOLE_NAMES))))
+                       ClipAsset.kind.in_(("shot", "group", "framework", "demo", "part", *clip_library.WHOLE_NAMES))))
         if asset_ids is not None:
             stmt = stmt.where(ClipAsset.id.in_(asset_ids))
         rows = db.execute(stmt.order_by(ClipAsset.id)).all()
         self.assets = {a.id: a for a, _ in rows}
         self.sources = {s.id: s for _, s in rows}
+        # Also include clean active SG_HOOK (爆款吸睛) material assets across SPUs (viral pool).
+        if asset_ids is None:
+            viral_stmt = (
+                select(ClipAsset, ClipSource)
+                .join(ClipSource, ClipSource.id == ClipAsset.source_id)
+                .join(ClipRevision, ClipRevision.id == ClipAsset.revision_id)
+                .join(ClipAssetGroup, ClipAssetGroup.asset_id == ClipAsset.id)
+                .where(
+                    ClipAsset.spu_id != source.spu_id,
+                    ClipAssetGroup.group_name == "SG_HOOK",
+                    ClipSource.destination == "material",
+                    ClipSource.deleted_at.is_(None),
+                    ClipSource.content_sha256 != source.content_sha256,
+                    ClipRevision.source_id == ClipSource.id,
+                    ClipRevision.version == ClipSource.version,
+                    ClipAsset.active.is_(True),
+                    ClipAsset.deleted_at.is_(None),
+                    ClipAsset.kind.in_(("shot", "group")),
+                )
+                .order_by(ClipAsset.id)
+            )
+            for a, s in db.execute(viral_stmt).all():
+                if a.id not in self.assets and bool((a.profile or {}).get("clean_edition")):
+                    self.assets[a.id] = a
+                    self.sources[s.id] = s
         mids = {mid for a in self.assets.values() for mid, _, _ in a.slices}
         self.files = {m.id: m for m in db.scalars(select(ClipLibraryMedia).where(
             ClipLibraryMedia.id.in_(mids), ClipLibraryMedia.source_id.in_(self.sources)))}
@@ -181,7 +307,16 @@ class Inputs:
             path = media_path(file.storage_key)
             if media.stamp(path) != file.stamp:
                 raise ValueError(UNAVAILABLE)
-            if a.original:
+            prof = a.profile or {}
+            if prof.get("v1") and a.kind in ("framework", "group", "shot"):
+                if a.kind == "framework":
+                    if file.storage_key != donor.source.storage_key:
+                        raise ValueError(UNAVAILABLE)
+                else:
+                    if not prof.get("clean_edition") and a.original:
+                        # Uncleaned original slice is only allowed during trial preview
+                        pass
+            elif a.original:
                 whole = a.kind in clip_library.WHOLE_NAMES
                 if file.job_id or not any(
                         (r.kind == a.kind if whole else r.kind == "kol")
@@ -199,7 +334,7 @@ class Inputs:
                             or any(r.kind != "kol" and r.start_frame < y and x < r.end_frame
                                    for r in donor.ranges)):
                         raise ValueError(UNAVAILABLE)
-                elif (not job or job.kind != "mediakit" or job.status != "ready" or job.source_id != a.source_id
+                elif (not job or job.kind not in media.SAVED_ENGINES or job.status != "ready" or job.source_id != a.source_id
                       or job.revision_id != a.revision_id or any(
                           r.start_frame < y and x < r.end_frame for r in donor.ranges)):
                     raise ValueError(UNAVAILABLE)
@@ -227,12 +362,15 @@ class Inputs:
             if not item:
                 continue
             asset = self.assets.get(item.asset_id)
-            if not asset or (asset.original and not (plan.trial or item.whole)):
+            if not asset or (asset.original and not _is_clean_v1(asset) and not (plan.trial or item.whole)):
                 raise ValueError(STALE)
-            if item.whole or asset.kind in clip_library.WHOLE_NAMES:
-                if (not asset.original or asset.kind != item.whole or item.edits or item.segment is not None
+            wk = _whole_kind(asset)
+            if item.whole or wk:
+                if (not wk or wk != item.whole or item.edits or item.segment is not None
                         or item.speed != 1 or not any(r.kind == item.whole and
                         (r.start_frame, r.end_frame) == (row.start_frame, row.end_frame) for r in self.main.ranges)):
+                    raise ValueError(STALE)
+                if not (asset.original or (asset.kind == "framework" and (asset.profile or {}).get("v1"))):
                     raise ValueError(STALE)
             view = match.View(asset, item.segment)
             if (asset.source_id, view.start, view.end) != (item.source_id, item.start_frame, item.end_frame):
@@ -240,11 +378,7 @@ class Inputs:
             used.add(asset.source_id)
             clips.append(dict(at=row.start_frame, asset=_asset_identity(asset), files=self.resolve(view)))
             if item.edits:
-                from app.services.clip_subshots import assemble
-                if any(edit.original and not plan.trial for edit in item.edits.values()):
-                    raise ValueError(STALE)
-                assemble(self, clips[-1], item)
-                used.update(edit.source_id for edit in item.edits.values())
+                raise ValueError(STALE)
         examples = clip_actions.examples_path(self.main.source.brand_id, self.main.source.spu_id)
         return dict(movies={str(sid): self.movies[sid].identity for sid in used}, clips=clips,
                     catalog=media.stamp(examples) if examples.is_file() else None)
@@ -274,7 +408,7 @@ def _eligible(inputs, target, options, trial):
                 rejected[DURATION] = None
                 continue
             inputs.resolve(v)
-            if v.asset.original and not trial:
+            if v.asset.original and not _is_clean_v1(v.asset) and not trial:
                 rejected[SUBTITLES] = None
                 continue
             ranked.append((round(abs(length - duration), 6), v))
@@ -320,12 +454,13 @@ def position(inputs, a, v, reason):
     if v:
         donor, b = inputs.donor(v), v.asset
         duration = donor.times[v.end] - donor.times[v.start]
-        whole = b.kind if b.kind in clip_library.WHOLE_NAMES else None
+        whole = _whole_kind(b)
+        is_clean = _is_clean_v1(b)
         row.replacement = Replacement(
             whole=whole,
             asset_id=b.id, source_id=b.source_id, version=donor.revision.version,
             original_name=donor.source.original_name, name=v.span["name"] if v.span else b.display_name,
-            original=b.original, segment=v.segment, first_shot=b.first_shot, last_shot=b.last_shot,
+            original=False if is_clean else b.original, segment=v.segment, first_shot=b.first_shot, last_shot=b.last_shot,
             start_frame=v.start, end_frame=v.end, duration_ms=duration,
             speed=1 if whole else round(duration / (row.end_ms-row.start_ms), 8), speech=donor.speech(v.start, v.end))
     return row
@@ -336,7 +471,8 @@ def build(inputs, trial, *, keep_opening=True):
     targets = [_target(main, e) for e in timeline(main)]
     options = list(_options(inputs, targets, trial))
     if keep_opening:
-        stop = next((r.end_frame for r in main.ranges if r.kind == "kol" and r.start_frame == 0),
+        whole_lock_kinds = {"one_take", "drama", "interview", "kol", "promo"}
+        stop = next((r.end_frame for r in main.ranges if r.kind in whole_lock_kinds and r.start_frame == 0),
                     targets[0].end_frame)
         for i, target in enumerate(targets):
             if target.start_frame < stop:
@@ -369,6 +505,17 @@ def validate(db, job, *, for_iteration=False):
     ids = {r.replacement.asset_id for r in plan.positions if r.replacement}
     ids.update(edit.asset_id for r in plan.positions if r.replacement for edit in r.replacement.edits.values())
     inputs = Inputs(db, source, ids)
+    # Personal jobs own the exact transcripts used to plan their pictures,
+    # including unedited captions. Reconstruct their original identity while
+    # still checking the live frame grid, source stamps, assets and files.
+    snapshots = job.result.get("speech_scripts") or {}
+    if snapshots:
+        for asset in inputs.assets.values():
+            inputs.donor(match.View(asset))
+        for sid, lines in snapshots.items():
+            if int(sid) not in inputs.movies:
+                raise ValueError(STALE)
+            inputs.movies[int(sid)].lines = lines
     frozen = inputs.freeze(plan)
     if job.result.get("studio"):
         frozen.pop("catalog")

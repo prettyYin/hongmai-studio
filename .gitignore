@@ -1,4 +1,4 @@
-# Environment & Secrets
+﻿# Environment & Secrets
 .env
 .env.*
 !.env.example
@@ -65,3 +65,7 @@ desktop.ini
 *.tmp
 .vscode/
 .idea/
+
+ark_api_key.txt
+
+ai_mediakit.txt

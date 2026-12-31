@@ -1,28 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
   ChevronDown,
   ChevronRight,
   Edit3,
   Globe,
-  KeyRound,
   Plus,
-  Power,
-  QrCode,
   RefreshCw,
   Save,
   Search,
   Settings,
-  Sliders,
   Trash2,
   Upload,
-  Users,
-  Wrench,
 } from "lucide-react";
 import { useConfirm } from "@/components/ConfirmDialog";
+import { AiEngineSettings } from "@/components/settings/AiEngineSettings";
+import { AuthorizationSettings, WebLoginRow } from "@/components/settings/AccountSettings";
+import { ServiceAccounts } from "@/components/settings/ServiceAccounts";
 import { CreatorAccountsPanel } from "@/components/CreatorAccountsPanel";
 import { GlassCard } from "@/components/GlassCard";
-import { Modal } from "@/components/Modal";
+import { Modal, ModalActions, ModalButton, ModalFormActions } from "@/components/Modal";
 import { PasswordInput } from "@/components/PasswordInput";
 import { PermissionGate } from "@/components/PermissionGate";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -33,7 +29,6 @@ import { useAuth } from "@/lib/auth";
 import {
   BUILTIN_PACKAGING_KINDS,
   formatBalance,
-  formatDateTime,
   getPackagingKindLabel,
 } from "@/lib/format";
 import { PERMS } from "@/lib/permissions";
@@ -61,24 +56,32 @@ import type {
   YunyekaGoodsMapping,
 } from "@/types/api";
 
-function poolStatusBadge(status: string, isActive: boolean) {
-  if (!isActive || status === "disabled") {
-    return <StatusBadge variant="slate">已停用</StatusBadge>;
-  }
-  if (status === "exhausted") {
-    return <StatusBadge variant="amber">额度/余额不足</StatusBadge>;
-  }
-  if (status === "error") {
-    return <StatusBadge variant="crimson">异常/失效</StatusBadge>;
-  }
-  return <StatusBadge variant="emerald">可用</StatusBadge>;
-}
+type SettingsTab = "accounts" | "services" | "monitor";
+type AddTarget = "bind" | "sandbase" | "haichuang" | "dsp";
 
-function oauthStatusBadge(status: string) {
-  if (status === "valid") return <StatusBadge variant="emerald">授权有效</StatusBadge>;
-  if (status === "expiring") return <StatusBadge variant="amber">即将过期</StatusBadge>;
-  if (status === "expired") return <StatusBadge variant="crimson">已过期需重授</StatusBadge>;
-  return <StatusBadge variant="crimson">异常</StatusBadge>;
+const addTitles: Record<AddTarget, string> = {
+  bind: "绑定快手账号", sandbase: "添加 SandBase 密钥", haichuang: "添加嗨创账号", dsp: "登录磁力金牛",
+};
+const field = "theme-input rounded-xl px-3 py-2.5 text-sm w-full";
+const primary = "theme-btn-primary inline-flex items-center justify-center gap-1.5 rounded-xl h-9 px-4 text-sm font-semibold cursor-pointer disabled:opacity-50";
+const secondary = "theme-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-xl h-9 px-3 text-sm cursor-pointer disabled:opacity-50";
+const panel = "p-4 sm:p-6 space-y-5 min-w-0";
+
+function GroupPicker({ groups, selected, onChange }: {
+  groups: FeishuGroup[];
+  selected: number[];
+  onChange: (ids: number[]) => void;
+}) {
+  return <fieldset className="flex flex-wrap items-center gap-2">
+    <legend className="text-sm mb-2 theme-text-muted">接收提醒的飞书群</legend>
+    {!groups.length && <span className="text-sm theme-text-muted">暂无飞书通知组</span>}
+    {groups.map(group => <label key={group.id}
+      className="inline-flex items-center gap-2 rounded-xl px-3 py-2 border border-[var(--border-subtle)] text-sm cursor-pointer has-checked:border-[var(--accent-1)]">
+      <input type="checkbox" checked={selected.includes(group.id)} className="accent-[var(--accent-1)]"
+        onChange={e => onChange(e.target.checked ? [...selected, group.id] : selected.filter(id => id !== group.id))} />
+      {group.name}
+    </label>)}
+  </fieldset>;
 }
 
 export function SystemSettingsPage() {
@@ -94,6 +97,15 @@ export function SystemSettingsPage() {
   const canParamsRead = can(PERMS.SYS_PARAMS_READ);
   const canSessionAlertRead = can(PERMS.SYS_SESSION_ALERT_READ);
   const canAnyCredRead = canOAuthRead || canSandbaseRead || canHaichuangRead || canDspWebRead;
+  const [tab, setTab] = useState<SettingsTab>("accounts");
+  const [addTarget, setAddTarget] = useState<AddTarget | null>(null);
+  const [creatorRefresh, setCreatorRefresh] = useState(0);
+  const tabs = ([
+    { id: "accounts", label: "账号与授权", visible: canOAuthRead || canDspWebRead || canCreatorRead },
+    { id: "services", label: "服务与商品", visible: canSandbaseRead || canHaichuangRead || canGoodsRead },
+    { id: "monitor", label: "监控与通知", visible: canParamsRead || canSessionAlertRead },
+  ] as const).filter(item => item.visible);
+  const activeTab = tabs.find(item => item.id === tab)?.id ?? tabs[0]?.id;
   const [loading, setLoading] = useState(true);
   const [checkingYunyeka, setCheckingYunyeka] = useState(false);
   const [testingPoolId, setTestingPoolId] = useState<number | null>(null);
@@ -103,15 +115,8 @@ export function SystemSettingsPage() {
   const [credStatus, setCredStatus] = useState<Record<string, CredentialStatusItem>>({});
   const [brands, setBrands] = useState<BrandItem[]>([]);
 
-  // 1. Kuaishou Marketing Platform Global Website App
-  const [ksAppId, setKsAppId] = useState("");
-  const [ksSecret, setKsSecret] = useState("");
-  const [savingApp, setSavingApp] = useState(false);
-  const [unlockedCredInputs, setUnlockedCredInputs] = useState<Record<string, boolean>>({});
-
   // Kuaishou Multi-Account OAuth (Linked to Brand)
   const [oauthAccounts, setOauthAccounts] = useState<KuaishouOAuthAccountItem[]>([]);
-  const [expandedAdvAccountId, setExpandedAdvAccountId] = useState<number | null>(null);
   const [bindAccountName, setBindAccountName] = useState("");
   const [bindBrandId, setBindBrandId] = useState<string>("");
   const [bindAuthCode, setBindAuthCode] = useState("");
@@ -119,7 +124,7 @@ export function SystemSettingsPage() {
 
   // 2. Credential Pools (SandBase / 嗨创 / Web Sessions)
   const [sandbasePool, setSandbasePool] = useState<CredentialPoolItem[]>([]);
-  const [newSbLabel, setNewSbLabel] = useState("");
+  const [newLabel, setNewLabel] = useState("");
   const [newSbKey, setNewSbKey] = useState("");
   const [addingSb, setAddingSb] = useState(false);
 
@@ -147,14 +152,12 @@ export function SystemSettingsPage() {
   const [haichuangPool, setHaichuangPool] = useState<CredentialPoolItem[]>([]);
   const [haichuangTotalBalance, setHaichuangTotalBalance] = useState<string | null>(null);
   const [yunyekaInfo, setYunyekaInfo] = useState<YunyekaAccountInfo | null>(null);
-  const [newHcLabel, setNewHcLabel] = useState("");
   const [newHcTokenId, setNewHcTokenId] = useState("");
   const [newHcTokenKey, setNewHcTokenKey] = useState("");
   const [addingHc, setAddingHc] = useState(false);
 
   const [dspWebPool, setDspWebPool] = useState<CredentialPoolItem[]>([]);
-  const [dspAdvOpen, setDspAdvOpen] = useState(false);
-  const [newDspLabel, setNewDspLabel] = useState("");
+  const [addingDsp, setAddingDsp] = useState(false);
   const [newDspCookie, setNewDspCookie] = useState("");
 
   // QR Login Modal
@@ -177,7 +180,6 @@ export function SystemSettingsPage() {
   const [yunyekaPollSec, setYunyekaPollSec] = useState(30);
   const [balanceAlertEnabled, setBalanceAlertEnabled] = useState(true);
   const [balanceAlertThreshold, setBalanceAlertThreshold] = useState(50);
-  const [balanceAlertFeishuGroupId, setBalanceAlertFeishuGroupId] = useState("");
   const [balanceAlertFeishuGroupIds, setBalanceAlertFeishuGroupIds] = useState<number[]>([]);
   const [sessionAlertEnabled, setSessionAlertEnabled] = useState(true);
   const [sessionAlertFeishuGroupIds, setSessionAlertFeishuGroupIds] = useState<number[]>([]);
@@ -205,7 +207,7 @@ export function SystemSettingsPage() {
   // Unified Edit Modal State
   type EditTarget =
     | { kind: "global_app"; appId: string }
-    | { kind: "oauth_account"; item: KuaishouOAuthAccountItem }
+    | { kind: "oauth_account"; item: KuaishouOAuthAccountItem; reauthorize: boolean }
     | { kind: "pool_item"; item: CredentialPoolItem };
   const [editTarget, setEditTarget] = useState<EditTarget | null>(null);
   const [editLabel, setEditLabel] = useState("");
@@ -415,11 +417,6 @@ export function SystemSettingsPage() {
           const parsed = Number(cfgDict["yunyeka_balance_alert_threshold"]);
           if (!Number.isNaN(parsed)) setBalanceAlertThreshold(parsed);
         }
-        if (cfgDict["yunyeka_balance_alert_feishu_group_id"] !== undefined && cfgDict["yunyeka_balance_alert_feishu_group_id"] !== null) {
-          setBalanceAlertFeishuGroupId(String(cfgDict["yunyeka_balance_alert_feishu_group_id"]));
-        } else {
-          setBalanceAlertFeishuGroupId("");
-        }
         if (Array.isArray(cfgDict["yunyeka_balance_alert_feishu_group_ids"])) {
           setBalanceAlertFeishuGroupIds(
             (cfgDict["yunyeka_balance_alert_feishu_group_ids"] as unknown[])
@@ -432,12 +429,13 @@ export function SystemSettingsPage() {
         } else {
           setBalanceAlertFeishuGroupIds([]);
         }
-        if (sessionAlertRes.status === "fulfilled" && sessionAlertRes.value) {
-          setSessionAlertEnabled(Boolean(sessionAlertRes.value.enabled));
-          setSessionAlertFeishuGroupIds(
-            (sessionAlertRes.value.feishu_group_ids || []).filter((n) => Number.isFinite(n) && n > 0)
-          );
-        }
+      }
+
+      if (sessionAlertRes.status === "fulfilled" && sessionAlertRes.value) {
+        setSessionAlertEnabled(Boolean(sessionAlertRes.value.enabled));
+        setSessionAlertFeishuGroupIds(
+          (sessionAlertRes.value.feishu_group_ids || []).filter((n) => Number.isFinite(n) && n > 0)
+        );
       }
 
       if (mapRes.status === "fulfilled" && mapRes.value) {
@@ -474,6 +472,7 @@ export function SystemSettingsPage() {
     canOAuthRead,
     canParamsRead,
     canSandbaseRead,
+    canSessionAlertRead,
     showToast,
   ]);
 
@@ -492,33 +491,6 @@ export function SystemSettingsPage() {
     void loadAll();
   }, [loadAll]);
 
-  // Global Marketing Platform App Save / Clear
-  const handleSaveGlobalApp = async () => {
-    if (!ksAppId.trim()) {
-      showToast("请填写磁力引擎网站应用的 APP ID", "warning");
-      return;
-    }
-    setSavingApp(true);
-    try {
-      await api.put("/api/v1/system/credentials", {
-        provider: "kuaishou_open",
-        payload: {
-          app_id: Number(ksAppId.trim()),
-          ...(ksSecret.trim() ? { secret: ksSecret.trim() } : {}),
-        },
-        meta: { app_id: Number(ksAppId.trim()) },
-      });
-      setKsAppId("");
-      setKsSecret("");
-      showToast("磁力引擎开放平台应用配置已加密保存", "success");
-      await loadSavedConfig();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "保存应用配置失败", "error");
-    } finally {
-      setSavingApp(false);
-    }
-  };
-
   const handleClearGlobalApp = async () => {
     const ok = await confirm({
       title: "清除配置确认",
@@ -529,8 +501,7 @@ export function SystemSettingsPage() {
     if (!ok) return;
     try {
       await api.delete("/api/v1/system/credentials/kuaishou_open");
-      setKsAppId("");
-      setKsSecret("");
+      setEditTarget(null);
       showToast("已清除磁力引擎开放平台应用配置", "success");
       await loadSavedConfig();
     } catch (err) {
@@ -541,7 +512,7 @@ export function SystemSettingsPage() {
   // Multi-account Kuaishou OAuth
   const handleBindOAuthAccount = async () => {
     if (!bindAccountName.trim() || !bindAuthCode.trim()) {
-      showToast("请填写账户备注名称与一次性授权码 (auth_code)", "warning");
+      showToast("请填写账号名称和一次性授权码", "warning");
       return;
     }
     setBindingAccount(true);
@@ -554,6 +525,7 @@ export function SystemSettingsPage() {
           auth_code: bindAuthCode.trim(),
         }
       );
+      setAddTarget(null);
       setBindAccountName("");
       setBindAuthCode("");
       showToast(
@@ -617,12 +589,13 @@ export function SystemSettingsPage() {
     setAddingSb(true);
     try {
       await api.post("/api/v1/system/credential-pool/sandbase", {
-        label: newSbLabel.trim() || `SandBase Key #${sandbasePool.length + 1}`,
+        label: newLabel.trim() || `SandBase Key #${sandbasePool.length + 1}`,
         payload: { api_key: newSbKey.trim() },
       });
-      setNewSbLabel("");
+      setNewLabel("");
       setNewSbKey("");
-      showToast("SandBase Key 已加密加入凭据池", "success");
+      setAddTarget(null);
+      showToast("密钥已添加", "success");
       await loadSavedConfig();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "添加失败", "error");
@@ -786,16 +759,17 @@ export function SystemSettingsPage() {
       const created = await api.post<CredentialPoolItem>(
         "/api/v1/system/credential-pool/yunyeka",
         {
-          label: newHcLabel.trim() || `嗨创账号 ${newHcTokenId.trim()}`,
+          label: newLabel.trim() || `嗨创账号 ${newHcTokenId.trim()}`,
           public_identifier: newHcTokenId.trim(),
           payload: { tokenId: newHcTokenId.trim(), tokenKey: newHcTokenKey.trim() },
         }
       );
       await api.post(`/api/v1/system/credential-pool/${created.id}/test`, {}).catch(() => null);
-      setNewHcLabel("");
+      setNewLabel("");
       setNewHcTokenId("");
       setNewHcTokenKey("");
-      showToast("嗨创账号已加密加入凭据池", "success");
+      setAddTarget(null);
+      showToast("账号已添加", "success");
       await loadAll();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "添加失败", "error");
@@ -813,17 +787,21 @@ export function SystemSettingsPage() {
       showToast("请粘贴 Cookie 内容", "warning");
       return;
     }
+    setAddingDsp(true);
     try {
       await api.post(`/api/v1/system/credential-pool/${provider}`, {
         ...(label.trim() ? { label: label.trim() } : {}),
         payload: { cookie: cookie.trim() },
       });
-      setNewDspLabel("");
+      setNewLabel("");
       setNewDspCookie("");
-      showToast("网页登录态已加密保存", "success");
+      setAddTarget(null);
+      showToast("账号已添加", "success");
       await loadSavedConfig();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "保存失败", "error");
+    } finally {
+      setAddingDsp(false);
     }
   };
 
@@ -947,8 +925,8 @@ export function SystemSettingsPage() {
     setEditSecret1("");
   };
 
-  const openEditOAuthAccount = (acc: KuaishouOAuthAccountItem) => {
-    setEditTarget({ kind: "oauth_account", item: acc });
+  const openEditOAuthAccount = (acc: KuaishouOAuthAccountItem, reauthorize = false) => {
+    setEditTarget({ kind: "oauth_account", item: acc, reauthorize });
     setEditLabel(acc.account_name);
     setEditBrandId(acc.brand_id ? String(acc.brand_id) : "");
     setEditSecret1("");
@@ -966,12 +944,16 @@ export function SystemSettingsPage() {
   };
 
   const handleSaveEditModal = async () => {
-    if (!editTarget) return;
+    if (!editTarget || savingEdit) return;
+    if (editTarget.kind === "oauth_account" && editTarget.reauthorize && !editSecret1.trim()) {
+      showToast("请先填写新的授权码", "warning");
+      return;
+    }
     setSavingEdit(true);
     try {
       if (editTarget.kind === "global_app") {
-        if (!editPublicId.trim()) {
-          showToast("APP ID 不能为空", "warning");
+        if (!editPublicId.trim() || !Number.isFinite(Number(editPublicId))) {
+          showToast("请填写数字 APP ID", "warning");
           setSavingEdit(false);
           return;
         }
@@ -1062,14 +1044,11 @@ export function SystemSettingsPage() {
           yunyeka_poll_interval_sec: yunyekaPollSec,
           yunyeka_balance_alert_enabled: balanceAlertEnabled,
           yunyeka_balance_alert_threshold: balanceAlertThreshold,
-          yunyeka_balance_alert_feishu_group_id: balanceAlertFeishuGroupIds[0] ?? (balanceAlertFeishuGroupId
-            ? Number(balanceAlertFeishuGroupId)
-            : null),
+          yunyeka_balance_alert_feishu_group_id: balanceAlertFeishuGroupIds[0] ?? null,
           yunyeka_balance_alert_feishu_group_ids: balanceAlertFeishuGroupIds,
         },
       });
       showToast("全局运行参数已保存", "success");
-      await loadSavedConfig();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "保存配置失败", "error");
     } finally {
@@ -1084,8 +1063,7 @@ export function SystemSettingsPage() {
         enabled: sessionAlertEnabled,
         feishu_group_ids: sessionAlertFeishuGroupIds,
       });
-      showToast("账号失效告警配置已保存", "success");
-      await loadSavedConfig();
+      showToast("登录失效提醒已保存", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "保存告警配置失败", "error");
     } finally {
@@ -1320,450 +1298,83 @@ export function SystemSettingsPage() {
     }
   };
 
+  const appConfigured = !!credStatus.kuaishou_open?.configured;
+  const serviceActions = {
+    testingId: testingPoolId, onEdit: openEditPoolItem, onTest: handleTestPoolItem,
+    onToggle: handleTogglePoolActive, onRemove: handleDeletePoolItem,
+  };
+  const adding = bindingAccount || addingSb || addingHc || addingDsp;
+  const submitNew = {
+    bind: handleBindOAuthAccount, sandbase: handleAddSandbase, haichuang: handleAddHaichuang,
+    dsp: () => handleAddWebCookieManual("kuaishou_dsp_web", newLabel, newDspCookie),
+  };
+  function closeAdd() {
+    if (adding) return;
+    setAddTarget(null);
+    setBindAccountName("");
+    setBindAuthCode("");
+    setNewSbKey("");
+    setNewLabel("");
+    setNewHcTokenId("");
+    setNewHcTokenKey("");
+    setNewDspCookie("");
+  }
+
   return (
     <div className="space-y-6">
-      <div data-tour="settings-header" className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-extrabold text-[var(--text-main)] flex items-center gap-2">
-            <Settings className="w-6 h-6 text-[var(--accent-3)]" />
-            系统与配置
-          </h1>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadAll({ probeYunyeka: true })}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-          刷新状态
+      <div data-tour="settings-header" className="flex items-center justify-between gap-2">
+        <h1 className="text-xl sm:text-2xl font-extrabold text-[var(--text-main)] flex items-center gap-2">
+          <Settings className="w-6 h-6 text-[var(--accent-3)]" />系统与配置
+        </h1>
+        <button type="button" disabled={loading} className={secondary}
+          onClick={() => { setCreatorRefresh(n => n + 1); void loadAll(); }}>
+          <RefreshCw size={16} className={loading ? "animate-spin" : ""} />刷新状态
         </button>
       </div>
+      <nav aria-label="设置分类" data-tour="settings-tabs"
+        className="flex justify-between sm:justify-start gap-1 sm:gap-10 border-b border-[var(--border-subtle)]">
+        {tabs.map(tab => <button key={tab.id} type="button" aria-current={activeTab === tab.id ? "page" : undefined}
+          className={"border-b-[3px] pb-3 sm:px-2 text-sm sm:text-base font-semibold whitespace-nowrap cursor-pointer transition-colors " +
+            (activeTab === tab.id ? "border-[var(--accent-1)] theme-text-main" : "border-transparent theme-text-muted hover:text-[var(--text-main)]")}
+          onClick={() => setTab(tab.id)}>{tab.label}</button>)}
+      </nav>
+      {activeTab === "accounts" && <>
+        {canOAuthRead && <AuthorizationSettings accounts={oauthAccounts} configured={appConfigured} loading={loading}
+          onApp={openEditGlobalApp} onClear={handleClearGlobalApp} onBind={() => setAddTarget("bind")}
+          onManage={openEditOAuthAccount} onSync={handleSyncAdvertisers} onRenew={handleRefreshOAuthAccount}
+          onRemove={handleDeleteOAuthAccount} />}
+        {(canDspWebRead || canCreatorRead) && (
+          <GlassCard data-tour="settings-web-accounts" className="p-4 sm:px-6 sm:py-5 space-y-4">
+            <h2 className="font-bold text-lg sm:text-xl">网页登录</h2>
+            <div className="border-t border-[var(--border-subtle)]">
+              {canDspWebRead && <WebLoginRow count={dspWebPool.length} loading={loading}
+                issues={dspWebPool.filter(item => item.is_active && item.status === "error").length}
+                onScan={() => void handleOpenQrModal("kuaishou_dsp_web")} onManual={() => setAddTarget("dsp")}>
+                <ServiceAccounts provider="kuaishou_dsp_web" items={dspWebPool} {...serviceActions}
+                  onRelogin={item => void handleOpenQrModal("kuaishou_dsp_web", item)} />
+              </WebLoginRow>}
+              {canCreatorRead && <CreatorAccountsPanel key={creatorRefresh} oauthAccounts={oauthAccounts} />}
+            </div>
+          </GlassCard>
+        )}
+      </>}
 
-      {/* Section 1: 磁力引擎开放平台 */}
-      {canOAuthRead && (
-      <GlassCard data-tour="settings-oauth" className="p-5 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-[var(--accent-1)]" />
-              磁力引擎开放平台
-            </h2>
-          </div>
-          <StatusBadge variant={credStatus["kuaishou_open"]?.configured ? "emerald" : "amber"}>
-            {credStatus["kuaishou_open"]?.configured ? "应用已配置" : "应用未配置"}
-          </StatusBadge>
-        </div>
-
-        {/* Global Website App */}
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-alt)] p-4 space-y-3">
-          <div className="text-xs font-semibold text-[var(--text-main)]">
-            第一步：配置全局网站应用凭据
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-            <div className="sm:col-span-4">
-              <label className="block text-xs text-[var(--text-muted)] mb-1">APP ID</label>
-              <input
-                type="text"
-                name="ks_open_app_id"
-                autoComplete="off"
-                readOnly={!unlockedCredInputs.ksAppId}
-                onFocus={() => setUnlockedCredInputs((p) => ({ ...p, ksAppId: true }))}
-                data-lpignore="true"
-                data-1p-ignore="true"
-                value={ksAppId}
-                onChange={(e) => setKsAppId(e.target.value)}
-                placeholder="输入网站应用 APP ID"
-                className="w-full px-3 py-2 rounded-xl theme-input text-xs"
-              />
-            </div>
-            <div className="sm:col-span-5">
-              <label className="block text-xs text-[var(--text-muted)] mb-1">APP Secret</label>
-              <PasswordInput
-                name="ks_open_app_secret"
-                autoComplete="new-password"
-                readOnly={!unlockedCredInputs.ksSecret}
-                onFocus={() => setUnlockedCredInputs((p) => ({ ...p, ksSecret: true }))}
-                value={ksSecret}
-                onChange={(e) => setKsSecret(e.target.value)}
-                placeholder="输入 APP Secret"
-                className="text-xs"
-              />
-            </div>
-            <div className="sm:col-span-3 flex justify-end">
-              <PermissionGate perm={PERMS.SYS_OAUTH_UPDATE}>
-                <button
-                  type="button"
-                  onClick={() => void handleSaveGlobalApp()}
-                  disabled={savingApp}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl theme-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-60"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {savingApp ? "保存中..." : "保存应用配置"}
-                </button>
-              </PermissionGate>
-            </div>
-          </div>
-
-          {credStatus["kuaishou_open"]?.configured && (
-            <div className="mt-2 pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-3">
-                <StatusBadge variant="emerald">已绑定全局应用</StatusBadge>
-                <span className="font-mono text-[var(--text-main)]">
-                  APP ID:{" "}
-                  {String(
-                    credStatus["kuaishou_open"].meta?.app_id ||
-                      credStatus["kuaishou_open"].masked_summary?.app_id ||
-                      "-"
-                  )}
-                </span>
-                <span className="font-mono text-[var(--accent-3)]">
-                  APP Secret: {credStatus["kuaishou_open"].masked_summary?.secret || "****"}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <PermissionGate perm={PERMS.SYS_OAUTH_UPDATE}>
-                  <button
-                    type="button"
-                    onClick={openEditGlobalApp}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer"
-                  >
-                    <Edit3 className="w-3 h-3" />
-                    编辑
-                  </button>
-                </PermissionGate>
-                <PermissionGate perm={PERMS.SYS_OAUTH_DELETE}>
-                  <button
-                    type="button"
-                    onClick={() => void handleClearGlobalApp()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    清除
-                  </button>
-                </PermissionGate>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Brand-linked Authorized Accounts */}
-        <div className="space-y-3">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-[var(--text-main)] flex items-center gap-1.5">
-              <Users className="w-4 h-4 text-[var(--accent-3)]" />
-              第二步：已授权快手账户（共 {oauthAccounts.length} 个 · 后台每 30 分钟巡检，到期前 2 小时自动续期）
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] items-end">
-            <div className="sm:col-span-3">
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">所属品牌</label>
-              <select
-                value={bindBrandId}
-                onChange={(e) => setBindBrandId(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-xl theme-select text-xs"
-              >
-                <option value="">不限/通用</option>
-                {brands.map((b) => (
-                  <option key={b.id} value={String(b.id)}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="sm:col-span-3">
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">账户备注名称</label>
-              <input
-                type="text"
-                value={bindAccountName}
-                onChange={(e) => setBindAccountName(e.target.value)}
-                placeholder="如：三资堂主力户"
-                className="w-full px-3 py-2 rounded-xl theme-input text-xs"
-              />
-            </div>
-            <div className="sm:col-span-4">
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                一次性授权码 (auth_code)
-              </label>
-              <input
-                type="text"
-                value={bindAuthCode}
-                onChange={(e) => setBindAuthCode(e.target.value)}
-                placeholder="粘贴授权回调得到的 auth_code"
-                className="w-full px-3 py-2 rounded-xl theme-input text-xs"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <PermissionGate perm={PERMS.SYS_OAUTH_CREATE}>
-                <button
-                  type="button"
-                  onClick={() => void handleBindOAuthAccount()}
-                  disabled={bindingAccount}
-                  className="w-full inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl theme-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-60"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {bindingAccount ? "授权中..." : "授权绑定"}
-                </button>
-              </PermissionGate>
-            </div>
-          </div>
-
-          {oauthAccounts.length === 0 ? (
-            <div className="text-xs text-[var(--text-muted)] py-3 text-center border border-dashed border-[var(--border-subtle)] rounded-xl">
-              暂未绑定快手授权账户，请在上方选择品牌并输入授权码完成绑定
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {oauthAccounts.map((acc) => {
-                const isExpanded = expandedAdvAccountId === acc.id;
-                return (
-                  <div
-                    key={acc.id}
-                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] p-3 text-xs space-y-2"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-[var(--text-main)]">
-                          {acc.account_name}
-                        </span>
-                        {acc.brand_name && (
-                          <StatusBadge variant="violet">{acc.brand_name}</StatusBadge>
-                        )}
-                        {oauthStatusBadge(acc.status)}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedAdvAccountId(isExpanded ? null : acc.id)
-                          }
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[var(--surface-alt)] text-[var(--accent-3)] hover:bg-[var(--surface-hover)] cursor-pointer"
-                        >
-                          {isExpanded ? (
-                            <ChevronDown className="w-3 h-3" />
-                          ) : (
-                            <ChevronRight className="w-3 h-3" />
-                          )}
-                          名下广告主 {acc.advertiser_count} 个
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          {acc.next_auto_refresh_at
-                            ? `下次自动续期: ${formatDateTime(acc.next_auto_refresh_at)}`
-                            : "已启用自动续期"}
-                        </span>
-                        <PermissionGate perm={PERMS.SYS_OAUTH_UPDATE}>
-                          <button
-                            type="button"
-                            onClick={() => openEditOAuthAccount(acc)}
-                            className="px-2.5 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer"
-                          >
-                            编辑
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleSyncAdvertisers(acc.id)}
-                            className="px-2.5 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer"
-                          >
-                            同步广告主
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleRefreshOAuthAccount(acc.id)}
-                            className="px-2.5 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer"
-                          >
-                            立即续期
-                          </button>
-                        </PermissionGate>
-                        <PermissionGate perm={PERMS.SYS_OAUTH_DELETE}>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteOAuthAccount(acc.id)}
-                            className="px-2.5 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                          >
-                            解除授权
-                          </button>
-                        </PermissionGate>
-                      </div>
-                    </div>
-                    {acc.last_error && (
-                      <div className="text-[11px] text-rose-400">{acc.last_error}</div>
-                    )}
-                    {isExpanded && (
-                      <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap gap-2">
-                        {(() => {
-                          const advItems =
-                            acc.advertisers && acc.advertisers.length > 0
-                              ? acc.advertisers
-                              : acc.advertiser_ids.map((aid) => ({
-                                  advertiser_id: aid,
-                                  advertiser_name: null,
-                                  company_name: null,
-                                }));
-                          if (advItems.length === 0) {
-                            return (
-                              <span className="text-[11px] text-[var(--text-muted)]">
-                                暂无广告主，请点击「同步广告主」拉取
-                              </span>
-                            );
-                          }
-                          return advItems.map((adv) => (
-                            <div
-                              key={adv.advertiser_id}
-                              title={
-                                adv.company_name ||
-                                (!adv.advertiser_name
-                                  ? "该广告主暂未开放资质查询权限或待同步，可点击「同步广告主」重试"
-                                  : undefined)
-                              }
-                              className="px-3 py-2 rounded-lg bg-[var(--surface-inset)] border border-[var(--border-subtle)] flex flex-col justify-center min-w-[140px]"
-                            >
-                              <span
-                                className={
-                                  adv.advertiser_name
-                                    ? "text-sm font-semibold text-[var(--text-main)] leading-snug"
-                                    : "text-sm font-medium text-[var(--text-muted)] leading-snug"
-                                }
-                              >
-                                {adv.advertiser_name || "未获取昵称"}
-                              </span>
-                              <span className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5">
-                                ID: {adv.advertiser_id}
-                              </span>
-                            </div>
-                          ));
-                        })()}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </GlassCard>
-      )}
-
-      {/* Section 2 & 3: SandBase Pool & 嗨创 Pool */}
+      {activeTab === "services" && <>
+        <AiEngineSettings />
       {(canSandbaseRead || canHaichuangRead) && (
-      <div data-tour="settings-pools" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* SandBase Pool */}
+      <div data-tour="settings-pools" className={"grid gap-6 items-start " + (canSandbaseRead && canHaichuangRead && !sbNetworkOpen ? "xl:grid-cols-2" : "")}>
         {canSandbaseRead && (
-        <GlassCard className="p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
-                <Wrench className="w-4 h-4 text-[var(--tone-sky-text)]" />
-                SandBase API Key 多轮凭据池
-              </h2>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                已保存 {sandbasePool.length} 条
-              </p>
-            </div>
-            <StatusBadge variant={sandbasePool.some((i) => i.is_active) ? "emerald" : "slate"}>
-              {sandbasePool.length > 0 ? `${sandbasePool.length} 条配置` : "未配置"}
-            </StatusBadge>
+        <GlassCard className={panel}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-bold">SandBase 短链</h2>
+            <PermissionGate perm={PERMS.SYS_SANDBASE_CREATE}>
+              <button type="button" className={secondary} onClick={() => setAddTarget("sandbase")}>
+                <Plus size={15} />添加密钥
+              </button>
+            </PermissionGate>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-            <div className="sm:col-span-4">
-              <input
-                type="text"
-                value={newSbLabel}
-                onChange={(e) => setNewSbLabel(e.target.value)}
-                placeholder="备注名（可选）"
-                className="w-full px-3 py-2 rounded-xl theme-input text-xs"
-              />
-            </div>
-            <div className="sm:col-span-5">
-              <PasswordInput
-                value={newSbKey}
-                onChange={(e) => setNewSbKey(e.target.value)}
-                placeholder="输入 SandBase Key (sk-...)"
-                className="text-xs"
-              />
-            </div>
-            <div className="sm:col-span-3">
-              <PermissionGate perm={PERMS.SYS_SANDBASE_CREATE}>
-                <button
-                  type="button"
-                  onClick={() => void handleAddSandbase()}
-                  disabled={addingSb}
-                  className="w-full inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl theme-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-60"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {addingSb ? "添加中..." : "新增 Key"}
-                </button>
-              </PermissionGate>
-            </div>
-          </div>
-
-          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-            {sandbasePool.length === 0 ? (
-              <div className="text-xs text-[var(--text-muted)] py-4 text-center border border-dashed border-[var(--border-subtle)] rounded-xl">
-                暂未保存 SandBase Key
-              </div>
-            ) : (
-              sandbasePool.map((item, idx) => (
-                <div
-                  key={item.id}
-                  className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] flex flex-wrap items-center justify-between gap-2 text-xs"
-                >
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-mono text-[var(--text-muted)]">
-                        #{idx + 1}
-                      </span>
-                      <span className="font-semibold text-[var(--text-main)]">{item.label}</span>
-                      {poolStatusBadge(item.status, item.is_active)}
-                    </div>
-                    <div className="font-mono text-[11px] text-[var(--accent-3)]">
-                      Key: {item.masked_summary?.api_key || "****"}
-                    </div>
-                    {item.last_error && (
-                      <div className="text-[11px] text-rose-400">{item.last_error}</div>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <PermissionGate perm={PERMS.SYS_SANDBASE_UPDATE}>
-                      <button
-                        type="button"
-                        onClick={() => openEditPoolItem(item)}
-                        className="px-2 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer"
-                      >
-                        编辑
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleTestPoolItem(item)}
-                        disabled={testingPoolId === item.id}
-                        className="px-2 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer disabled:opacity-60"
-                      >
-                        {testingPoolId === item.id ? "检测中..." : "检测"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleTogglePoolActive(item)}
-                        className="p-1.5 rounded-lg theme-btn-secondary cursor-pointer"
-                        title={item.is_active ? "停用" : "启用"}
-                      >
-                        <Power className="w-3.5 h-3.5" />
-                      </button>
-                    </PermissionGate>
-                    <PermissionGate perm={PERMS.SYS_SANDBASE_DELETE}>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeletePoolItem(item)}
-                        className="px-2 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                      >
-                        清除
-                      </button>
-                    </PermissionGate>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-
+          {sandbasePool.length ? <ServiceAccounts provider="sandbase" items={sandbasePool} {...serviceActions} />
+            : <p className="text-sm theme-text-muted">{loading ? "加载中…" : "未配置密钥"}</p>}
           {/* SandBase Overseas Relay / Proxy Sub-panel */}
           <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1778,7 +1389,7 @@ export function SystemSettingsPage() {
                   <ChevronRight className="w-3.5 h-3.5" />
                 )}
                 <Globe className="w-3.5 h-3.5 text-[var(--tone-sky-text)]" />
-                <span>海外中转 / 代理出口配置</span>
+                <span>网络设置</span>
               </button>
               <div className="flex items-center gap-1.5">
                 <StatusBadge
@@ -1788,7 +1399,7 @@ export function SystemSettingsPage() {
                 >
                   {sbNetwork?.route_label || "默认直连"}
                 </StatusBadge>
-                {sbNetwork && (
+                {sbNetworkOpen && sbNetwork && (
                   <span className="text-[11px] text-[var(--text-muted)]">
                     {sbNetwork.base_url_source === "db" || sbNetwork.proxy_source === "db"
                       ? "页面配置"
@@ -1803,7 +1414,7 @@ export function SystemSettingsPage() {
             {sbNetworkOpen && (
               <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] space-y-3">
                 <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                  仅作用于后端请求 SandBase，磁力金牛、创作者平台与嗨创接口仍保持国内直连。
+                  仅影响 SandBase 短链服务。
                 </p>
 
                 {/* 3-mode selector */}
@@ -1834,7 +1445,7 @@ export function SystemSettingsPage() {
 
                 {sbMode === "direct" && (
                   <div className="p-2.5 rounded-xl border border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
-                    直接访问官方地址 <span className="font-mono">https://api.sandbase.ai</span>。若后端部署在中国大陆，请切换到「代理模式（Clash）」或「海外中转域名」。
+                    直连 <span className="font-mono break-all">https://api.sandbase.ai</span>，连接失败时可切换代理或中转。
                   </div>
                 )}
 
@@ -1876,7 +1487,7 @@ export function SystemSettingsPage() {
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
                         <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                          本机或服务器代理地址（填端口号即可，如 127.0.0.1:7890）
+                            代理地址或端口号
                         </label>
                         {sbNetwork?.has_proxy && !sbClearProxy && (
                           <PermissionGate perm={PERMS.SYS_SANDBASE_UPDATE}>
@@ -2006,7 +1617,7 @@ export function SystemSettingsPage() {
                 {sbMode === "relay" && (
                   <div className="space-y-1">
                     <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                      海外中转域名（Cloudflare Worker 或香港/新加坡 Nginx 反代地址）
+                      海外中转域名
                     </label>
                     <input
                       type="text"
@@ -2043,7 +1654,7 @@ export function SystemSettingsPage() {
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl theme-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-60"
                     >
                       <Save className="w-3.5 h-3.5" />
-                      {savingSbNetwork ? "保存中..." : "保存出口配置"}
+                      {savingSbNetwork ? "保存中..." : "保存网络设置"}
                     </button>
                   </div>
                 </PermissionGate>
@@ -2092,156 +1703,23 @@ export function SystemSettingsPage() {
         </GlassCard>
         )}
 
-        {/* 嗨创 Pool */}
         {canHaichuangRead && (
-        <GlassCard className="p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
-                <Wrench className="w-4 h-4 text-[var(--accent-3)]" />
-                嗨创账号多轮凭据池
-              </h2>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5 flex flex-wrap items-center gap-1.5">
-                <span>
-                  已保存 {haichuangPool.length} 条 · 总余额{" "}
-                  <span className="font-semibold text-[var(--accent-3)]">
-                    {formatBalance(haichuangTotalBalance ?? yunyekaInfo?.userBalance)}
-                  </span>
-                </span>
-                {checkingYunyeka && (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-3)]">
-                    <RefreshCw className="w-3 h-3 animate-spin" />
-                    实时余额同步中...
-                  </span>
-                )}
-              </p>
-            </div>
-            <StatusBadge variant={haichuangPool.some((i) => i.is_active) ? "emerald" : "slate"}>
-              {haichuangPool.length > 0 ? `${haichuangPool.length} 个账号` : "未配置"}
-            </StatusBadge>
+        <GlassCard className={panel}>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h2 className="text-lg font-bold">嗨创账号</h2>
+            <PermissionGate perm={PERMS.SYS_HAICHUANG_CREATE}>
+              <button type="button" className={secondary} onClick={() => setAddTarget("haichuang")}>
+                <Plus size={15} />添加账号
+              </button>
+            </PermissionGate>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-            <div className="sm:col-span-3">
-              <input
-                type="text"
-                value={newHcLabel}
-                onChange={(e) => setNewHcLabel(e.target.value)}
-                placeholder="备注名（可选）"
-                className="w-full px-3 py-2 rounded-xl theme-input text-xs"
-              />
-            </div>
-            <div className="sm:col-span-3">
-              <input
-                type="text"
-                value={newHcTokenId}
-                onChange={(e) => setNewHcTokenId(e.target.value)}
-                placeholder="TokenID"
-                className="w-full px-3 py-2 rounded-xl theme-input text-xs"
-              />
-            </div>
-            <div className="sm:col-span-4">
-              <PasswordInput
-                value={newHcTokenKey}
-                onChange={(e) => setNewHcTokenKey(e.target.value)}
-                placeholder="TokenKey"
-                className="text-xs"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <PermissionGate perm={PERMS.SYS_HAICHUANG_CREATE}>
-                <button
-                  type="button"
-                  onClick={() => void handleAddHaichuang()}
-                  disabled={addingHc}
-                  className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl theme-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-60"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  添加
-                </button>
-              </PermissionGate>
-            </div>
-          </div>
-
-          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-            {haichuangPool.length === 0 ? (
-              <div className="text-xs text-[var(--text-muted)] py-4 text-center border border-dashed border-[var(--border-subtle)] rounded-xl">
-                暂未保存嗨创账号
-              </div>
-            ) : (
-              haichuangPool.map((item, idx) => {
-                const bal = item.meta?.balance as string | number | undefined;
-                return (
-                  <div
-                    key={item.id}
-                    className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] flex flex-wrap items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] font-mono text-[var(--text-muted)]">
-                          #{idx + 1}
-                        </span>
-                        <span className="font-semibold text-[var(--text-main)]">{item.label}</span>
-                        {poolStatusBadge(item.status, item.is_active)}
-                        {bal !== undefined && (
-                          <span className="text-[11px] font-semibold text-emerald-400">
-                            余额 {formatBalance(bal)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="font-mono text-[11px] text-[var(--text-muted)] flex flex-wrap gap-3">
-                        <span className="text-[var(--text-main)]">
-                          TokenID: {item.public_identifier || item.masked_summary?.tokenId || "-"}
-                        </span>
-                        <span className="text-[var(--accent-3)]">
-                          TokenKey: {item.masked_summary?.tokenKey || "****"}
-                        </span>
-                      </div>
-                      {item.last_error && (
-                        <div className="text-[11px] text-rose-400">{item.last_error}</div>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <PermissionGate perm={PERMS.SYS_HAICHUANG_UPDATE}>
-                        <button
-                          type="button"
-                          onClick={() => openEditPoolItem(item)}
-                          className="px-2 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer"
-                        >
-                          编辑
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleTestPoolItem(item)}
-                          disabled={testingPoolId === item.id}
-                          className="px-2 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer disabled:opacity-60"
-                        >
-                          {testingPoolId === item.id ? "刷余额中..." : "刷余额"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleTogglePoolActive(item)}
-                          className="p-1.5 rounded-lg theme-btn-secondary cursor-pointer"
-                          title={item.is_active ? "停用" : "启用"}
-                        >
-                          <Power className="w-3.5 h-3.5" />
-                        </button>
-                      </PermissionGate>
-                      <PermissionGate perm={PERMS.SYS_HAICHUANG_DELETE}>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeletePoolItem(item)}
-                          className="px-2 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                        >
-                          清除
-                        </button>
-                      </PermissionGate>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
+          {haichuangPool.length ? <>
+            <p className="text-sm flex items-center gap-2 theme-text-muted">总余额
+              <strong className="theme-text-main">{formatBalance(haichuangTotalBalance ?? yunyekaInfo?.userBalance)}</strong>
+              {checkingYunyeka && <RefreshCw size={14} className="animate-spin" aria-label="正在更新余额" />}
+            </p>
+            <ServiceAccounts provider="yunyeka" items={haichuangPool} {...serviceActions} />
+          </> : <p className="text-sm theme-text-muted">{loading ? "加载中…" : "未绑定账号"}</p>}
         </GlassCard>
         )}
       </div>
@@ -2249,10 +1727,10 @@ export function SystemSettingsPage() {
 
       {/* Section 4: 嗨创商品配置 */}
       {canGoodsRead && (
-      <GlassCard data-tour="settings-goods" className="p-5 space-y-4">
+      <GlassCard data-tour="settings-goods" className={panel}>
         <div className="flex flex-col gap-3">
           <div>
-            <h2 className="text-base font-bold text-[var(--text-main)]">嗨创商品配置</h2>
+            <h2 className="text-lg font-bold text-[var(--text-main)]">嗨创商品</h2>
           </div>
 
           <div className="flex flex-wrap gap-2 items-center">
@@ -2262,7 +1740,7 @@ export function SystemSettingsPage() {
                 type="text"
                 value={goodsSearchKeyword}
                 onChange={(e) => setGoodsSearchKeyword(e.target.value)}
-                placeholder="按商品名称搜索（如：快手评论、点赞）"
+                aria-label="商品名称" placeholder="商品名称"
                 className="w-full pl-8 pr-3 py-2 rounded-xl theme-input text-xs"
               />
             </div>
@@ -2270,7 +1748,7 @@ export function SystemSettingsPage() {
               type="text"
               value={goodsSearchId}
               onChange={(e) => setGoodsSearchId(e.target.value)}
-              placeholder="按商品编号搜索"
+              aria-label="商品编号" placeholder="商品编号"
               className="w-36 px-3 py-2 rounded-xl theme-input text-xs"
             />
             <button
@@ -2280,7 +1758,7 @@ export function SystemSettingsPage() {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl theme-btn-secondary text-xs font-semibold cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingGoods ? "animate-spin" : ""}`} />
-              {loadingGoods ? "搜索拉取中..." : "搜索 / 拉取商品"}
+              {loadingGoods ? "搜索中…" : "搜索商品"}
             </button>
           </div>
         </div>
@@ -2420,7 +1898,7 @@ export function SystemSettingsPage() {
                         maxLength={200}
                         value={displayName}
                         onChange={(e) => setDisplayName(e.target.value)}
-                        placeholder={`如：快手主力文评（原名：${selectedGood.goodsName}）`}
+                    placeholder="输入常用名称"
                         className="w-full px-3 py-1.5 rounded-lg theme-input text-xs"
                       />
                     </div>
@@ -2521,9 +1999,9 @@ export function SystemSettingsPage() {
                               }
                               className="px-2.5 py-1.5 rounded-lg theme-select"
                             >
-                              <option value="short_url">自动填入：快手短链</option>
-                              <option value="comments">自动填入：随机抽取的评论内容</option>
-                              <option value="static_value">固定填写内容</option>
+                              <option value="short_url">快手短链</option>
+                              <option value="comments">随机抽取评论</option>
+                              <option value="static_value">固定内容</option>
                             </select>
 
                             {rule.source === "comments" && (
@@ -2537,8 +2015,8 @@ export function SystemSettingsPage() {
                                 }
                                 className="px-2.5 py-1.5 rounded-lg theme-select"
                               >
-                                <option value="#">多条评论按 # 号分隔（嗨创快手评论标准格式）</option>
-                                <option value={"\n"}>多条评论按换行分隔</option>
+                                <option value="#">用 # 分隔评论</option>
+                                <option value={"\n"}>每条评论一行</option>
                               </select>
                             )}
 
@@ -2583,457 +2061,137 @@ export function SystemSettingsPage() {
       </GlassCard>
       )}
 
-      {/* Section 5: 网页登录态（扫码绑定，支持多账号） */}
-      {(canDspWebRead || canCreatorRead) && (
-      <div data-tour="settings-web-accounts" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {canDspWebRead &&
-        (
-          [
-            {
-              provider: "kuaishou_dsp_web" as const,
-              title: "磁力金牛网页后台账号",
-              desc: "当官方接口不支持时，用于自动给素材打「已包装」标签（支持扫码绑定多个账号）",
-              pool: dspWebPool,
-              advOpen: dspAdvOpen,
-              setAdvOpen: setDspAdvOpen,
-              labelVal: newDspLabel,
-              setLabelVal: setNewDspLabel,
-              cookieVal: newDspCookie,
-              setCookieVal: setNewDspCookie,
-            },
-          ] as const
-        ).map((sec) => (
-          <GlassCard key={sec.provider} className="p-5 space-y-4">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-[var(--text-main)]">{sec.title}</h2>
-              </div>
-              <PermissionGate perm={PERMS.SYS_DSP_WEB_CREATE}>
-                <button
-                  type="button"
-                  onClick={() => void handleOpenQrModal(sec.provider)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl theme-btn-primary text-xs font-semibold shrink-0 cursor-pointer"
-                >
-                  <QrCode className="w-3.5 h-3.5" />
-                  扫码登录绑定
+      </>}
+
+      {activeTab === "monitor" && <>
+        {canParamsRead && (
+          <GlassCard data-tour="settings-params" className={panel}>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h2 className="font-bold text-lg sm:text-xl">运行设置</h2>
+              <PermissionGate perm={PERMS.SYS_PARAMS_UPDATE}>
+                <button type="button" className={primary} disabled={savingConfigs || loading} onClick={handleSaveConfigs}>
+                  <Save size={15} />{savingConfigs ? "保存中…" : "保存设置"}
                 </button>
               </PermissionGate>
             </div>
-
-            <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-              {sec.pool.length === 0 ? (
-                <div className="text-xs text-[var(--text-muted)] py-4 text-center border border-dashed border-[var(--border-subtle)] rounded-xl">
-                  暂无绑定账号，点击右上角「扫码登录绑定」即可手机扫码接入
-                </div>
-              ) : (
-                sec.pool.map((item) => {
-                  const itemMeta = item.meta as Record<string, unknown> | undefined;
-                  const brandName = itemMeta?.brand_name;
-                  const oauthAccountName = itemMeta?.oauth_account_name;
-                  return (
-                    <div
-                      key={item.id}
-                      className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] space-y-2 text-xs"
-                    >
-                      {/* Row 1: Account Name + Brand/OAuth Badges + Status */}
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className="text-sm font-semibold text-[var(--text-main)] truncate"
-                            title={item.label}
-                          >
-                            {item.label}
-                          </span>
-                          {Boolean(brandName) && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-full border badge-violet font-medium shrink-0">
-                              {String(brandName)}
-                            </span>
-                          )}
-                          {Boolean(oauthAccountName) && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-full border badge-sky font-medium shrink-0">
-                              {String(oauthAccountName)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="shrink-0">{poolStatusBadge(item.status, item.is_active)}</div>
-                      </div>
-
-                      {/* Row 2: Identifier / Error on left, Action buttons on right */}
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]/60">
-                        <div className="min-w-0 flex-1">
-                          <div
-                            className="text-[11px] font-mono text-[var(--text-muted)] truncate"
-                            title={item.public_identifier || "—"}
-                          >
-                            ID: {item.public_identifier || "—"}
-                          </div>
-                          {item.last_error && (
-                            <div
-                              className="text-[11px] text-rose-400 truncate mt-0.5"
-                              title={item.last_error}
-                            >
-                              {item.last_error}
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <PermissionGate perm={PERMS.SYS_DSP_WEB_RELOGIN}>
-                            <button
-                              type="button"
-                              onClick={() => void handleOpenQrModal(sec.provider, item)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer"
-                            >
-                              <QrCode className="w-3 h-3 text-[var(--accent-1)]" />
-                              重新扫码
-                            </button>
-                          </PermissionGate>
-                          <PermissionGate perm={PERMS.SYS_DSP_WEB_UPDATE}>
-                            <button
-                              type="button"
-                              onClick={() => openEditPoolItem(item)}
-                              className="px-2 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer"
-                            >
-                              编辑
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleTestPoolItem(item)}
-                              disabled={testingPoolId === item.id}
-                              className="px-2 py-1 rounded-lg theme-btn-secondary text-[11px] cursor-pointer disabled:opacity-60"
-                            >
-                              {testingPoolId === item.id ? "测活中..." : "测活"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleTogglePoolActive(item)}
-                              className="p-1.5 rounded-lg theme-btn-secondary cursor-pointer"
-                              title={item.is_active ? "停用" : "启用"}
-                            >
-                              <Power className="w-3.5 h-3.5" />
-                            </button>
-                          </PermissionGate>
-                          <PermissionGate perm={PERMS.SYS_DSP_WEB_DELETE}>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeletePoolItem(item)}
-                              className="px-2 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                            >
-                              清除
-                            </button>
-                          </PermissionGate>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <div className="pt-1 border-t border-[var(--border-subtle)]">
-              <button
-                type="button"
-                onClick={() => sec.setAdvOpen(!sec.advOpen)}
-                className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
-              >
-                {sec.advOpen ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5" />
-                )}
-                高级选项：手动粘贴 Cookie
-              </button>
-              {sec.advOpen && (
-                <div className="mt-2 grid grid-cols-1 sm:grid-cols-12 gap-2">
-                  <input
-                    type="text"
-                    value={sec.labelVal}
-                    onChange={(e) => sec.setLabelVal(e.target.value)}
-                    placeholder="备注名（留空自动识别）"
-                    className="sm:col-span-3 px-2.5 py-1.5 rounded-lg theme-input text-xs"
-                  />
-                  <div className="sm:col-span-7">
-                    <PasswordInput
-                      value={sec.cookieVal}
-                      onChange={(e) => sec.setCookieVal(e.target.value)}
-                      placeholder="粘贴网页 Cookie 字符串"
-                      className="text-xs"
-                    />
-                  </div>
-                  <PermissionGate perm={PERMS.SYS_DSP_WEB_CREATE}>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleAddWebCookieManual(sec.provider, sec.labelVal, sec.cookieVal)
-                      }
-                      className="sm:col-span-2 px-2.5 py-1.5 rounded-lg theme-btn-secondary text-xs cursor-pointer"
-                    >
-                      保存
-                    </button>
-                  </PermissionGate>
-                </div>
-              )}
-            </div>
-          </GlassCard>
-        ))}
-
-        {canCreatorRead && <CreatorAccountsPanel oauthAccounts={oauthAccounts} />}
-      </div>
-      )}
-
-      {/* Section 6: Global Monitor & Polling Settings */}
-      {canParamsRead && (
-      <GlassCard data-tour="settings-params" className="p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
-            <Sliders className="w-4 h-4 text-[var(--tone-emerald-text)]" />
-            监控时段、防抖与轮询参数
-          </h2>
-          <PermissionGate perm={PERMS.SYS_PARAMS_UPDATE}>
-            <button
-              type="button"
-              onClick={() => void handleSaveConfigs()}
-              disabled={savingConfigs}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl theme-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-60"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {savingConfigs ? "保存中..." : "保存全局参数"}
-            </button>
-          </PermissionGate>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
-          <div className="p-3.5 rounded-xl bg-[var(--surface-alt)] border border-[var(--border-subtle)] space-y-2">
-            <label className="flex items-center gap-2 text-[var(--text-main)] font-semibold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={windowEnabled}
-                onChange={(e) => setWindowEnabled(e.target.checked)}
-                className="accent-[var(--accent-1)]"
-              />
-              启用直播监控时段窗口 (UTC+8)
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="time"
-                value={windowStart}
-                onChange={(e) => setWindowStart(e.target.value)}
-                className="px-2.5 py-1.5 rounded-lg theme-input"
-              />
-              <span className="text-[var(--text-muted)]">至</span>
-              <input
-                type="time"
-                value={windowEnd}
-                onChange={(e) => setWindowEnd(e.target.value)}
-                className="px-2.5 py-1.5 rounded-lg theme-input"
-              />
-            </div>
-          </div>
-
-          <div className="p-3.5 rounded-xl bg-[var(--surface-alt)] border border-[var(--border-subtle)] space-y-2">
-            <div className="text-[var(--text-muted)]">全局防抖次数、快速复核与轮询参数</div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <span className="text-[11px] text-[var(--text-muted)]">防抖次数</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={debounceCount}
-                  onChange={(e) => setDebounceCount(Number(e.target.value) || 2)}
-                  className="w-full mt-1 px-2.5 py-1.5 rounded-lg theme-input"
-                />
+            <fieldset disabled={!can(PERMS.SYS_PARAMS_UPDATE) || savingConfigs || loading}
+              className="min-w-0 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+                <label className="inline-flex items-center gap-2 font-medium">
+                  <input type="checkbox" checked={windowEnabled} onChange={e => setWindowEnabled(e.target.checked)} className="accent-[var(--accent-1)]" />
+                  限定直播监控时段
+                </label>
+                {windowEnabled ? <div className="flex gap-2 items-center flex-wrap">
+                  <input type="time" aria-label="监控开始时间" value={windowStart} onChange={e => setWindowStart(e.target.value)} className="theme-input rounded-xl px-2 py-2 min-w-0" />
+                  <span className="theme-text-muted">至</span>
+                  <input type="time" aria-label="监控结束时间" value={windowEnd} onChange={e => setWindowEnd(e.target.value)} className="theme-input rounded-xl px-2 py-2 min-w-0" />
+                  <span className="text-xs theme-text-muted">北京时间</span>
+                </div> : <span className="theme-text-muted">全天监控</span>}
               </div>
-              <div>
-                <span className="text-[11px] text-[var(--text-muted)]">快速复核(秒)</span>
-                <input
-                  type="number"
-                  min={5}
-                  max={300}
-                  value={debounceRecheckSec}
-                  onChange={(e) => setDebounceRecheckSec(Number(e.target.value) || 30)}
-                  title="首次检测到疑似开播/下播后，等待多少秒自动单独复核一次"
-                  className="w-full mt-1 px-2.5 py-1.5 rounded-lg theme-input"
-                />
-              </div>
-              <div>
-                <span className="text-[11px] text-[var(--text-muted)]">后台轮询(秒)</span>
-                <input
-                  type="number"
-                  min={30}
-                  value={liveIntervalSec}
-                  onChange={(e) => setLiveIntervalSec(Number(e.target.value) || 120)}
-                  className="w-full mt-1 px-2.5 py-1.5 rounded-lg theme-input"
-                />
-              </div>
-              <div>
-                <span className="text-[11px] text-[var(--text-muted)]">看板刷新(秒)</span>
-                <input
-                  type="number"
-                  min={5}
-                  max={3600}
-                  value={dashboardRefreshSec}
-                  onChange={(e) => setDashboardRefreshSec(Number(e.target.value) || 30)}
-                  className="w-full mt-1 px-2.5 py-1.5 rounded-lg theme-input"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="p-3.5 rounded-xl bg-[var(--surface-alt)] border border-[var(--border-subtle)] space-y-2">
-            <div className="text-[var(--text-muted)]">包装抽评默认值</div>
-            <div>
-              <span className="text-[11px] text-[var(--text-muted)]">默认抽评条数</span>
-              <input
-                type="number"
-                min={1}
-                value={defaultPickCount}
-                onChange={(e) => setDefaultPickCount(Number(e.target.value) || 10)}
-                className="w-full mt-1 px-2.5 py-1.5 rounded-lg theme-input"
-              />
-            </div>
-          </div>
-
-          <div className="md:col-span-2 p-3.5 rounded-xl bg-[var(--surface-alt)] border border-[var(--border-subtle)] space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="text-[var(--text-main)] font-semibold">
-                嗨创余额不足飞书提醒（管理员配置）
-              </div>
-              <label className="flex items-center gap-2 text-[var(--text-main)] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={balanceAlertEnabled}
-                  onChange={(e) => setBalanceAlertEnabled(e.target.checked)}
-                  className="accent-[var(--accent-1)]"
-                />
-                余额不足时发送飞书群提醒
+              <label className="flex py-4 items-center justify-between gap-3">
+                默认抽评条数
+                <input type="number" min={1} value={defaultPickCount} onChange={e => setDefaultPickCount(Number(e.target.value) || 10)}
+                  className="theme-input rounded-xl px-3 py-2 w-28" />
               </label>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <span className="text-[11px] text-[var(--text-muted)]">最低余额提醒阈值 (¥)</span>
-                <input
-                  type="number"
-                  min={0}
-                  step="1"
-                  value={balanceAlertThreshold}
-                  onChange={(e) => setBalanceAlertThreshold(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full mt-1 px-2.5 py-1.5 rounded-lg theme-input"
-                />
-              </div>
-              <div>
-                <span className="text-[11px] text-[var(--text-muted)]">接收提醒的飞书群（可多选）</span>
-                <div className="flex flex-wrap gap-1.5 mt-1">
-                  {feishuGroups.length === 0 ? (
-                    <span className="text-xs text-[var(--text-muted)]">暂无飞书通知组</span>
-                  ) : (
-                    feishuGroups.map((fg) => {
-                      const checked = balanceAlertFeishuGroupIds.includes(fg.id);
-                      return (
-                        <label
-                          key={fg.id}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer transition ${
-                            checked
-                              ? "border-[var(--accent-1)] bg-[var(--accent-1)]/15 text-[var(--text-main)]"
-                              : "border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--text-secondary)]"
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() =>
-                              setBalanceAlertFeishuGroupIds((prev) =>
-                                prev.includes(fg.id)
-                                  ? prev.filter((id) => id !== fg.id)
-                                  : [...prev, fg.id]
-                              )
-                            }
-                            className="accent-[var(--accent-1)]"
-                          />
-                          <span>{fg.name}</span>
-                        </label>
-                      );
-                    })
-                  )}
+              <div className="py-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="flex items-center gap-2 font-medium">
+                    <input type="checkbox" checked={balanceAlertEnabled} onChange={e => setBalanceAlertEnabled(e.target.checked)} className="accent-[var(--accent-1)]" />
+                    嗨创余额不足提醒
+                  </label>
+                  {balanceAlertEnabled && <label className="inline-flex items-center gap-2 theme-text-muted">
+                    低于
+                    <input type="number" min={0} step="1" aria-label="余额提醒阈值" value={balanceAlertThreshold}
+                      onChange={e => setBalanceAlertThreshold(Math.max(0, Number(e.target.value) || 0))}
+                      className="theme-input rounded-xl px-3 py-2 w-24" />元
+                  </label>}
                 </div>
+                {balanceAlertEnabled && <>
+                  <p className="theme-text-muted text-xs">余额不足导致规则暂停时，通知所选飞书群。</p>
+                  <GroupPicker groups={feishuGroups} selected={balanceAlertFeishuGroupIds} onChange={setBalanceAlertFeishuGroupIds} />
+                </>}
               </div>
+              <details className="pt-4">
+                <summary className="cursor-pointer font-medium">高级设置</summary>
+                <div className="grid mt-4 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {[
+                    { label: "开播与下播确认次数", value: debounceCount, min: 1, max: 10, set: setDebounceCount, fallback: 2 },
+                    { label: "再次确认间隔（秒）", value: debounceRecheckSec, min: 5, max: 300, set: setDebounceRecheckSec, fallback: 30 },
+                    { label: "直播检查间隔（秒）", value: liveIntervalSec, min: 30, set: setLiveIntervalSec, fallback: 120 },
+                    { label: "看板刷新间隔（秒）", value: dashboardRefreshSec, min: 5, max: 3600, set: setDashboardRefreshSec, fallback: 30 },
+                  ].map(item => <label key={item.label} className="theme-text-muted">
+                    {item.label}
+                    <input className={field + " mt-1"} type="number" min={item.min} max={item.max} value={item.value}
+                      onChange={e => item.set(Number(e.target.value) || item.fallback)} />
+                  </label>)}
+                </div>
+              </details>
+            </fieldset>
+          </GlassCard>
+        )}
+        {canSessionAlertRead && (
+          <GlassCard data-tour="settings-session-alert" className={panel}>
+            <div className="flex items-center flex-wrap justify-between gap-2">
+              <h2 className="text-lg font-bold">登录失效提醒</h2>
+              <PermissionGate perm={PERMS.SYS_SESSION_ALERT_UPDATE}>
+                <button type="button" disabled={savingSessionAlert || loading} onClick={handleSaveSessionAlertConfig} className={secondary}>
+                  <Save size={15} />{savingSessionAlert ? "保存中…" : "保存提醒"}
+                </button>
+              </PermissionGate>
             </div>
-            <p className="text-[11px] text-[var(--text-muted)]">
-              仅在嗨创余额低于阈值并自动暂停规则时发飞书群提醒；自动化执行成功条数与异常报告会推送至右上角「通知」。
-            </p>
-          </div>
-        </div>
-      </GlassCard>
-      )}
+            <fieldset className="space-y-4 min-w-0" disabled={!can(PERMS.SYS_SESSION_ALERT_UPDATE) || savingSessionAlert || loading}>
+              <label className="flex gap-2 items-center text-sm">
+                <input type="checkbox" checked={sessionAlertEnabled} onChange={e => setSessionAlertEnabled(e.target.checked)}
+                  className="accent-[var(--accent-1)]" />
+                快手账号登录失效时通知飞书群
+              </label>
+              {sessionAlertEnabled && <GroupPicker groups={feishuGroups} selected={sessionAlertFeishuGroupIds} onChange={setSessionAlertFeishuGroupIds} />}
+            </fieldset>
+          </GlassCard>
+        )}
+      </>}
 
-      {/* Section 7: Session Expiry Feishu Alert Config (Independent RBAC) */}
-      {canSessionAlertRead && (
-      <GlassCard className="p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-[var(--tone-amber-text)]" />
-            账号登录失效飞书告警
-          </h2>
-          <PermissionGate perm={PERMS.SYS_SESSION_ALERT_UPDATE}>
-            <button
-              type="button"
-              onClick={() => void handleSaveSessionAlertConfig()}
-              disabled={savingSessionAlert}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl theme-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-60"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {savingSessionAlert ? "保存中..." : "保存告警配置"}
-            </button>
-          </PermissionGate>
-        </div>
-        <div className="p-3.5 rounded-xl bg-[var(--surface-alt)] border border-[var(--border-subtle)] space-y-2.5 text-xs">
-          <label className="flex items-center gap-2 text-[var(--text-main)] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={sessionAlertEnabled}
-              onChange={(e) => setSessionAlertEnabled(e.target.checked)}
-              className="accent-[var(--accent-1)]"
-            />
-            创作者 / 金牛网页 / 开放平台账号失效时推送飞书告警
-          </label>
-          <div>
-            <span className="text-[11px] text-[var(--text-muted)]">接收告警的飞书群（可多选）</span>
-            <div className="flex flex-wrap gap-1.5 mt-1">
-              {feishuGroups.length === 0 ? (
-                <span className="text-xs text-[var(--text-muted)]">暂无飞书通知组</span>
-              ) : (
-                feishuGroups.map((fg) => {
-                  const checked = sessionAlertFeishuGroupIds.includes(fg.id);
-                  return (
-                    <label
-                      key={fg.id}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer transition ${
-                        checked
-                          ? "border-[var(--accent-1)] bg-[var(--accent-1)]/15 text-[var(--text-main)]"
-                          : "border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--text-secondary)]"
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setSessionAlertFeishuGroupIds((prev) =>
-                            prev.includes(fg.id)
-                              ? prev.filter((id) => id !== fg.id)
-                              : [...prev, fg.id]
-                          )
-                        }
-                        className="accent-[var(--accent-1)]"
-                      />
-                      <span>{fg.name}</span>
-                    </label>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-      </GlassCard>
-      )}
+      {addTarget && <Modal open onClose={closeAdd} title={addTitles[addTarget]} maxWidthClass="max-w-md">
+        <form className="space-y-4 text-sm" onSubmit={e => { e.preventDefault(); if (!adding) void submitNew[addTarget](); }}>
+          {addTarget === "bind" ? <>
+            <label className="block">所属品牌
+              <select value={bindBrandId} onChange={e => setBindBrandId(e.target.value)} className="theme-select mt-1.5 w-full px-3 py-2.5 rounded-xl">
+                <option value="">通用</option>
+                {brands.map(brand => <option key={brand.id} value={brand.id}>{brand.name}</option>)}
+              </select>
+            </label>
+            <label className="block">账号名称
+              <input className={field + " mt-1.5"} value={bindAccountName} onChange={e => setBindAccountName(e.target.value)} required />
+            </label>
+            <label className="block">一次性授权码
+              <input className={field + " mt-1.5"} autoComplete="off" value={bindAuthCode} onChange={e => setBindAuthCode(e.target.value)}
+                placeholder="粘贴快手授权码" required />
+            </label>
+          </> : <>
+            <label className="block">备注（选填）
+              <input className={field + " mt-1.5"} value={newLabel} onChange={e => setNewLabel(e.target.value)} />
+            </label>
+            {addTarget === "haichuang" && <label className="block">TokenID
+              <input className={field + " mt-1.5"} value={newHcTokenId} onChange={e => setNewHcTokenId(e.target.value)} required />
+            </label>}
+            {addTarget === "sandbase" && <div className="space-y-1.5">
+              <label htmlFor="service-key">API Key</label>
+              <PasswordInput id="service-key" value={newSbKey} onChange={e => setNewSbKey(e.target.value)} required />
+            </div>}
+            {addTarget === "haichuang" && <div className="space-y-1.5">
+              <label htmlFor="service-token">TokenKey</label>
+              <PasswordInput id="service-token" value={newHcTokenKey} onChange={e => setNewHcTokenKey(e.target.value)} required />
+            </div>}
+            {addTarget === "dsp" && <div className="space-y-1.5">
+              <label htmlFor="dsp-cookie">Cookie</label>
+              <PasswordInput id="dsp-cookie" value={newDspCookie} onChange={e => setNewDspCookie(e.target.value)} required />
+            </div>}
+          </>}
+          <ModalFormActions onCancel={closeAdd} cancelDisabled={adding} submitDisabled={adding}>
+            {adding ? "提交中…" : addTarget === "bind" ? "绑定账号" : "保存"}
+          </ModalFormActions>
+        </form>
+      </Modal>}
 
       {/* QR Login Modal */}
       <Modal
@@ -3083,22 +2241,18 @@ export function SystemSettingsPage() {
       {/* Unified Edit Modal */}
       <Modal
         open={editTarget !== null}
-        onClose={() => setEditTarget(null)}
-        title={
-          editTarget?.kind === "global_app"
-            ? "编辑全局网站应用凭据"
-            : editTarget?.kind === "oauth_account"
-              ? "编辑快手授权账户"
-              : "编辑凭据配置"
-        }
+        onClose={() => { if (!savingEdit) setEditTarget(null); }}
+        title={editTarget?.kind === "global_app" ? (appConfigured ? "编辑磁力引擎应用" : "配置磁力引擎应用")
+          : editTarget?.kind === "oauth_account" ? (editTarget.reauthorize ? "重新授权" : "管理快手账号")
+          : "编辑账号配置"}
       >
         {editTarget && (
-          <div className="space-y-4 text-xs">
+          <div className="space-y-4 text-sm">
             {editTarget.kind === "global_app" && (
               <>
                 <div>
-                  <label className="block text-[var(--text-muted)] mb-1">APP ID</label>
-                  <input
+                  <label htmlFor="ks-app-id" className="block text-[var(--text-muted)] mb-1">APP ID</label>
+                  <input id="ks-app-id" autoComplete="off" inputMode="numeric"
                     type="text"
                     value={editPublicId}
                     onChange={(e) => setEditPublicId(e.target.value)}
@@ -3106,13 +2260,13 @@ export function SystemSettingsPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-[var(--text-muted)] mb-1">
-                    新 APP Secret（留空则保留原密钥）
+                  <label htmlFor="ks-app-secret" className="block text-[var(--text-muted)] mb-1">
+                    {appConfigured ? "APP Secret（留空保留原密钥）" : "APP Secret"}
                   </label>
-                  <PasswordInput
+                  <PasswordInput id="ks-app-secret"
                     value={editSecret1}
                     onChange={(e) => setEditSecret1(e.target.value)}
-                    placeholder="留空不修改"
+                    placeholder={appConfigured ? "留空不修改" : "请输入应用密钥"}
                   />
                 </div>
               </>
@@ -3121,18 +2275,18 @@ export function SystemSettingsPage() {
             {editTarget.kind === "oauth_account" && (
               <>
                 <div>
-                  <label className="block text-[var(--text-muted)] mb-1">账户备注名称</label>
+                  <label className="block text-[var(--text-muted)] mb-1" htmlFor="ks-account-name">账号名称</label>
                   <input
                     type="text"
-                    value={editLabel}
+                    id="ks-account-name" value={editLabel}
                     onChange={(e) => setEditLabel(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl theme-input"
                   />
                 </div>
                 <div>
-                  <label className="block text-[var(--text-muted)] mb-1">所属品牌</label>
+                  <label className="block text-[var(--text-muted)] mb-1" htmlFor="ks-account-brand">所属品牌</label>
                   <select
-                    value={editBrandId}
+                    id="ks-account-brand" value={editBrandId}
                     onChange={(e) => setEditBrandId(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl theme-select"
                   >
@@ -3145,14 +2299,15 @@ export function SystemSettingsPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[var(--text-muted)] mb-1">
-                    重新绑定一次性授权码 auth_code（可选，留空保持当前授权）
+                  <label className="block text-[var(--text-muted)] mb-1" htmlFor="ks-auth-code">
+                    {editTarget.reauthorize ? "新的授权码" : "新的授权码（选填）"}
                   </label>
                   <input
                     type="text"
-                    value={editSecret1}
+                    id="ks-auth-code" value={editSecret1}
                     onChange={(e) => setEditSecret1(e.target.value)}
-                    placeholder="如需重新授权请粘贴新 auth_code"
+                    autoComplete="off"
+                    placeholder={editTarget.reauthorize ? "粘贴快手授权码" : "留空保留当前授权"}
                     className="w-full px-3 py-2 rounded-xl theme-input"
                   />
                 </div>
@@ -3243,23 +2398,18 @@ export function SystemSettingsPage() {
               </>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditTarget(null)}
-                className="px-4 py-2 rounded-xl theme-btn-secondary cursor-pointer"
-              >
+            <ModalActions>
+              {editTarget.kind === "global_app" && appConfigured && <PermissionGate perm={PERMS.SYS_OAUTH_DELETE}>
+                <button type="button" onClick={handleClearGlobalApp} disabled={savingEdit}
+                  className="mr-auto text-[var(--badge-rose-text)] cursor-pointer">清除配置</button>
+              </PermissionGate>}
+              <ModalButton disabled={savingEdit} onClick={() => setEditTarget(null)}>
                 取消
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSaveEditModal()}
-                disabled={savingEdit}
-                className="px-4 py-2 rounded-xl theme-btn-primary font-semibold cursor-pointer disabled:opacity-60"
-              >
-                {savingEdit ? "保存中..." : "保存修改"}
-              </button>
-            </div>
+              </ModalButton>
+              <ModalButton variant="primary" onClick={() => void handleSaveEditModal()} disabled={savingEdit}>
+                {savingEdit ? "保存中…" : editTarget.kind === "oauth_account" && editTarget.reauthorize ? "确认授权" : "保存"}
+              </ModalButton>
+            </ModalActions>
           </div>
         )}
       </Modal>

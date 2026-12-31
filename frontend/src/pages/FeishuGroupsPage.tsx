@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Bell, History, Pencil, Plus, Send, Trash2, Webhook } from "lucide-react";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { GlassCard } from "@/components/GlassCard";
-import { Modal } from "@/components/Modal";
+import { Modal, ModalFormActions } from "@/components/Modal";
 import { PasswordInput } from "@/components/PasswordInput";
 import { PermissionGate } from "@/components/PermissionGate";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -610,22 +610,9 @@ export function FeishuGroupsPage() {
             ))}
           </div>
 
-          <div className="flex justify-end gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={() => setModalOpen(false)}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-60 cursor-pointer"
-            >
-              {saving ? "保存中..." : "保存通知组"}
-            </button>
-          </div>
+          <ModalFormActions onCancel={() => setModalOpen(false)} submitDisabled={saving}>
+            {saving ? "保存中..." : "保存通知组"}
+          </ModalFormActions>
         </form>
       </Modal>
 

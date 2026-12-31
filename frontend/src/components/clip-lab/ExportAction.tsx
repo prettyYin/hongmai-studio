@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, FileArchive, LoaderCircle, RotateCw } from "lucide-react";
-import { Modal } from "@/components/Modal";
+import { Modal, ModalActions, ModalButton } from "@/components/Modal";
 import { clipApi, type ClipDetail, type ClipExport } from "@/lib/clipLab";
+import { ProgressBar, Waiting } from "./ClipProgress";
 
 interface Props {
   source: ClipDetail;
@@ -19,6 +20,7 @@ export function ExportAction({ source, count, disabled, pause }: Props) {
   const [version, setVersion] = useState(0);
   const total = useRef(count);
   const running = job?.status === "queued" || job?.status === "processing";
+  const preparing = pending ? "提交中" : job?.status === "queued" ? "正在准备导出" : "";
   const old = version !== source.version;
 
   useEffect(() => {
@@ -81,7 +83,7 @@ export function ExportAction({ source, count, disabled, pause }: Props) {
         if (!running && (!job || old)) void start();
       }}>
       {running || pending ? <LoaderCircle className="animate-spin" size={16}/> : <Download size={16}/>}
-      {running ? "导出中 " + job.progress + "%" : job?.status === "ready" && !old ? "下载试导出" : "试导出"}
+      {preparing || (running ? "导出中 " + job.progress + "%" : job?.status === "ready" && !old ? "下载试导出" : "试导出")}
     </button>
     <Modal open={open} onClose={() => setOpen(false)} title="试导出" subtitle={source.original_name}>
       <div className="space-y-4 text-sm">
@@ -92,36 +94,33 @@ export function ExportAction({ source, count, disabled, pause }: Props) {
             <div className="text-xs text-[var(--text-muted)] mt-1">ZIP 含 MP4 和片段清单，自动剔除 1～3 帧独立残片</div>
           </div>
         </div>
-        {old && <p className="text-[var(--tone-amber-text)]">当前标注已变更，此任务使用修改前的切点。完成后可重新导出。</p>}
-        {(running || pending) && (
+        {old && <p className="text-[var(--tone-amber-text)]">切点已修改，本次仍按修改前的切点导出。完成后可重新导出。</p>}
+        {!error && preparing && <Waiting>{preparing}</Waiting>}
+        {!error && job?.status === "processing" && (
           <div role="status" className="space-y-2">
             <div className="flex justify-between">
-              <span>{pending ? "提交中" : job?.status === "queued" ? "等待处理" : "正在生成片段"}</span>
-              <span className="tabular-nums">{job?.progress ?? 0}%</span>
+              <span>正在生成片段</span>
+              <span className="tabular-nums">{job.progress}%</span>
             </div>
-            <div className="h-1.5 rounded-full bg-[var(--surface-hover)] overflow-hidden">
-              <div className="h-full bg-[var(--accent-1)]" style={{ width: (job?.progress ?? 0) + "%" }} />
-            </div>
+            <ProgressBar label="片段导出进度" percent={job.progress} />
           </div>
         )}
         {(job?.status === "failed" || error) && (
           <p role="alert" className="text-[var(--tone-rose-text)]">{error || job?.error || "导出失败"}</p>
         )}
-        <div className="flex justify-end flex-wrap gap-2">
-          <button type="button" className="theme-btn-secondary rounded-xl px-4 py-2 cursor-pointer" onClick={() => setOpen(false)}>关闭</button>
+        <ModalActions>
+          <ModalButton onClick={() => setOpen(false)}>关闭</ModalButton>
           {job?.status === "ready" && (
-            <button type="button" className="theme-btn-primary inline-flex items-center gap-2 rounded-xl px-4 py-2 cursor-pointer"
-              disabled={downloading} onClick={() => void download()}>
-              {downloading ? <LoaderCircle className="animate-spin" size={16} /> : <Download size={16} />}下载 ZIP
-            </button>
+            <ModalButton variant="primary" disabled={downloading} onClick={() => void download()}>
+              {downloading ? <Waiting>下载中</Waiting> : <><Download size={16} />下载 ZIP</>}
+            </ModalButton>
           )}
           {((error && job?.status !== "ready") || job?.status === "failed") && (
-            <button type="button" className="theme-btn-primary inline-flex items-center gap-2 rounded-xl px-4 py-2 cursor-pointer"
-              onClick={() => running ? setError("") : void start()}>
+            <ModalButton variant="primary" onClick={() => running ? setError("") : void start()}>
               <RotateCw size={16} />重试
-            </button>
+            </ModalButton>
           )}
-        </div>
+        </ModalActions>
       </div>
     </Modal>
   </>;

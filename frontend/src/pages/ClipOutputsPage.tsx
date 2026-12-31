@@ -1,61 +1,125 @@
-import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { ArrowLeft, ChevronDown, ChevronRight, Download, Film, FolderOpen, LayoutGrid, LoaderCircle, Search, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
+import { ChevronDown, ChevronRight, Columns2, Download, Film, FolderOpen, GitBranch, LayoutGrid, ListChecks, LoaderCircle, Play, Trash2, X } from "lucide-react";
+import { Pagination } from "@/components/Pagination";
+import { DEFAULT_PAGE_SIZE, PAGE_SIZES, pageCount } from "@/lib/pagination";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
+import { useConfirm } from "@/components/ConfirmDialog";
 import { Modal } from "@/components/Modal";
+import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import { remix } from "@/lib/clipRemix";
-import { percent, seconds, studio, type Output } from "@/lib/clipStudio";
+import { useClipPlatforms } from "@/lib/clipPlatforms";
+import { percent, studio, type Output } from "@/lib/clipStudio";
+import { ClipCardMetrics } from "@/components/clip-lab/ClipCardMetrics";
+import { ProgressBar, Waiting } from "@/components/clip-lab/ClipProgress";
+import { outputBanner, outputProgress } from "@/lib/clipProgress";
+import { ClipHeader, clipButton as button, clipField as input, clipSelect as select, useClipBrands } from "@/components/clip-lab/ClipHeader";
 
-const button = "theme-btn-secondary text-sm px-3 h-9 rounded-xl flex items-center gap-2 disabled:opacity-50";
-const input = "theme-input text-sm px-3 h-9 rounded-xl min-w-0";
-const select = "theme-select text-sm px-3 h-9 rounded-xl max-w-full";
-const states = { ready: "成功", processing: "生成中", queued: "排队中", failed: "失败", cancelled: "已取消" };
+const states = { ready: "已生成", processing: "生成中", queued: "等待生成", failed: "生成失败", cancelled: "已取消" };
 const finished = (row: Output) => !["queued","processing"].includes(row.status);
 const day = (ago: number) => new Date(Date.now()+8*3600000-ago*86400000).toISOString().slice(0,10);
 const failure = (e: unknown) => e instanceof Error ? e.message : "操作失败";
+const duration = (seconds: number) => Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
 
 function Media({ id, video = false }: { id: number; video?: boolean }) {
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
+  const placeholder = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     const ctrl = new AbortController();
     let link = "";
-    (video ? remix.preview : studio.cover)(id, ctrl.signal).then(blob => {
+    const load = () => (video ? remix.preview : studio.cover)(id, ctrl.signal).then(blob => {
       if (!ctrl.signal.aborted) { link = URL.createObjectURL(blob); setUrl(link); }
     }).catch(e => { if (!ctrl.signal.aborted) setError(failure(e)); });
-    return () => { ctrl.abort(); if (link) URL.revokeObjectURL(link); };
+    // Cover requests use authenticated fetch, so defer them before creating blob URLs.
+    let observer: IntersectionObserver | undefined;
+    if (!video && placeholder.current && typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting) return;
+        observer?.disconnect();
+        load();
+      }, { rootMargin: "320px 0px" });
+      observer.observe(placeholder.current);
+    } else load();
+    return () => { observer?.disconnect(); ctrl.abort(); if (link) URL.revokeObjectURL(link); };
   }, [id, video]);
-  if (error) return <span className="text-xs">{error}</span>;
-  if (!url) return <LoaderCircle size={18} className="animate-spin m-auto" />;
+  if (error) return video ? <span className="text-xs">{error}</span> : <Film size={24} className="theme-text-muted" />;
+  if (!url) return <span ref={placeholder} className="grid size-full place-items-center">
+    {video ? <Waiting>正在载入视频</Waiting> : <LoaderCircle size={18} className="motion-safe:animate-spin" />}
+  </span>;
   return video ? <video controls autoPlay playsInline className="w-full max-h-[68vh] bg-black" src={url} /> :
-    <img src={url} alt="" className="object-contain h-full w-full" />;
+    <img src={url} alt="" className="absolute inset-0 size-full object-cover object-[50%_25%] motion-safe:transition-transform duration-300 motion-safe:group-hover:scale-105" />;
 }
 
 export function ClipOutputsPage() {
   const [params, setParams] = useSearchParams();
-  const batch = params.get("batch") || "";
+  const { search, state } = useLocation();
+  const navigation = useNavigationType();
+  const { batch = "", brandId, productId, scope, page: requestedPage, pageSize: requestedSize, view, filters, ...savedFilters } = Object.fromEntries(params);
+  const pageSize = PAGE_SIZES.find(size => size === Number(requestedSize)) ?? DEFAULT_PAGE_SIZE;
+  const brand = Number(brandId) || null;
+  const product = Number(productId) || null;
+  const mine = scope ? scope === "mine" : undefined;
+  const flat = view !== "batch";
+  const more = filters === "open";
   const { can } = useAuth();
+  const platforms = useClipPlatforms();
+  const confirm = useConfirm();
+  const { showToast } = useToast();
   const allowed = can(PERMS.CLIP_LAB_EXPORT);
-  const [brand, setBrand] = useState<number | null>(null);
-  const [product, setProduct] = useState<number | null>(null);
   const [admin, setAdmin] = useState(false);
-  const [mine, setMine] = useState<boolean>();
   const [items, setItems] = useState<Output[]>([]);
-  const [opened, setOpened] = useState<string[]>(batch ? [batch] : []);
-  const [flat, setFlat] = useState(false);
+  const batches = useMemo(() => outputProgress(items), [items]);
+  const batchLabels = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const o of items) {
+      if (map.has(o.batch)) continue;
+      const count = batches.get(o.batch)?.total ?? 1;
+      const ts = o.time.slice(5, 16).replace("T", " ").replace("-", "/");
+      map.set(o.batch, `${ts} · ${o.product || o.name} · ${count} 条`);
+    }
+    return map;
+  }, [items, batches]);
+  const currentId = savedFilters.group || batch;
+  const currentBatch = batches.get(currentId);
+  const banner = outputBanner(currentBatch);
+  // A quick look at failed jobs should never overwrite the user's filters.
+  const [failureBatch, setFailureBatch] = useState("");
+  const showingFailures = !!currentBatch?.failed && failureBatch === currentId;
+  const filter: Record<string, string> = showingFailures ? { group: currentId, status: "failed" } : savedFilters;
+  // A new submission may finish before the first poll. Back and reload also
+  // restore location state, but must never replay an old success notification.
+  const watched = useRef(new Set<string>(navigation === "PUSH" && batch && state?.submittedBatch === batch ? [batch] : []));
+  const [opened, setOpened] = useState<string[]>(state?.outputs?.opened ?? (batch ? [batch] : []));
+  const returnId = useRef<number | undefined>(state?.outputs?.id);
   const [preview, setPreview] = useState<Output>();
+  const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<number[]>([]);
-  const [filter, setFilter] = useState<Record<string,string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [operation, setOperation] = useState<{ label: string; id?: number }>();
+  const busy = !!operation;
   const [retry, setRetry] = useState(0);
-  const change = (name: string, value: string) => setFilter(old => ({ ...old, [name]: value }));
+  function update(values: Record<string, string | number | null>, resetPage = true) {
+    const next = new URLSearchParams(params);
+    if (resetPage) {
+      next.delete("page");
+      setSelected([]);
+      setFailureBatch("");
+    }
+    for (const [key, value] of Object.entries(values)) {
+      if (value === null || value === "") next.delete(key);
+      else next.set(key, String(value));
+    }
+    setParams(next, { replace: true });
+  }
+  const change = (name: string, value: string) => update({ [name]: value });
   useEffect(() => {
     let active = true, timer = 0;
     setLoading(true);
+    setError("");
     async function load() {
       try {
         // The submission link identifies a progress summary. Only the explicit
@@ -71,18 +135,32 @@ export function ClipOutputsPage() {
     load();
     return () => { active = false; clearTimeout(timer); };
   }, [mine, batch, brand, product, retry]);
+  useEffect(() => {
+    if (loading || !returnId.current) return;
+    document.getElementById("output-" + returnId.current)?.scrollIntoView({ block: "nearest" });
+    returnId.current = undefined;
+  }, [loading]);
 
-  async function action(work: () => Promise<unknown>, refresh = false) {
-    setError(""); setBusy(true);
+  async function action(label: string, work: () => Promise<unknown>, refresh = false, id?: number) {
+    setOperation({ label, id });
     try {
       await work();
       if (refresh) { setSelected([]); setRetry(r => r+1); }
-    } catch (e) { setError(failure(e)); }
-    finally { setBusy(false); }
+    } catch (e) { showToast(failure(e), "error"); }
+    finally { setOperation(undefined); }
   }
-  function remove(ids: number[]) {
-    if (window.confirm("确认删除 "+ids.length+" 条成片？视频、预览和生成历史将删除，组合可重新生成。累计引用和子成片会保留。"))
-      action(() => studio.remove(ids), true);
+  async function remove(ids: number[]) {
+    if (busy || !ids.length) return;
+    if (!await confirm({
+      title: selecting ? "确定删除选中的 " + ids.length + " 条成片？" : "确定删除该成片？",
+      message: "同时删除预览和生成记录，不影响后续迭代的成片。",
+      tone: "danger",
+      confirmText: "删除",
+    })) return;
+    await action("正在删除成片", async () => {
+      const { deleted } = await studio.remove(ids);
+      showToast("已删除 " + deleted + " 条成片", "success");
+    }, true, selecting ? undefined : ids[0]);
   }
   const visible = items.filter(o => {
     const date = o.time.slice(0,10);
@@ -90,22 +168,50 @@ export function ClipOutputsPage() {
       && (!filter.author || o.user_id === Number(filter.author))
       && (!filter.from || date >= filter.from) && (!filter.to || date <= filter.to)
       && (!filter.source || o.source === Number(filter.source))
-      && (!filter.batch || o.batch === filter.batch)
+      && (!filter.group || o.batch === filter.group)
       && (!filter.kind || !!o.parent === (filter.kind === "iteration"))
-      && (!filter.min || o.repeat*100 >= Number(filter.min))
-      && (!filter.max || o.repeat*100 <= Number(filter.max))
-      && (!filter.short || o.seconds >= Number(filter.short))
-      && (!filter.long || o.seconds <= Number(filter.long))
+      && (!filter.platform || (o.platform_code || "kuaishou") === filter.platform)
       && (!filter.status || o.status === filter.status);
   });
-  const currentBatch = batch ? items.filter(o => o.batch === batch) : [];
-  const pending = currentBatch.filter(o => !finished(o)).length;
-  const completed = currentBatch.filter(o => o.status === "ready").length;
-  const failed = currentBatch.filter(o => o.status === "failed").length;
-  const cancelled = currentBatch.length - pending - completed - failed;
+  const { setTree, scoped } = useClipBrands(brand, product);
+  useEffect(() => {
+    if (!currentBatch?.failed) setFailureBatch("");
+    if (currentBatch?.pending || currentBatch?.paused) watched.current.add(currentId);
+    for (const id of watched.current) {
+      const counts = batches.get(id);
+      if (!counts || counts.pending || counts.paused) continue;
+      watched.current.delete(id);
+      if (counts.completed === counts.total) showToast(`已生成 ${counts.completed} 条成片`, "success");
+    }
+  }, [batches, currentBatch, currentId, showToast]);
+
+  function manage(row: Output, kind: "retry" | "cancel") {
+    return action(kind === "cancel" ? "正在取消生成" : "正在重新提交", async () => {
+      await studio.manage(row.id, kind);
+      if (kind === "cancel") showToast("已取消生成", "info");
+      else watched.current.add(row.batch);
+    }, true, row.id);
+  }
+  const filtered = scoped || (mine !== undefined && mine !== !admin) ||
+    ["text", "author", "from", "to", "source", "group", "kind", "platform", "status"].some(key => filter[key]);
+  function reset() {
+    setSelected([]);
+    setFailureBatch("");
+    setParams({
+      ...(!flat && { view: "batch" }),
+      ...(more && { filters: "open" }),
+      ...(pageSize !== DEFAULT_PAGE_SIZE && { pageSize: String(pageSize) }),
+    }, { replace: true });
+  }
+  const pages = pageCount(visible.length, pageSize);
+  const page = Math.max(1, Math.min(pages, Math.floor(Number(requestedPage)) || 1));
+  const pageItems = flat ? visible.slice((page - 1) * pageSize, page * pageSize) : visible;
+  function turnPage(next: number, size: number) {
+    update({ page: next === 1 ? null : next, pageSize: size === DEFAULT_PAGE_SIZE ? null : size }, false);
+  }
   const chosen = visible.filter(o => selected.includes(o.id));
   const grouped = new Map<string,Output[]>();
-  visible.forEach(o => {
+  if (!flat) visible.forEach(o => {
     if (!grouped.has(o.batch)) grouped.set(o.batch,[]);
     grouped.get(o.batch)!.push(o);
   });
@@ -114,38 +220,80 @@ export function ClipOutputsPage() {
     setSelected(old => add ? Array.from(new Set([...old,...ids])) : old.filter(id => !ids.includes(id)));
   };
   function list(rows: Output[]) {
-    return <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
-      {rows.map(o => <article key={o.id} className="glass-panel rounded-2xl p-3 flex gap-3 min-w-0">
-        <button className="w-24 h-40 shrink-0 rounded-lg bg-black/90 text-white grid place-items-center overflow-hidden relative"
-          disabled={o.status !== "ready"} title="预览成片" onClick={() => setPreview(o)}>
-          {o.status === "ready" ? <Media id={o.id} /> : <Film size={22} />}
-          <span className="absolute bottom-1 right-1 text-xs px-1 bg-black/70 rounded">{seconds(o.seconds)}</span>
-        </button>
-        <div className="min-w-0 flex-1 text-xs theme-text-muted space-y-2">
-          <label className="flex items-start gap-2 text-sm font-medium theme-text-main">
-            <input type="checkbox" className="mt-1 accent-[var(--accent-1)]" checked={selected.includes(o.id)}
-              onChange={e => selectAll([o],e.target.checked)} />
-            <span className="break-all">{o.filename || o.product+" · #"+o.id}</span>
-          </label>
-          <p>{o.author} · {o.time.replace("T"," ").slice(0,16)}</p>
-          <p className="truncate" title={o.name}>#{o.id} · {o.parent ? "迭代自 #"+o.parent : o.name}</p>
-          <p><strong className="theme-text-accent text-base">{percent(o.repeat)}</strong> 重复 · 替换 {o.replaced} 处</p>
-          {o.trial && <span className="badge-amber px-1.5 rounded inline-block">开发对照</span>}
-          {o.status !== "ready" && <p>{o.paused ? "空间不足，已暂停" : states[o.status]} {!finished(o) && o.progress+"%"} {o.error}</p>}
-          <div className="flex items-center gap-3 flex-wrap theme-text-accent">
-            {o.status === "ready" && <>
-              <Link to={"/clip-lab/remix/"+o.source+"/"+o.id}>对照</Link>
-              {allowed && <><Link to={"/clip-lab/remix/"+o.source+"?parent="+o.id}>迭代</Link>
-                <button disabled={busy} onClick={() => action(() => remix.download(o.id))}>下载</button></>}
-            </>}
-            {o.manageable && allowed && <>
-              {o.status === "queued" && <button disabled={busy} onClick={() => action(() => studio.manage(o.id,"cancel"),true)}>取消排队</button>}
-              {o.status === "failed" && <button disabled={busy} onClick={() => action(() => studio.manage(o.id,"retry"),true)}>重试</button>}
-              {finished(o) && <button className="theme-text-muted" disabled={busy} onClick={() => remove([o.id])}>删除</button>}
-            </>}
+    return <div className="grid grid-cols-2 min-[34rem]:grid-cols-3 md:grid-cols-4 min-[76rem]:grid-cols-5 gap-2.5 sm:gap-3">
+      {rows.map(o => {
+        const ready = o.status === "ready";
+        const jobAction = o.status === "queued" ? "cancel" : o.status === "failed" ? "retry" : null;
+        const title = o.filename || o.product || o.name;
+        const origin = { outputs: { search, opened, id: o.id } };
+        const date = o.time.replace("T"," ").slice(0,16);
+        const details = [o.parent && "迭代自 #" + o.parent, o.name, o.author, date].filter(Boolean).join(" · ");
+        const selectedHere = selecting && selected.includes(o.id);
+        const link = "flex flex-1 items-center justify-center gap-1 hover:bg-[var(--surface-hover)]";
+        return <article key={o.id} id={"output-" + o.id}
+          className="relative min-w-0 glass-panel glass-panel-hover rounded-xl overflow-hidden scroll-mt-16">
+          {selecting && <label className={"absolute inset-0 z-10 rounded-xl cursor-pointer " +
+            (selectedHere ? "ring-2 ring-inset ring-[var(--accent-1)]" : "")}>
+            <input type="checkbox" aria-label={"选择成片 #" + o.id} checked={selectedHere} disabled={busy}
+              className="absolute top-3 right-3 size-5 accent-[var(--accent-1)]" onChange={e => selectAll([o],e.target.checked)} />
+          </label>}
+          <div inert={selecting}>
+            <div className="relative aspect-square sm:aspect-[10/9] overflow-hidden bg-[var(--surface-inset)]">
+              {ready ? <button type="button" className="group absolute inset-0 grid size-full place-items-center"
+                aria-label={"预览成片 #" + o.id} onClick={() => setPreview(o)}>
+                <Media id={o.id} />
+                <span className="absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 text-xs text-white tabular-nums">
+                  <Play size={11} fill="currentColor" />{duration(o.seconds)}
+                </span>
+              </button> : <div className={"absolute inset-x-2 bottom-2 flex flex-col items-center justify-center gap-3 text-center " +
+                (o.error || o.trial ? "top-10" : "top-2")}>
+                {!o.error && <Film size={28} className="theme-text-muted" />}
+                <span className={"shrink-0 text-xs rounded-full px-2 py-1 border " + (o.status === "failed" ? "badge-rose" : "badge-slate")}>
+                  {o.paused ? "存储空间不足，已暂停生成" : o.status === "queued" ? <Waiting>准备生成</Waiting> : states[o.status]}
+                </span>
+                {o.error && <p className="overflow-y-auto wrap-anywhere text-xs text-[var(--tone-rose-text)]">{o.error}</p>}
+              </div>}
+              {o.trial && <span className="pointer-events-none absolute top-2 left-2 text-[11px] text-white bg-black/65 px-1.5 py-0.5 rounded-md">开发对照</span>}
+              {operation?.id === o.id && <div className="absolute inset-0 grid place-items-center bg-black/65 text-white text-xs">
+                <Waiting>{operation.label}</Waiting>
+              </div>}
+            </div>
+            {o.manageable && allowed && finished(o) && !selecting &&
+              <button title="删除" aria-label={"删除成片 #" + o.id}
+                className="absolute top-2 right-2 grid place-items-center size-7 rounded-lg bg-black/55 text-white hover:bg-rose-600"
+                disabled={busy} onClick={() => remove([o.id])}><Trash2 size={15} /></button>}
+            <div className="@container flex flex-col gap-1 p-2.5">
+              <button type="button" className="flex h-9 items-start text-left text-[13px] leading-[18px] font-semibold enabled:hover:text-[var(--accent-1)]"
+                title={title} disabled={!ready} onClick={() => setPreview(o)}>
+                <span className="line-clamp-2 wrap-anywhere text-balance">{title}</span>
+              </button>
+              <div className="flex items-center gap-1.5 text-xs theme-text-muted tabular-nums" title={details}>
+                <span className="truncate flex-1">{o.author}<span className="hidden @min-[175px]:inline"> · {date.slice(5,10)}</span></span>
+                <span className="shrink-0">原片重复度 <strong className="theme-text-accent font-semibold">{percent(o.repeat)}</strong></span>
+              </div>
+              <div className="mt-1 flex h-8 items-center gap-1.5">
+                {ready && <>
+                  <div className="@container flex flex-1 h-8 overflow-hidden rounded-lg badge-crimson text-xs font-medium">
+                    <Link className={link} to={"/clip-lab/remix/"+o.source+"/"+o.id} state={origin}>
+                      <Columns2 size={15} className="hidden @min-[128px]:block" />对照</Link>
+                    {allowed && <Link className={link + " border-l border-current/20"} to={"/clip-lab/remix/"+o.source+"?parent="+o.id} state={origin}>
+                      <GitBranch size={15} className="hidden @min-[128px]:block" />迭代</Link>}
+                  </div>
+                  {allowed && <button className={button + " !h-8 w-8 !rounded-lg !px-0"} title="下载" aria-label={"下载成片 #" + o.id}
+                    disabled={busy} onClick={() => action("正在下载成片", () => remix.download(o.id), false, o.id)}><Download size={16} /></button>}
+                </>}
+                {o.status === "processing" && !o.paused && <>
+                  <ProgressBar label="生成进度" percent={o.progress} />
+                  <span className="text-xs tabular-nums theme-text-accent">{o.progress}%</span>
+                </>}
+                {o.manageable && allowed && jobAction && <button className={button + " !h-8 w-full !rounded-lg !text-xs"} disabled={busy}
+                  onClick={() => manage(o, jobAction)}>{jobAction === "cancel" ? "取消生成" : "重试"}</button>}
+              </div>
+            </div>
+            <ClipCardMetrics kind="output" cost={o.cost_total} />
           </div>
-        </div>
-      </article>)}
+        </article>;
+      })}
     </div>;
   }
   const pick = (key: string, label: string, values: Map<string|number,string>) =>
@@ -154,74 +302,92 @@ export function ClipOutputsPage() {
       {Array.from(values).map(([v,label]) => <option key={v} value={v}>{label}</option>)}
     </select>;
   return <div className="space-y-5 theme-text-main">
-    <header className="flex flex-wrap gap-3 items-center">
-      <h1 className="font-bold text-2xl mr-auto">裂变成片库</h1>
-      <Link className={button} to="/clip-lab/sources"><ArrowLeft size={15} />成片库</Link>
-      <Link className={button} to="/clip-lab/library">原料库</Link>
-    </header>
-    <BrandSpuFilterBar brandId={brand} spuId={product} onChange={(b,p) => { setBrand(b); setProduct(p); }} />
-    <div className="flex flex-wrap gap-2 items-center text-sm">
-      <label className="relative flex-1 basis-52"><Search size={15} className="absolute left-3 top-2.5 theme-text-muted" />
-        <input type="search" className={input+" pl-9 w-full"} placeholder="文件名、原片、用户或编号" value={filter.text || ""}
-          onChange={e => change("text",e.target.value)} /></label>
-      <select className={select} value={(mine ?? !admin) ? "mine" : "all"} onChange={e => setMine(e.target.value === "mine")}>
-        <option value="mine">我生成的</option><option value="all">授权范围内全部</option>
-      </select>
-      {pick("author","全部用户",new Map(items.map(o => [o.user_id,o.author])))}
-      <button className={button} onClick={() => setFilter({...filter, from: day(0), to: day(0)})}>今天</button>
-      <button className={button} onClick={() => setFilter({...filter, from: day(6), to: day(0)})}>近 7 天</button>
-      <input className={input} aria-label="起始日期" type="date" value={filter.from || ""} onChange={e => change("from",e.target.value)} />
-      至<input className={input} aria-label="结束日期" type="date" value={filter.to || ""} onChange={e => change("to",e.target.value)} />
-      <button className="theme-text-accent" onClick={() => { setFilter({}); setBrand(null); setProduct(null); setParams({}); }}>重置</button>
-    </div>
-    <details className="text-sm"><summary className="cursor-pointer theme-text-muted">高级筛选</summary>
-      <div className="flex gap-2 flex-wrap mt-3 items-center">
-        {pick("source","全部原片",new Map(items.map(o => [o.source,o.name])))}
-        {pick("batch","全部批次",new Map(items.map(o => [o.batch,o.batch.slice(0,8)])))}
-        {pick("kind","全部类型",new Map([["new","裂变"],["iteration","迭代"]]))}
-        {pick("status","全部状态",new Map(Object.entries(states)))}
-        {[["min","最低 %"],["max","最高 %"],["short","最短秒数"],["long","最长秒数"]].map(([key,label]) =>
-          <input type="number" key={key} placeholder={label} aria-label={label} min="0" className={input+" w-28"}
-            value={filter[key] || ""} onChange={e => change(key,e.target.value)} />)}
-      </div>
-    </details>
-    {currentBatch.length > 0 && (!filter.batch || filter.batch === batch) &&
-      <div className="badge-crimson rounded-xl p-3 text-sm flex flex-wrap items-center gap-x-5 gap-y-2">
-        <span role="status">本次生成 {currentBatch.length} 条 · 已成功 {completed} 条
-          {pending > 0 && ` · 剩余 ${pending} 条`}
-          {failed > 0 && ` · 失败 ${failed} 条`}
-          {cancelled > 0 && ` · 已取消 ${cancelled} 条`}
-        </span>
-        <button className="underline" onClick={() => { setSelected([]); change("batch", filter.batch ? "" : batch); }}>
-          {filter.batch ? "查看全部批次" : "只看本批"}
+    <ClipHeader search={filter.text || ""} placeholder="搜索成片、原片或编号" count={loading ? undefined : visible.length}
+      onSearch={value => change("text",value)} expanded={more} onExpand={open => update({ filters: open ? "open" : null }, false)} filtered={filtered}
+      onReset={reset} onRefresh={() => setRetry(v => v+1)} refreshing={loading}
+      actions={!!items.length && <>
+        <button className={button + " max-sm:w-10 max-sm:!px-0"} title={flat ? "按批次" : "卡片"}
+          onClick={() => update({ view: flat ? "batch" : null }, false)}>
+          {flat ? <FolderOpen size={15} /> : <LayoutGrid size={15} />}<span className="max-sm:sr-only">{flat ? "按批次" : "卡片"}</span>
         </button>
+        {allowed && <button className={button + " max-[365px]:w-10 max-[365px]:!px-0"} disabled={busy} aria-pressed={selecting} title={selecting ? "取消选择" : "批量选择"}
+          onClick={() => { setSelecting(!selecting); setSelected([]); }}>
+          <ListChecks size={15} /><span className="max-[365px]:sr-only">{selecting ? "取消选择" : "批量选择"}</span>
+        </button>}
+      </>}
+      tools={<select aria-label="生成范围" className={select} value={(mine ?? !admin) ? "mine" : "all"} onChange={e => change("scope",e.target.value)}>
+        <option value="mine">我生成的</option><option value="all">全部成片</option>
+      </select>}
+      brandBar={<BrandSpuFilterBar singleRow onTreeLoaded={setTree} brandId={brand} spuId={product}
+        onChange={(b,p) => update({ brandId: b, productId: p })} />}>
+      <div className="flex flex-wrap gap-2 items-center text-sm">
+        {pick("author","全部用户",new Map(items.map(o => [o.user_id,o.author])))}
+        <button className={button} onClick={() => update({ from: day(0), to: day(0) })}>今天</button>
+        <button className={button} onClick={() => update({ from: day(6), to: day(0) })}>近 7 天</button>
+        <input className={input} aria-label="起始日期" type="date" value={filter.from || ""} onChange={e => change("from",e.target.value)} />
+        至<input className={input} aria-label="结束日期" type="date" value={filter.to || ""} onChange={e => change("to",e.target.value)} />
+      </div>
+      <div className="flex gap-2 flex-wrap items-center">
+        {pick("source","全部原片",new Map(items.map(o => [o.source,o.name])))}
+        {pick("group","全部批次",batchLabels)}
+        {pick("kind","全部类型",new Map([["new","裂变"],["iteration","迭代"]]))}
+        {pick("platform","全部平台",new Map(platforms.map(p => [p.code, p.name])))}
+        {pick("status","全部状态",new Map(Object.entries(states)))}
+      </div>
+    </ClipHeader>
+    {banner && currentBatch &&
+      <div className={(currentBatch.failed || currentBatch.paused ? "badge-amber" : "badge-crimson") +
+        " rounded-xl p-3 text-sm flex flex-wrap items-center gap-x-5 gap-y-2"}>
+        <span role="status" className="tabular-nums">
+          {currentBatch.pending > 0 && <LoaderCircle aria-hidden size={14} className="inline mr-2 motion-safe:animate-spin" />}
+          {banner}
+        </span>
+        {!!currentBatch.failed && <button className="underline" onClick={() => {
+          update({ view: null });
+          if (!showingFailures) setFailureBatch(currentId);
+        }}>
+          {showingFailures ? "返回列表" : "查看失败项"}
+        </button>}
+        {!showingFailures && <button className="underline" onClick={() => update({ group: filter.group ? null : batch })}>
+          {filter.group ? "查看全部批次" : "只看本批"}
+        </button>}
       </div>}
-    <div className="flex items-center gap-3 flex-wrap text-sm">
-      <label><input type="checkbox" checked={!!visible.length && chosen.length === visible.length} onChange={e => selectAll(visible,e.target.checked)} /> 全选</label>
-      <span className="theme-text-muted mr-auto">共 {visible.length} 条 · 已选 {chosen.length} 条</span>
-      {allowed && <>
-        <button className={button} disabled={busy || !chosen.length || chosen.some(o => o.status !== "ready")}
-          onClick={() => action(() => studio.zip(chosen.map(o => o.id)))}><Download size={14} />批量下载</button>
-        <button className={button} disabled={busy || !chosen.length || chosen.some(o => !o.manageable || !finished(o))}
+    {!banner && filter.group && <button type="button" title={filter.group} aria-label="清除批次筛选"
+      className="badge-sky inline-flex items-center gap-2 px-2 py-1 rounded-lg text-xs"
+      onClick={() => change("group", "")}>{batchLabels.get(filter.group) || "所选批次"}<X size={13} /></button>}
+    {allowed && selecting && visible.length > 0 && <div className="flex items-center gap-3 flex-wrap text-sm">
+      <label className="flex items-center gap-2 min-h-9"><input type="checkbox" className="accent-[var(--accent-1)]"
+        checked={pageItems.every(o => selected.includes(o.id))} onChange={e => selectAll(pageItems,e.target.checked)} />{flat ? "全选本页" : "全选"}</label>
+      {chosen.length > 0 && <>
+        <span className="theme-text-muted mr-auto text-xs">
+          {operation && !operation.id ? <Waiting>{operation.label}</Waiting> : "已选 " + chosen.length + " 条"}
+        </span>
+        <button className={button} disabled={busy || chosen.some(o => o.status !== "ready")}
+          onClick={() => action("正在打包成片", () => studio.zip(chosen.map(o => o.id)))}><Download size={14} />批量下载</button>
+        <button className={button} disabled={busy || chosen.some(o => !o.manageable || !finished(o))}
           onClick={() => remove(chosen.map(o => o.id))}><Trash2 size={14} />删除</button>
       </>}
-      <button className={button} onClick={() => setFlat(!flat)}>{flat ? <FolderOpen size={15} /> : <LayoutGrid size={15} />}{flat ? "按批次" : "平铺"}</button>
-    </div>
+    </div>}
     {error && <p className="badge-amber text-sm rounded-xl p-3">{error}</p>}
-    {!visible.length && <section className="glass-panel py-16 text-center rounded-2xl">
-      <Film className="mx-auto theme-text-muted mb-3" size={30} />
-      <p>{loading ? "正在加载…" : items.length ? "没有符合筛选条件的成片" : "暂无裂变成片"}</p>
-      {!loading && <Link className="text-sm theme-text-accent mt-3 inline-block" to="/clip-lab/sources">去成片库选择原片</Link>}
+    {!visible.length && !error && <section className="glass-panel py-20 text-center rounded-2xl">
+      <Film className="mx-auto theme-text-muted mb-4" size={32} />
+      <p className="font-medium">{loading ? <Waiting>正在加载成片</Waiting> : filtered ? "没有符合条件的成片" : "暂无裂变成片"}</p>
+      {!loading && (filtered ? <button className="text-sm theme-text-accent mt-3" onClick={reset}>清空筛选</button> :
+        <Link className="theme-btn-primary rounded-xl px-4 py-2 text-sm mt-4 inline-block" to="/clip-lab/sources">选择原片</Link>)}
     </section>}
-    {flat ? list(visible) : Array.from(grouped).map(([key,rows]) => <section key={key} className="space-y-3">
+    {flat ? <div>
+      {list(pageItems)}
+      {visible.length > 0 && <Pagination name="成片" page={page} pageSize={pageSize} total={visible.length}
+        loading={loading} onChange={turnPage} />}
+    </div> : Array.from(grouped).map(([key,rows]) => <section key={key} className="space-y-3">
       <div className="glass-panel px-4 py-3 flex gap-3 items-center rounded-xl text-sm">
-        <input type="checkbox" aria-label="全选本批" checked={rows.every(o => selected.includes(o.id))}
-          onChange={e => selectAll(rows,e.target.checked)} />
-        <button className="flex flex-1 min-w-0 gap-3 items-center flex-wrap" onClick={() => setOpened(old => old.includes(key) ? old.filter(k => k !== key) : [...old,key])}>
+        {allowed && selecting && <input type="checkbox" aria-label="全选本批" className="accent-[var(--accent-1)]" checked={rows.every(o => selected.includes(o.id))}
+          onChange={e => selectAll(rows,e.target.checked)} />}
+        <button aria-expanded={opened.includes(key)} className="flex flex-1 min-w-0 gap-3 items-center flex-wrap" onClick={() => setOpened(old => old.includes(key) ? old.filter(k => k !== key) : [...old,key])}>
           {opened.includes(key) ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-          <strong className="truncate">{rows[0].name}</strong><span>{rows[0].author}</span>
-          <span className="theme-text-muted">{rows[0].time.replace("T"," ").slice(0,16)} · {key.slice(0,8)}</span>
-          <span className="theme-text-accent ml-auto">成功 {rows.filter(o => o.status==="ready").length} / {rows.length}</span>
+          <strong className="truncate" title={rows[0].name}>{rows[0].name}</strong>
+          <span className="theme-text-muted text-xs" title={key}>{rows[0].author} · {rows[0].time.replace("T"," ").slice(0,16)}</span>
+          <span className="theme-text-accent ml-auto tabular-nums">已生成 {batches.get(key)?.completed} / {batches.get(key)?.total} 条</span>
         </button>
       </div>
       {opened.includes(key) && list(rows)}
@@ -231,6 +397,9 @@ export function ClipOutputsPage() {
         <Link to={"/clip-lab/precheck?output=" + preview.id} className="theme-btn-primary text-sm rounded-xl px-4 py-2">送去预审</Link>
       </div>
       <Media id={preview.id} video />
+      <p className="mt-3 text-xs theme-text-muted break-all">
+        {preview.parent && "迭代自 #" + preview.parent + " · "}原片 {preview.name} · {preview.author} · {preview.time.replace("T"," ").slice(0,16)}
+      </p>
     </Modal>}
   </div>;
 }

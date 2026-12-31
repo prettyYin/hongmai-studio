@@ -116,7 +116,7 @@
 | `POST /assets/plan` | 只读试配。ids 为同一成片的 1～200 个互不重叠的普通原料 ID。按传入顺序返回替换建议或保留原因。status 为 ready、partial 或 unchanged。不会触发导出、增加引用或回写样本。 |
 | `GET /assets/{id}/related` | 爆款美好妆造的已入库同源剪法及已确认不同源的同类候选。每组首项为首选。keep_others 默认开启，保留位置包含尚无去字幕成品的单元。推测依据及内部来源键仅供开发核对。 |
 | `GET /assets/{id}/cover`、`GET /assets/{id}/preview`、`POST /assets/{id}/exports` | 每次核对品牌、在用商品和权限，返回私有 JPEG 或 MP4。导出另需 clip_lab:export，文件名复用入库时分配的编号。 |
-| `GET /assets/imports`、`POST /assets/imports/retry` | 每页 50 条任务，支持品牌和商品筛选。持有 clip_lab:import 的读者可提交 `{"ids":[1,2]}` 重试失败或部分成功的本机任务，返回 queued 数量。 |
+| `GET /assets/imports`、`POST /assets/imports/retry` | 支持品牌和商品筛选。传入 `page` 和 `page_size`（1–100）返回 `items` 和 `total`。省略 `page_size` 时兼容原有每页 50 条的数组响应。持有 clip_lab:import 的读者可提交 `{"ids":[1,2]}` 重试失败或部分成功的本机任务，返回 queued 数量。 |
 
 ## 5　权限、任务与恢复
 

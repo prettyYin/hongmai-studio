@@ -41,11 +41,17 @@ def _load_active_user_from_token(token: str, db: Session) -> User:
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
+    return load_active_user(user_id, db)
+
+
+def load_active_user(user_id: int, db: Session) -> User:
     user = db.scalar(
         select(User)
         .options(
             selectinload(User.roles).selectinload(Role.permissions),
             selectinload(User.brands),
+            selectinload(User.platforms),
+            selectinload(User.permission_overrides),
         )
         .where(User.id == user_id)
     )

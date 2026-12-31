@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { clipApi, type ClipDetail } from "@/lib/clipLab";
+import type { ClipDetail } from "@/lib/clipLab";
+import { useClipPlayback } from "./useClipPlayback";
 import { frameAt, frameTime } from "./reviewClock";
 
 interface Span {
@@ -10,36 +11,16 @@ interface Span {
 
 export function usePreview(source: ClipDetail) {
   const video = useRef<HTMLVideoElement>(null);
-  const [url, setUrl] = useState("");
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
+  const playback = useClipPlayback();
+  const url = playback.base && playback.base + "/sources/" + source.id;
+  const [videoError, setError] = useState("");
+  const error = playback.error || videoError;
   const [playing, setPlaying] = useState(false);
   const [frame, setFrame] = useState(() => {
     const initial = Number(new URLSearchParams(location.search).get("frame"));
     return Number.isInteger(initial) && initial >= 0 && initial < source.frame_count ? initial : 0;
   });
   const span = useRef<Span>({ startMs: 0, endMs: 0, loop: false });
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let file = "";
-    setUrl("");
-    setError("");
-    clipApi.preview(source.id, controller.signal)
-      .then((blob) => {
-        if (controller.signal.aborted) return;
-        file = URL.createObjectURL(blob);
-        setUrl(file);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError("预览加载失败");
-      });
-    return () => {
-      controller.abort();
-      if (file) URL.revokeObjectURL(file);
-    };
-  }, [source.id, attempt]);
-
   const pause = useCallback(() => {
     const el = video.current;
     if (el && !el.paused) {
@@ -70,8 +51,8 @@ export function usePreview(source: ClipDetail) {
     if (!url || !el || error) return;
     span.current = { startMs, endMs, loop };
     setFrame(frameAt(source, startMs));
-    el.currentTime = startMs / 1000;
     setPlaying(true);
+    el.currentTime = startMs / 1000;
     el.play().catch((err: Error) => {
       if (err.name !== "AbortError") {
         setPlaying(false);
@@ -119,10 +100,11 @@ export function usePreview(source: ClipDetail) {
   }, [playing, pause, seek, source]);
 
   return {
-    video, url, error, playing, frame, seek, play, toggle, pause,
+    video,
+    url, error, playing, frame, seek, play, toggle, pause,
     ready: !!url && !error,
-    retry: () => setAttempt((n) => n + 1),
-    onError: () => { pause(); setError("预览解码失败"); },
+    retry: () => { setError(""); playback.retry(); },
+    onError: () => { pause(); setError("视频预览失败，请重新加载"); },
   };
 }
 

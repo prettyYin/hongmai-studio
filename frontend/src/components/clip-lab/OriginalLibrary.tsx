@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeftRight, Download, Library, LoaderCircle } from "lucide-react";
-import { Modal } from "@/components/Modal";
+import { Waiting } from "./ClipProgress";
+import { Modal, ModalActions, ModalButton } from "@/components/Modal";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import { clipApi, type ClipDetail, type OriginalItem } from "@/lib/clipLab";
@@ -93,7 +94,7 @@ function LibraryDialog({ source, frame, onClose }: { source: ClipDetail; frame: 
   return <Modal open onClose={onClose} title="整段素材" subtitle="原字幕和原声随画面一起保留，替换后按素材实际时长导出新成片。" maxWidthClass="max-w-3xl">
     {error && <p role="alert" className="text-rose-500 text-sm mb-2">{error}
       <button type="button" className="ml-2 underline" onClick={() => setAttempt(n => n+1)}>重试</button></p>}
-    {!items && !error && <LoaderCircle className="animate-spin" />}
+    {!items && !error && <Waiting>正在加载整段素材</Waiting>}
     {items && !target && <p className="text-sm">当前切点版本暂无整段素材，请刷新后查看。</p>}
     {target && selected && <div className="clip-review clip-originals">
       <div className="clip-original-video">
@@ -126,14 +127,14 @@ function LibraryDialog({ source, frame, onClose }: { source: ClipDetail; frame: 
           {selected.original_name} · {number(selected)} · {seconds(selected.duration_ms)}
           {candidate && <p>替换后成片时长约 {seconds(source.duration_ms - target.duration_ms + candidate.duration_ms)}</p>}
         </div>
-        <div className="mt-auto flex flex-wrap gap-3 items-center">
+        <ModalActions className="mt-auto">
           {url && <a href={url} download={name(selected) + "_" + title(selected) + "_" + number(selected) + ".mp4"}
-            className="clip-link"><Download size={14} />下载原片段</a>}
-          {candidate && <button type="button" className="clip-button theme-btn-primary" disabled={busy} onClick={() => void replace()}>
+            className="clip-link mr-auto"><Download size={14} />下载原片段</a>}
+          {candidate && <ModalButton variant="primary" disabled={busy} onClick={() => void replace()}>
             {busy ? <LoaderCircle className="animate-spin" size={14} /> : <ArrowLeftRight size={14} />}
             {busy ? "正在导出…" : "导出替换成片"}
-          </button>}
-        </div>
+          </ModalButton>}
+        </ModalActions>
       </div>
     </div>}
   </Modal>;

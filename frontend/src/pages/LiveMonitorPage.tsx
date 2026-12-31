@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { GlassCard } from "@/components/GlassCard";
-import { Modal } from "@/components/Modal";
+import { Modal, ModalActions, ModalButton, ModalFormActions } from "@/components/Modal";
 import { PermissionGate } from "@/components/PermissionGate";
 import { LiveStatusBadge, ProbeHealthBadge, StatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/Toast";
@@ -1314,7 +1314,7 @@ export function LiveMonitorPage() {
               type="text"
               value={anchorName}
               onChange={(e) => setAnchorName(e.target.value)}
-              placeholder="如：红脉官方旗舰号"
+              placeholder="如：红脉工坊官方旗舰号"
               className="w-full px-3.5 py-2.5 rounded-xl theme-input text-sm"
             />
           </div>
@@ -1442,22 +1442,9 @@ export function LiveMonitorPage() {
             </label>
           </div>
 
-          <div className="flex justify-end gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={() => setModalOpen(false)}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-60 cursor-pointer"
-            >
-              {saving ? "保存中..." : "确认保存"}
-            </button>
-          </div>
+          <ModalFormActions onCancel={() => setModalOpen(false)} submitDisabled={saving}>
+            {saving ? "保存中..." : "确认保存"}
+          </ModalFormActions>
         </form>
       </Modal>
 
@@ -1657,23 +1644,18 @@ export function LiveMonitorPage() {
             </div>
           </div>
 
-          <div className="flex justify-end gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={() => setImportModalOpen(false)}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
+          <ModalActions>
+            <ModalButton onClick={() => setImportModalOpen(false)}>
               取消
-            </button>
-            <button
-              type="button"
+            </ModalButton>
+            <ModalButton
+              variant="primary"
               onClick={() => void handleSubmitImport()}
               disabled={importing || selectedTalentIds.size === 0}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-60 cursor-pointer"
             >
               {importing ? "导入中..." : "一键导入所选达人"}
-            </button>
-          </div>
+            </ModalButton>
+          </ModalActions>
         </div>
       </Modal>
 

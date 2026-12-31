@@ -18,7 +18,7 @@ import {
 import { useConfirm } from "@/components/ConfirmDialog";
 import { DateRangePicker } from "@/components/DateRangePicker";
 import { GlassCard } from "@/components/GlassCard";
-import { Modal } from "@/components/Modal";
+import { Modal, ModalFormActions } from "@/components/Modal";
 import { PermissionGate } from "@/components/PermissionGate";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/Toast";
@@ -1628,22 +1628,9 @@ export function AutoPackagingTab({
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border-subtle)]">
-            <button
-              type="button"
-              onClick={() => setEditorOpen(false)}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={savingRule}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-50 cursor-pointer"
-            >
-              {savingRule ? "保存中..." : "保存规则"}
-            </button>
-          </div>
+          <ModalFormActions onCancel={() => setEditorOpen(false)} submitDisabled={savingRule}>
+            {savingRule ? "保存中..." : "保存规则"}
+          </ModalFormActions>
         </form>
       </Modal>
 

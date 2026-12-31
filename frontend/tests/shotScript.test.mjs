@@ -21,11 +21,20 @@ test("跨镜语句在组内仅合并一次，同文的不同语句和编辑值�
   const lines = [line(0, 2400, "重复"), { ...line(2400, 3000, "重复"), edit: "新文案" }];
   const lookup = indexScript(lines, [0, 1000, 2000, 3000]);
   assert.deepEqual(indices(lookup(1, 1)), [0]);
-  assert.deepEqual(indices(lookup(2, 3)), [0, 1]);
-  assert.equal(lookup(2, 3)[0].start, 1000);
-  assert.equal(lookup(1, 2)[0].end, 2000);
+  assert.deepEqual(indices(lookup(2, 3)), [1]);
+  assert.equal(lookup(1, 1)[0].start, 0);
+  assert.equal(lookup(1, 2)[0].end, 2400);
   assert.deepEqual(indices(lookup(1, 3)), [0, 1]);
   assert.equal(lookup(1, 3)[1].line.edit, "新文案");
+});
+
+test("跨多个画面的原句按最长重叠归属，切点移动时重算且不裁掉原句", () => {
+  const lines = [line(39680, 40840, "黑眼圈不处理"), line(40840, 42500, "用再多大牌的")];
+  const lookup = indexScript(lines, [37900, 39767, 40500, 41533, 42767]);
+  assert.deepEqual([1, 2, 3, 4].map(n => indices(lookup(n, n))), [[], [0], [], [1]]);
+  assert.deepEqual(indices(lookup(1, 4)), [0, 1]);
+  assert.equal(lookup(4, 4)[0].start, 40840);
+  assert.deepEqual(indices(indexScript(lines, [37900, 40000, 42000, 42767])(2, 2)), [0, 1]);
 });
 
 test("无口播镜头留空，整片、镜头组和移动切点后均不混入画面文字", () => {
@@ -48,6 +57,7 @@ test("画面文案及歌曲不会干扰真实口播的编辑索引和跨镜去�
   const lookup = indexScript(lines, [0, 500, 900, 2000]);
   assert.deepEqual(lookup(1, 1), []);
   assert.deepEqual(indices(lookup(1, 3)), [2, 3]);
-  assert.equal(lookup(3, 3)[0].line.edit, "已编辑");
+  assert.equal(lookup(2, 2)[0].line.edit, "已编辑");
+  assert.deepEqual(indices(lookup(3, 3)), [3]);
   assert.deepEqual(indexScript(lines.slice(0, 2), [0, 500])(1, 1), []);
 });

@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Sparkles,
   Tag,
-  X,
 } from "lucide-react";
 import { api, fetchAuthenticatedImageUrl, unwrapList } from "@/lib/api";
 import {
@@ -24,7 +23,7 @@ import type {
   PackagingOrderRetryMatchResponse,
 } from "@/types/api";
 import { AuthImage } from "@/components/AuthImage";
-import { Modal } from "@/components/Modal";
+import { Modal, ModalActions, ModalButton, ModalCloseButton } from "@/components/Modal";
 import { PermissionGate } from "@/components/PermissionGate";
 import { CommentReplyStatusPill, ReplyProgressBar } from "@/components/ReplyProgressBar";
 import { OrderStatusBadge, RenameStatusBadge } from "@/components/StatusBadge";
@@ -260,14 +259,7 @@ export function OrderDetailDrawer({
                   </div>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-8 h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-main)] shrink-0 cursor-pointer"
-                aria-label="关闭抽屉"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <ModalCloseButton onClose={onClose} closeLabel="关闭抽屉" />
             </div>
 
             {/* Action Bar */}
@@ -592,24 +584,15 @@ export function OrderDetailDrawer({
                 className="max-w-full max-h-[60vh] object-contain rounded-lg"
               />
             </div>
-            <div className="flex justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setLightboxImage(null)}
-                className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-              >
+            <ModalActions>
+              <ModalButton onClick={() => setLightboxImage(null)}>
                 关闭
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleDownloadImage(lightboxImage)}
-                disabled={downloadingImage}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-50 cursor-pointer"
-              >
+              </ModalButton>
+              <ModalButton variant="primary" onClick={() => void handleDownloadImage(lightboxImage)} disabled={downloadingImage}>
                 <Download className="w-4 h-4" />
                 {downloadingImage ? "下载中..." : "下载配图"}
-              </button>
-            </div>
+              </ModalButton>
+            </ModalActions>
           </div>
         )}
       </Modal>

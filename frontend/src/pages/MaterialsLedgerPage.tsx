@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  Columns3,
   Copy,
   Download,
   Edit3,
@@ -23,16 +24,19 @@ import {
   RotateCcw,
   Search,
   Shuffle,
-  SlidersHorizontal,
   Sparkles,
   Tag,
   Trash2,
 } from "lucide-react";
 import { AuthImage } from "@/components/AuthImage";
 import { AutoPackagingTab } from "@/components/AutoPackagingTab";
+import { BrandFilterRow } from "@/components/BrandFilterRow";
 import { DateRangePicker } from "@/components/DateRangePicker";
+import { FilterActions } from "@/components/FilterActions";
+import { Pagination } from "@/components/Pagination";
+import { DEFAULT_PAGE_SIZE, videoLibraryPage } from "@/lib/pagination";
 import { GlassCard } from "@/components/GlassCard";
-import { Modal } from "@/components/Modal";
+import { Modal, ModalActions, ModalButton, ModalFormActions } from "@/components/Modal";
 import { OrderDetailDrawer } from "@/components/OrderDetailDrawer";
 import { PermissionGate } from "@/components/PermissionGate";
 import { CommentReplyStatusPill, ReplyProgressBar } from "@/components/ReplyProgressBar";
@@ -324,6 +328,7 @@ export function MaterialsLedgerPage() {
   const [filterAccountId, setFilterAccountId] = useState<number | null>(null);
 
   // Filters
+  const [ledgerFiltersOpen, setLedgerFiltersOpen] = useState(false);
   const [searchField, setSearchField] = useState<SearchField>("photo_id");
   const [searchQuery, setSearchQuery] = useState("");
   const [filterPackaged, setFilterPackaged] = useState<string>("");
@@ -332,7 +337,7 @@ export function MaterialsLedgerPage() {
   const [filterImportStartDate, setFilterImportStartDate] = useState<string>("");
   const [filterImportEndDate, setFilterImportEndDate] = useState<string>("");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [manualRefreshing, setManualRefreshing] = useState(false);
 
   // Creator-confirmed tag recovery
@@ -379,7 +384,9 @@ export function MaterialsLedgerPage() {
   const [espQuery, setEspQuery] = useState("");
   const [espStartDate, setEspStartDate] = useState<string>("");
   const [espEndDate, setEspEndDate] = useState<string>("");
-  const [espPage, setEspPage] = useState<number>(1);
+  const [espPage, setEspPage] = useState(1);
+  const [espPageSize, setEspPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const espListRef = useRef<HTMLDivElement>(null);
   const [espTotal, setEspTotal] = useState<number>(0);
   const [espItems, setEspItems] = useState<EspVideoLibraryItem[]>([]);
   const [espLoading, setEspLoading] = useState(false);
@@ -540,13 +547,13 @@ export function MaterialsLedgerPage() {
   const [ordersTotal, setOrdersTotal] = useState(0);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersPage, setOrdersPage] = useState(1);
-  const [ordersPageSize, setOrdersPageSize] = useState(10);
+  const [ordersPageSize, setOrdersPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [orderSearchField, setOrderSearchField] = useState<OrderSearchField>("photo_id");
   const [orderSearch, setOrderSearch] = useState("");
   const [orderFilterType, setOrderFilterType] = useState("");
   const [orderFilterStatus, setOrderFilterStatus] = useState("");
   const [orderFilterSource, setOrderFilterSource] = useState<"" | "auto" | "manual">("");
-  const [orderMoreFiltersOpen, setOrderMoreFiltersOpen] = useState(false);
+  const [orderFiltersOpen, setOrderFiltersOpen] = useState(false);
   const [orderFilterStartDate, setOrderFilterStartDate] = useState("");
   const [orderFilterEndDate, setOrderFilterEndDate] = useState("");
   const [syncingOrders, setSyncingOrders] = useState(false);
@@ -716,7 +723,7 @@ export function MaterialsLedgerPage() {
 
   useEffect(() => {
     setSelectedPhotoIds(new Set());
-  }, [page, searchField, searchQuery, filterBrandId, filterAccountId, filterPackaged, filterRename, filterVisibility, filterImportStartDate, filterImportEndDate]);
+  }, [page, pageSize, searchField, searchQuery, filterBrandId, filterAccountId, filterPackaged, filterRename, filterVisibility, filterImportStartDate, filterImportEndDate]);
 
   const loadOauthAccounts = useCallback(async (brandId?: number | null) => {
     try {
@@ -1150,6 +1157,7 @@ export function MaterialsLedgerPage() {
       accountId?: string;
       brandId?: string;
       pageNum?: number;
+      pageSize?: number;
       query?: string;
       startDate?: string;
       endDate?: string;
@@ -1167,16 +1175,18 @@ export function MaterialsLedgerPage() {
       }
       setEspLoading(true);
       try {
-        const res = await api.get<EspVideoLibraryResponse>("/api/v1/materials/esp-library", {
-          oauth_account_id: Number(targetAcc),
-          brand_id: targetBrand ? Number(targetBrand) : undefined,
-          query_value: targetQuery.trim() || undefined,
-          start_date: targetStart || undefined,
-          end_date: targetEnd || undefined,
-          days: !targetStart && !targetEnd ? 30 : undefined,
-          page_num: targetPage,
-          page_size: 20,
-        });
+        const res = await videoLibraryPage(targetPage, opts?.pageSize ?? espPageSize, (pageNum, size) =>
+          api.get<EspVideoLibraryResponse>("/api/v1/materials/esp-library", {
+            oauth_account_id: Number(targetAcc),
+            brand_id: targetBrand ? Number(targetBrand) : undefined,
+            query_value: targetQuery.trim() || undefined,
+            start_date: targetStart || undefined,
+            end_date: targetEnd || undefined,
+            days: !targetStart && !targetEnd ? 30 : undefined,
+            page_num: pageNum,
+            page_size: size,
+          })
+        );
         setEspItems(res.items || []);
         setEspTotal(res.total || 0);
       } catch (err) {
@@ -1187,7 +1197,7 @@ export function MaterialsLedgerPage() {
         setEspLoading(false);
       }
     },
-    [espAccountId, espBrandId, espPage, espQuery, espStartDate, espEndDate, showToast]
+    [espAccountId, espBrandId, espPage, espPageSize, espQuery, espStartDate, espEndDate, showToast]
   );
 
   const openEspLibraryModal = async () => {
@@ -2519,7 +2529,41 @@ export function MaterialsLedgerPage() {
     showToast("短链已复制", "info");
   };
 
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const isOrders = activeTab === "orders";
+  const currentSearchField = isOrders ? orderSearchField : searchField;
+  const searchPlaceholder = currentSearchField === "order_no"
+    ? "搜索嗨创或客户单号"
+    : currentSearchField === "photo_id" ? "搜索素材 ID" : isOrders ? "搜索素材昵称" : "搜索素材名称";
+  const canClearBrand = isSuperAdmin || brandTree.length > 1;
+  const ledgerFiltered = Boolean(
+    searchQuery || filterPackaged || filterRename || filterVisibility || filterImportStartDate || filterImportEndDate ||
+    (canClearBrand && filterBrandId !== null) || filterAccountId !== null
+  );
+  const ordersFiltered = Boolean(
+    orderSearch || orderFilterType || orderFilterStatus || orderFilterSource || orderFilterStartDate || orderFilterEndDate
+  );
+
+  const resetLedgerFilters = () => {
+    if (canClearBrand) setFilterBrandId(null);
+    setFilterAccountId(null);
+    setSearchQuery("");
+    setFilterPackaged("");
+    setFilterRename("");
+    setFilterVisibility("");
+    setFilterImportStartDate("");
+    setFilterImportEndDate("");
+    setPage(1);
+  };
+
+  const resetOrderFilters = () => {
+    setOrderSearch("");
+    setOrderFilterType("");
+    setOrderFilterStatus("");
+    setOrderFilterSource("");
+    setOrderFilterStartDate("");
+    setOrderFilterEndDate("");
+    setOrdersPage(1);
+  };
 
   return (
     <div className="space-y-5">
@@ -2582,67 +2626,154 @@ export function MaterialsLedgerPage() {
       </div>
 
       {/* Top Tabs */}
-      <div
-        data-tour="materials-tabs"
-        className="inline-flex items-center gap-1.5 p-1 rounded-2xl glass-panel border border-[var(--border-subtle)]"
-      >
-        <PermissionGate perm={PERMS.MATERIAL_READ}>
-          <button
-            type="button"
-            onClick={() => setActiveTab("ledger")}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-              activeTab === "ledger"
-                ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
-                : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-            }`}
-          >
-            <Layers className="w-4 h-4" />
-            素材台账
-          </button>
-        </PermissionGate>
-        <PermissionGate perm={PERMS.ORDER_READ}>
-          <button
-            type="button"
-            onClick={() => setActiveTab("orders")}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-              activeTab === "orders"
-                ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
-                : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-            }`}
-          >
-            <ClipboardList className="w-4 h-4" />
-            包装订单中心
-            {activeOrderCount > 0 && (
-              <span
-                title={`当前进行中订单（执行中 + 待确认）：${activeOrderCount} 笔`}
-                className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                  activeTab === "orders"
-                    ? "bg-white/20 text-white"
-                    : "bg-[var(--badge-amber-bg)] text-[var(--tone-amber-text)] border border-[var(--badge-amber-border)]"
-                }`}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          data-tour="materials-tabs"
+          className="inline-flex items-center gap-1.5 p-1 rounded-2xl glass-panel border border-[var(--border-subtle)]
+            max-sm:w-full max-sm:gap-1 max-sm:[&>button]:flex-1 max-sm:[&>button]:justify-center max-sm:[&>button]:px-1
+            max-sm:[&>button]:whitespace-nowrap max-sm:[&>button]:text-xs max-sm:[&_svg]:hidden"
+        >
+          <PermissionGate perm={PERMS.MATERIAL_READ}>
+            <button
+              type="button"
+              onClick={() => setActiveTab("ledger")}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                activeTab === "ledger"
+                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              素材台账
+            </button>
+          </PermissionGate>
+          <PermissionGate perm={PERMS.ORDER_READ}>
+            <button
+              type="button"
+              onClick={() => setActiveTab("orders")}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                activeTab === "orders"
+                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              }`}
+            >
+              <ClipboardList className="w-4 h-4" />
+              包装订单中心
+              {activeOrderCount > 0 && (
+                <span
+                  title={`当前进行中订单（执行中 + 待确认）：${activeOrderCount} 笔`}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                    activeTab === "orders"
+                      ? "bg-white/20 text-white"
+                      : "bg-[var(--badge-amber-bg)] text-[var(--tone-amber-text)] border border-[var(--badge-amber-border)]"
+                  }`}
+                >
+                  {activeOrderCount}
+                </span>
+              )}
+            </button>
+          </PermissionGate>
+          <PermissionGate perm={PERMS.AUTOMATION_READ}>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("automation");
+                void loadPackagingDeps();
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                activeTab === "automation"
+                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              }`}
+            >
+              <Bot className="w-4 h-4" />
+              自动化规则
+            </button>
+          </PermissionGate>
+        </div>
+
+        {activeTab !== "automation" && (
+          <div data-tour="materials-filters" className="flex grow min-w-0 items-center justify-end gap-2 max-sm:w-full">
+            <div className="flex flex-1 sm:basis-56 sm:max-w-72 min-w-0 h-9 items-stretch rounded-xl border border-[var(--border-subtle)] bg-[var(--input-bg)] overflow-hidden focus-within:border-[var(--accent-1)] transition-colors">
+              <select
+                aria-label="搜索条件"
+                value={currentSearchField}
+                onChange={(e) => {
+                  if (isOrders) {
+                    setOrderSearchField(e.target.value as OrderSearchField);
+                    setOrdersPage(1);
+                  } else {
+                    setSearchField(e.target.value as SearchField);
+                    setPage(1);
+                  }
+                }}
+                className="px-2 bg-[var(--select-bg)] border-r border-[var(--border-subtle)] text-xs font-medium text-[var(--text-main)] focus:outline-none shrink-0 cursor-pointer"
               >
-                {activeOrderCount}
-              </span>
+                <option value="photo_id">素材ID</option>
+                <option value="photo_name">{isOrders ? "素材昵称" : "素材名称"}</option>
+                {isOrders && <option value="order_no">外部单号</option>}
+              </select>
+              <label className="relative flex-1 min-w-0">
+                <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 theme-text-muted max-sm:hidden" />
+                <input
+                  type="search"
+                  aria-label={searchPlaceholder}
+                  placeholder={searchPlaceholder}
+                  value={isOrders ? orderSearch : searchQuery}
+                  onChange={(e) => {
+                    if (isOrders) {
+                      setOrderSearch(e.target.value);
+                      setOrdersPage(1);
+                    } else {
+                      setSearchQuery(e.target.value);
+                      setPage(1);
+                    }
+                  }}
+                  className="w-full h-full bg-transparent pl-2 sm:pl-9 pr-2 text-sm text-[var(--text-main)] placeholder:text-[var(--text-muted)]/70 focus:outline-none"
+                />
+              </label>
+            </div>
+            <FilterActions
+              controls={isOrders ? "order-filters" : "ledger-filters"}
+              expanded={isOrders ? orderFiltersOpen : ledgerFiltersOpen}
+              onExpand={isOrders ? setOrderFiltersOpen : setLedgerFiltersOpen}
+              filtered={isOrders ? ordersFiltered : ledgerFiltered}
+              onReset={isOrders ? resetOrderFilters : resetLedgerFilters}
+            />
+            {isOrders ? (
+              <PermissionGate perm={PERMS.ORDER_CREATE}>
+                <button
+                  type="button"
+                  onClick={() => void handleSyncAllOrders()}
+                  disabled={syncingOrders}
+                  aria-label="刷新包装进度"
+                  title="刷新包装进度"
+                  className="inline-flex items-center justify-center gap-1.5 shrink-0 h-9 px-3 max-sm:w-9 max-sm:!px-0 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-4 h-4 ${syncingOrders ? "animate-spin" : ""}`} />
+                  <span className="max-sm:hidden">{syncingOrders ? "刷新中..." : "刷新包装进度"}</span>
+                </button>
+              </PermissionGate>
+            ) : (
+              <button
+                ref={colConfigBtnRef}
+                type="button"
+                onClick={() => setColConfigOpen((prev) => !prev)}
+                className={`relative w-9 h-9 shrink-0 inline-flex items-center justify-center rounded-xl theme-btn-secondary cursor-pointer ${
+                  colConfigOpen ? "border-[var(--accent-1)] text-[var(--accent-1)]" : ""
+                }`}
+                aria-label="列设置"
+                aria-expanded={colConfigOpen}
+                title={`自定义列显示与顺序（当前显示 ${visibleColumns.length}/${orderedColumns.length} 列）`}
+              >
+                <Columns3 className="w-4 h-4" />
+                {colPrefs.hidden.length > 0 && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--accent-1)]" />
+                )}
+              </button>
             )}
-          </button>
-        </PermissionGate>
-        <PermissionGate perm={PERMS.AUTOMATION_READ}>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab("automation");
-              void loadPackagingDeps();
-            }}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-              activeTab === "automation"
-                ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
-                : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-            }`}
-          >
-            <Bot className="w-4 h-4" />
-            自动化规则
-          </button>
-        </PermissionGate>
+          </div>
+        )}
       </div>
 
       {activeTab === "ledger" ? (
@@ -2669,217 +2800,133 @@ export function MaterialsLedgerPage() {
           </PermissionGate>
 
           {/* Brand & Account Cascade Filter Bar */}
-      {brandTree.length > 0 && (
-        <div className="glass-panel rounded-2xl px-4 py-3 space-y-2.5 border border-[var(--border-subtle)]">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs font-semibold text-[var(--text-muted)] shrink-0 mr-1">
-              品牌：
-            </span>
-            {(isSuperAdmin || brandTree.length > 1) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFilterBrandId(null);
+          {brandTree.length > 0 && (
+            <div className="glass-panel rounded-2xl px-4 py-3 space-y-2.5 border border-[var(--border-subtle)]">
+              <BrandFilterRow
+                singleRow
+                brands={brandTree}
+                brandId={filterBrandId}
+                showAll={canClearBrand}
+                onChange={(id) => {
+                  setFilterBrandId(id);
                   setFilterAccountId(null);
                   setPage(1);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                  filterBrandId === null
-                    ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                    : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-                }`}
-              >
-                全部
-              </button>
-            )}
-            {brandTree.map((brand) => {
-              const active = filterBrandId === brand.id;
-              const monogram = (brand.logo_text || brand.name.slice(0, 1) || "品").slice(0, 2);
-              const badgeColor = brand.accent_color || "var(--accent-1)";
-              return (
-                <button
-                  key={brand.id}
-                  type="button"
-                  onClick={() => {
-                    setFilterBrandId(brand.id);
-                    setFilterAccountId(null);
-                    setPage(1);
-                  }}
-                  className={`inline-flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                    active
-                      ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                      : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-                  }`}
-                >
-                  <span
-                    className="w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0"
-                    style={{ backgroundColor: badgeColor }}
-                  >
-                    {monogram}
-                  </span>
-                  <span>{brand.name}</span>
-                </button>
-              );
-            })}
-          </div>
+              />
 
-          {filterBrandId !== null && (
-            <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-semibold text-[var(--text-muted)] shrink-0 mr-1">
-                账户：
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setFilterAccountId(null);
-                  setPage(1);
-                }}
-                className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                  filterAccountId === null
-                    ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                    : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-                }`}
-              >
-                全部
-              </button>
-              {filterBrandAccounts.length === 0 ? (
-                <span className="text-xs text-[var(--text-muted)] px-1">
-                  暂无已授权快手账户
-                </span>
-              ) : (
-                filterBrandAccounts.map((acc) => {
-                  const active = filterAccountId === acc.id;
-                  return (
-                    <button
-                      key={acc.id}
-                      type="button"
-                      onClick={() => {
-                        setFilterAccountId(acc.id);
-                        setPage(1);
-                      }}
-                      className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                        active
-                          ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                          : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      {acc.account_name}
-                    </button>
-                  );
-                })
+              {filterBrandId !== null && (
+                <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-semibold text-[var(--text-muted)] shrink-0 mr-1">
+                    账户：
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterAccountId(null);
+                      setPage(1);
+                    }}
+                    className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
+                      filterAccountId === null
+                        ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
+                        : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    全部
+                  </button>
+                  {filterBrandAccounts.length === 0 ? (
+                    <span className="text-xs text-[var(--text-muted)] px-1">
+                      暂无已授权快手账户
+                    </span>
+                  ) : (
+                    filterBrandAccounts.map((acc) => {
+                      const active = filterAccountId === acc.id;
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          onClick={() => {
+                            setFilterAccountId(acc.id);
+                            setPage(1);
+                          }}
+                          className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
+                            active
+                              ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
+                              : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
+                          }`}
+                        >
+                          {acc.account_name}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
               )}
             </div>
           )}
-        </div>
-      )}
 
-      {/* Search & Status Filters */}
-      <GlassCard data-tour="materials-filters" className="p-4">
-        <div className="flex flex-wrap lg:flex-nowrap items-center gap-2.5">
-          <div className="w-full lg:w-auto lg:flex-[2] min-w-[220px] flex items-stretch rounded-xl border border-[var(--border-subtle)] bg-[var(--input-bg)] overflow-hidden focus-within:border-[var(--accent-1)] transition-colors">
-            <select
-              value={searchField}
-              onChange={(e) => {
-                setSearchField(e.target.value as SearchField);
-                setPage(1);
-              }}
-              aria-label="搜索条件"
-              className="px-3 py-2 bg-[var(--select-bg)] border-r border-[var(--border-subtle)] text-xs font-medium text-[var(--text-main)] focus:outline-none shrink-0 cursor-pointer"
-            >
-              <option value="photo_id">素材ID</option>
-              <option value="photo_name">素材名称</option>
-            </select>
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
+          <div id="ledger-filters" hidden={!ledgerFiltersOpen}>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="包装状态"
+                value={filterPackaged}
                 onChange={(e) => {
-                  setSearchQuery(e.target.value);
+                  setFilterPackaged(e.target.value);
                   setPage(1);
                 }}
-                placeholder={
-                  searchField === "photo_id"
-                    ? "输入素材ID（精确/前缀匹配）"
-                    : "输入素材名称（模糊搜索）"
-                }
-                className="w-full h-full pl-9 pr-3 py-2 bg-transparent text-sm text-[var(--text-main)] placeholder:text-[var(--text-muted)]/70 focus:outline-none"
+                className="max-w-full h-9 px-2 rounded-xl theme-select text-sm cursor-pointer"
+              >
+                <option value="">包装状态：全部</option>
+                <option value="packaging">包装中</option>
+                <option value="packaged">已包装</option>
+                <option value="unpackaged">未包装</option>
+              </select>
+
+              <select
+                aria-label="金牛标签状态"
+                value={filterRename}
+                onChange={(e) => {
+                  setFilterRename(e.target.value);
+                  setPage(1);
+                }}
+                className="max-w-full h-9 px-2 rounded-xl theme-select text-sm cursor-pointer"
+              >
+                <option value="">金牛标签状态：全部</option>
+                <option value="none">未打标</option>
+                <option value="pending">打标中</option>
+                <option value="success">已打标</option>
+                <option value="failed">打标失败</option>
+              </select>
+
+              <select
+                aria-label="视频可见性"
+                value={filterVisibility}
+                onChange={(e) => {
+                  setFilterVisibility(e.target.value);
+                  setPage(1);
+                }}
+                className="max-w-full h-9 px-2 rounded-xl theme-select text-sm cursor-pointer"
+              >
+                <option value="">视频可见性：全部</option>
+                <option value="public">公开可见</option>
+                <option value="hidden">仅自己可见</option>
+                <option value="unknown">未知</option>
+              </select>
+
+              <DateRangePicker
+                startDate={filterImportStartDate}
+                endDate={filterImportEndDate}
+                onChange={(s, e) => {
+                  setFilterImportStartDate(s);
+                  setFilterImportEndDate(e);
+                  setPage(1);
+                }}
+                maxDays={null}
+                prefix="导入时间"
+                placeholder="导入时间：全部"
+                className="min-w-0 max-w-full"
               />
             </div>
           </div>
-
-          <select
-            value={filterPackaged}
-            onChange={(e) => {
-              setFilterPackaged(e.target.value);
-              setPage(1);
-            }}
-            className="flex-1 min-w-[135px] px-3 py-2 rounded-xl theme-select text-sm cursor-pointer"
-          >
-            <option value="">包装状态：全部</option>
-            <option value="packaging">包装中</option>
-            <option value="packaged">已包装</option>
-            <option value="unpackaged">未包装</option>
-          </select>
-
-          <select
-            value={filterRename}
-            onChange={(e) => {
-              setFilterRename(e.target.value);
-              setPage(1);
-            }}
-            className="flex-1 min-w-[145px] px-3 py-2 rounded-xl theme-select text-sm cursor-pointer"
-          >
-            <option value="">金牛标签状态：全部</option>
-            <option value="none">未打标</option>
-            <option value="pending">打标中</option>
-            <option value="success">已打标</option>
-            <option value="failed">打标失败</option>
-          </select>
-
-          <select
-            value={filterVisibility}
-            onChange={(e) => {
-              setFilterVisibility(e.target.value);
-              setPage(1);
-            }}
-            className="flex-1 min-w-[135px] px-3 py-2 rounded-xl theme-select text-sm cursor-pointer"
-          >
-            <option value="">视频可见性：全部</option>
-            <option value="public">公开可见</option>
-            <option value="hidden">仅自己可见</option>
-            <option value="unknown">未知</option>
-          </select>
-
-          <DateRangePicker
-            startDate={filterImportStartDate}
-            endDate={filterImportEndDate}
-            onChange={(s, e) => {
-              setFilterImportStartDate(s);
-              setFilterImportEndDate(e);
-              setPage(1);
-            }}
-            maxDays={null}
-            prefix="导入时间"
-            placeholder="导入时间：全部"
-            className="flex-1 min-w-[210px]"
-          />
-
-          <button
-            ref={colConfigBtnRef}
-            type="button"
-            onClick={() => setColConfigOpen((prev) => !prev)}
-            className={`relative w-10 h-10 shrink-0 inline-flex items-center justify-center rounded-xl theme-btn-secondary cursor-pointer ${
-              colConfigOpen ? "border-[var(--accent-1)] text-[var(--accent-1)]" : ""
-            }`}
-            aria-label="列设置"
-            title={`自定义列显示与顺序（当前显示 ${visibleColumns.length}/${orderedColumns.length} 列）`}
-          >
-            <SlidersHorizontal className="w-[18px] h-[18px]" />
-            {colPrefs.hidden.length > 0 && (
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--accent-1)]" />
-            )}
-          </button>
 
           {colConfigOpen &&
             colConfigPos &&
@@ -2995,8 +3042,6 @@ export function MaterialsLedgerPage() {
               </div>,
               document.body
             )}
-        </div>
-      </GlassCard>
 
       {/* Batch Action Bar */}
       {selectedPhotoIds.size > 0 && (
@@ -3503,93 +3548,22 @@ export function MaterialsLedgerPage() {
           </table>
         </div>
 
-        {/* Pagination (Always visible) */}
-        <div className="px-4 py-3 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-          <div className="flex items-center gap-3 flex-wrap">
-            <span>
-              共 {total} 条素材 · 第 {page} / {totalPages} 页
-            </span>
-            <select
-              value={pageSize}
-              onChange={(e) => {
-                setPageSize(Number(e.target.value));
-                setPage(1);
-              }}
-              className="px-2 py-1 rounded-lg theme-select text-xs cursor-pointer"
-            >
-              <option value={10}>10 条/页</option>
-              <option value={20}>20 条/页</option>
-              <option value={50}>50 条/页</option>
-              <option value={100}>100 条/页</option>
-            </select>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={page <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="px-3 py-1 rounded-lg theme-btn-secondary disabled:opacity-40 cursor-pointer"
-            >
-              上一页
-            </button>
-            <button
-              type="button"
-              disabled={page >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="px-3 py-1 rounded-lg theme-btn-secondary disabled:opacity-40 cursor-pointer"
-            >
-              下一页
-            </button>
-          </div>
-        </div>
       </GlassCard>
+      <Pagination name="素材" showTotal page={page} pageSize={pageSize} total={total} loading={loading}
+        onChange={(next, size) => { setPage(next); setPageSize(size); }} />
         </>
       ) : activeTab === "orders" ? (
         <div className="space-y-4">
-          {/* Order Center Filter Bar */}
-          <GlassCard className="p-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-center">
-              <div className="lg:col-span-2 flex items-center gap-2">
-                <select
-                  value={orderSearchField}
-                  onChange={(e) => {
-                    setOrderSearchField(e.target.value as OrderSearchField);
-                    setOrdersPage(1);
-                  }}
-                  className="px-2.5 py-2 rounded-xl theme-select text-xs shrink-0 cursor-pointer"
-                >
-                  <option value="photo_id">素材ID</option>
-                  <option value="photo_name">素材昵称</option>
-                  <option value="order_no">外部单号</option>
-                </select>
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={orderSearch}
-                    onChange={(e) => {
-                      setOrderSearch(e.target.value);
-                      setOrdersPage(1);
-                    }}
-                    placeholder={
-                      orderSearchField === "photo_id"
-                        ? "输入素材ID（精确/前缀匹配）"
-                        : orderSearchField === "photo_name"
-                        ? "输入素材昵称关键词..."
-                        : "输入嗨创单号或客户单号..."
-                    }
-                    className="w-full pl-9 pr-3 py-2 rounded-xl theme-input text-sm"
-                  />
-                </div>
-              </div>
-
+          <div id="order-filters" hidden={!orderFiltersOpen}>
+            <div className="flex flex-wrap items-center gap-2">
               <select
+                aria-label="包装类型"
                 value={orderFilterType}
                 onChange={(e) => {
                   setOrderFilterType(e.target.value);
                   setOrdersPage(1);
                 }}
-                className="px-3 py-2 rounded-xl theme-select text-sm cursor-pointer"
+                className="max-w-full h-9 px-2 rounded-xl theme-select text-sm cursor-pointer"
               >
                 <option value="">包装类型：全部</option>
                 {BUILTIN_PACKAGING_KINDS.map((k) => (
@@ -3607,12 +3581,13 @@ export function MaterialsLedgerPage() {
               </select>
 
               <select
+                aria-label="订单状态"
                 value={orderFilterStatus}
                 onChange={(e) => {
                   setOrderFilterStatus(e.target.value);
                   setOrdersPage(1);
                 }}
-                className="px-3 py-2 rounded-xl theme-select text-sm cursor-pointer"
+                className="max-w-full h-9 px-2 rounded-xl theme-select text-sm cursor-pointer"
               >
                 <option value="">订单状态：全部</option>
                 <option value="processing">执行中</option>
@@ -3633,70 +3608,24 @@ export function MaterialsLedgerPage() {
                 maxDays={null}
                 prefix="下单时间"
                 placeholder="下单时间：全部"
-                className="min-w-0"
+                className="min-w-0 max-w-full"
               />
 
-              <PermissionGate perm={PERMS.ORDER_CREATE}>
-                <button
-                  type="button"
-                  onClick={() => void handleSyncAllOrders()}
-                  disabled={syncingOrders}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-50 cursor-pointer"
-                >
-                  <RefreshCw className={`w-4 h-4 ${syncingOrders ? "animate-spin" : ""}`} />
-                  {syncingOrders ? "刷新中..." : "刷新包装进度"}
-                </button>
-              </PermissionGate>
-            </div>
-
-            <div className="mt-2.5 flex items-center justify-between gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => setOrderMoreFiltersOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--accent-1)] cursor-pointer"
+              <select
+                aria-label="下单来源"
+                value={orderFilterSource}
+                onChange={(e) => {
+                  setOrderFilterSource(e.target.value as "" | "auto" | "manual");
+                  setOrdersPage(1);
+                }}
+                className="max-w-full h-9 px-2 rounded-xl theme-select text-sm cursor-pointer"
               >
-                <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent-1)]" />
-                <span>更多筛选</span>
-                {orderFilterSource !== "" && (
-                  <span className="px-1.5 py-0.5 rounded-full text-[10px] border border-[var(--accent-1)]/40 bg-[var(--accent-1)]/15 text-[var(--accent-1)]">
-                    已设 1 项
-                  </span>
-                )}
-              </button>
+                <option value="">全部来源</option>
+                <option value="auto">自动化下单</option>
+                <option value="manual">手动下单</option>
+              </select>
             </div>
-
-            {orderMoreFiltersOpen && (
-              <div className="pt-3 mt-2.5 border-t border-[var(--border-subtle)] flex items-center gap-3 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <label className="text-xs text-[var(--text-muted)] shrink-0">下单来源：</label>
-                  <select
-                    value={orderFilterSource}
-                    onChange={(e) => {
-                      setOrderFilterSource(e.target.value as "" | "auto" | "manual");
-                      setOrdersPage(1);
-                    }}
-                    className="px-3 py-1.5 rounded-xl theme-select text-xs cursor-pointer"
-                  >
-                    <option value="">全部来源</option>
-                    <option value="auto">自动化下单</option>
-                    <option value="manual">手动下单</option>
-                  </select>
-                </div>
-                {orderFilterSource !== "" && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOrderFilterSource("");
-                      setOrdersPage(1);
-                    }}
-                    className="text-xs text-[var(--text-muted)] hover:text-[var(--tone-rose-text)] cursor-pointer"
-                  >
-                    重置筛选
-                  </button>
-                )}
-              </div>
-            )}
-          </GlassCard>
+          </div>
 
           {/* Order Center List (Grouped by Material ID) */}
           {ordersLoading && orderGroups.length === 0 ? (
@@ -4089,50 +4018,9 @@ export function MaterialsLedgerPage() {
             </div>
           )}
 
-          {/* Orders Pagination (Always visible) */}
-          <GlassCard className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-            <div className="flex items-center gap-3 flex-wrap">
-              <span>
-                共 {ordersTotal} 个素材 · 第 {ordersPage} /{" "}
-                {Math.max(1, Math.ceil(ordersTotal / ordersPageSize))} 页
-              </span>
-              <select
-                value={ordersPageSize}
-                onChange={(e) => {
-                  setOrdersPageSize(Number(e.target.value));
-                  setOrdersPage(1);
-                }}
-                className="px-2 py-1 rounded-lg theme-select text-xs cursor-pointer"
-              >
-                <option value={10}>10 个/页</option>
-                <option value={20}>20 个/页</option>
-                <option value={50}>50 个/页</option>
-                <option value={100}>100 个/页</option>
-              </select>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={ordersPage <= 1}
-                onClick={() => setOrdersPage((p) => Math.max(1, p - 1))}
-                className="px-3 py-1 rounded-lg theme-btn-secondary disabled:opacity-40 cursor-pointer"
-              >
-                上一页
-              </button>
-              <button
-                type="button"
-                disabled={ordersPage >= Math.max(1, Math.ceil(ordersTotal / ordersPageSize))}
-                onClick={() =>
-                  setOrdersPage((p) =>
-                    Math.min(Math.max(1, Math.ceil(ordersTotal / ordersPageSize)), p + 1)
-                  )
-                }
-                className="px-3 py-1 rounded-lg theme-btn-secondary disabled:opacity-40 cursor-pointer"
-              >
-                下一页
-              </button>
-            </div>
-          </GlassCard>
+          <Pagination name="包装订单" showTotal page={ordersPage} pageSize={ordersPageSize}
+            total={ordersTotal} loading={ordersLoading}
+            onChange={(next, size) => { setOrdersPage(next); setOrdersPageSize(size); }} />
         </div>
       ) : null}
 
@@ -4279,22 +4167,9 @@ export function MaterialsLedgerPage() {
               </div>
             )}
 
-            <div className="flex justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setLookupOpen(false)}
-                className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={lookupPreviewLoading || !lookupAccountId}
-                className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-60 cursor-pointer"
-              >
-                {lookupPreviewLoading ? "查询视频信息中..." : "查询素材信息"}
-              </button>
-            </div>
+            <ModalFormActions onCancel={() => setLookupOpen(false)} submitDisabled={lookupPreviewLoading || !lookupAccountId}>
+              {lookupPreviewLoading ? "查询视频信息中..." : "查询素材信息"}
+            </ModalFormActions>
           </form>
         ) : (
           <div className="space-y-4">
@@ -4407,36 +4282,23 @@ export function MaterialsLedgerPage() {
               </div>
             )}
 
-            <div className="flex justify-between gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setLookupStep("input")}
-                disabled={lookupLoading}
-                className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-              >
+            <ModalActions>
+              <ModalButton className="mr-auto" onClick={() => setLookupStep("input")} disabled={lookupLoading}>
                 返回修改
-              </button>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setLookupOpen(false)}
-                  disabled={lookupLoading}
-                  className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleConfirmPreviewImport()}
-                  disabled={lookupLoading || lookupPreviewSelected.size === 0}
-                  className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-60 cursor-pointer"
-                >
-                  {lookupLoading
-                    ? "入库并获取短链中..."
-                    : `确认入库并获取短链 (${lookupPreviewSelected.size})`}
-                </button>
-              </div>
-            </div>
+              </ModalButton>
+              <ModalButton onClick={() => setLookupOpen(false)} disabled={lookupLoading}>
+                取消
+              </ModalButton>
+              <ModalButton
+                variant="primary"
+                onClick={() => void handleConfirmPreviewImport()}
+                disabled={lookupLoading || lookupPreviewSelected.size === 0}
+              >
+                {lookupLoading
+                  ? "入库并获取短链中..."
+                  : `确认入库并获取短链 (${lookupPreviewSelected.size})`}
+              </ModalButton>
+            </ModalActions>
           </div>
         )}
       </Modal>
@@ -4446,6 +4308,29 @@ export function MaterialsLedgerPage() {
         open={espModalOpen}
         onClose={() => setEspModalOpen(false)}
         title="从金牛视频库挑选导入"
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <ModalActions className="max-sm:ml-auto">
+              <ModalButton onClick={() => setEspModalOpen(false)}>
+                取消
+              </ModalButton>
+              <ModalButton
+                variant="primary"
+                onClick={() => void handleImportFromEsp()}
+                disabled={espImporting || espSelectedIds.size === 0}
+              >
+                {espImporting ? "导入同步中..." : `导入已选素材 (${espSelectedIds.size})`}
+              </ModalButton>
+            </ModalActions>
+            <Pagination name="金牛视频" inline showTotal scrollRef={espListRef}
+              page={espPage} pageSize={espPageSize} total={espTotal} loading={espLoading || !espAccountId}
+              onChange={(next, size) => {
+                setEspPage(next);
+                setEspPageSize(size);
+                void loadEspLibrary({ pageNum: next, pageSize: size });
+              }} />
+          </div>
+        }
         maxWidthClass="max-w-4xl"
       >
         <div className="space-y-4">
@@ -4594,7 +4479,7 @@ export function MaterialsLedgerPage() {
             </button>
           </div>
 
-          <div className="max-h-80 overflow-y-auto rounded-xl border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] bg-[var(--surface-inset)]">
+          <div ref={espListRef} className="max-h-80 overflow-y-auto rounded-xl border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] bg-[var(--surface-inset)]">
             {espLoading ? (
               <div className="py-12 text-center text-xs text-[var(--text-muted)]">
                 正在读取磁力金牛视频库...
@@ -4670,53 +4555,6 @@ export function MaterialsLedgerPage() {
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
-            <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
-              <span>共 {espTotal} 条 · 第 {espPage} 页</span>
-              <button
-                type="button"
-                disabled={espPage <= 1 || espLoading}
-                onClick={() => {
-                  const p = Math.max(1, espPage - 1);
-                  setEspPage(p);
-                  void loadEspLibrary({ pageNum: p });
-                }}
-                className="px-2.5 py-1 rounded-lg theme-btn-secondary disabled:opacity-40 cursor-pointer"
-              >
-                上一页
-              </button>
-              <button
-                type="button"
-                disabled={espPage * 20 >= espTotal || espLoading}
-                onClick={() => {
-                  const p = espPage + 1;
-                  setEspPage(p);
-                  void loadEspLibrary({ pageNum: p });
-                }}
-                className="px-2.5 py-1 rounded-lg theme-btn-secondary disabled:opacity-40 cursor-pointer"
-              >
-                下一页
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setEspModalOpen(false)}
-                className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleImportFromEsp()}
-                disabled={espImporting || espSelectedIds.size === 0}
-                className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-50 cursor-pointer"
-              >
-                {espImporting ? "导入同步中..." : `导入已选素材 (${espSelectedIds.size})`}
-              </button>
-            </div>
-          </div>
         </div>
       </Modal>
 
@@ -4787,22 +4625,9 @@ export function MaterialsLedgerPage() {
               ))}
             </select>
           </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setBatchMetaOpen(false)}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={savingBatchMeta}
-              className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-60 cursor-pointer"
-            >
-              {savingBatchMeta ? "保存中..." : "确认批量更新"}
-            </button>
-          </div>
+          <ModalFormActions onCancel={() => setBatchMetaOpen(false)} submitDisabled={savingBatchMeta}>
+            {savingBatchMeta ? "保存中..." : "确认批量更新"}
+          </ModalFormActions>
         </form>
       </Modal>
 
@@ -4843,24 +4668,14 @@ export function MaterialsLedgerPage() {
               ))}
             </div>
           </div>
-          <div className="flex justify-end gap-2.5">
-            <button
-              type="button"
-              disabled={deleting}
-              onClick={() => setDeleteTargets([])}
-              className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-            >
+          <ModalActions>
+            <ModalButton disabled={deleting} onClick={() => setDeleteTargets([])}>
               取消
-            </button>
-            <button
-              type="button"
-              disabled={deleting}
-              onClick={() => void handleConfirmDelete()}
-              className="px-5 py-2 rounded-xl border badge-rose text-sm font-semibold hover:brightness-105 disabled:opacity-60 cursor-pointer"
-            >
+            </ModalButton>
+            <ModalButton variant="danger" disabled={deleting} onClick={() => void handleConfirmDelete()}>
               {deleting ? "删除中..." : "确认删除"}
-            </button>
-          </div>
+            </ModalButton>
+          </ModalActions>
         </div>
       </Modal>
 
@@ -5596,28 +5411,18 @@ export function MaterialsLedgerPage() {
                   />
                   评论订单完成后自动回复预设评论
                 </label>
-                <div className="flex justify-end gap-2.5">
-                  <button
-                    type="button"
-                    disabled={submittingOrder}
-                    onClick={() => setPkgMaterial(null)}
-                    className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-                  >
+                <ModalActions className="ml-auto">
+                  <ModalButton disabled={submittingOrder} onClick={() => setPkgMaterial(null)}>
                     取消
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleSubmitOrder()}
-                    disabled={!canSubmitCombo}
-                    className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-50 cursor-pointer"
-                  >
+                  </ModalButton>
+                  <ModalButton variant="primary" onClick={() => void handleSubmitOrder()} disabled={!canSubmitCombo}>
                     {hasImageCommentChecked
                       ? "图评渠道暂未启用"
                       : submittingOrder
                       ? "提交中..."
                       : `确认下单 (${checkedMappings.length} 笔)`}
-                  </button>
-                </div>
+                  </ModalButton>
+                </ModalActions>
               </div>
             </div>
           );
@@ -6434,28 +6239,18 @@ export function MaterialsLedgerPage() {
                   />
                   评论订单完成后自动回复预设评论
                 </label>
-                <div className="flex justify-end gap-2.5">
-                  <button
-                    type="button"
-                    disabled={batchSubmitting}
-                    onClick={() => setBatchPkgOpen(false)}
-                    className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-                  >
+                <ModalActions className="ml-auto">
+                  <ModalButton disabled={batchSubmitting} onClick={() => setBatchPkgOpen(false)}>
                     取消
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleSubmitBatchOrder()}
-                    disabled={!canSubmitBatch}
-                    className="px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-50 cursor-pointer"
-                  >
+                  </ModalButton>
+                  <ModalButton variant="primary" onClick={() => void handleSubmitBatchOrder()} disabled={!canSubmitBatch}>
                     {hasBatchImageComment
                       ? "图评渠道暂未启用"
                       : batchSubmitting
                       ? `批量下单中（共 ${totalBatchOrders} 笔）...`
                       : `确认批量下单 (${totalBatchOrders} 笔)`}
-                  </button>
-                </div>
+                  </ModalButton>
+                </ModalActions>
               </div>
             </div>
           );
@@ -6478,24 +6273,15 @@ export function MaterialsLedgerPage() {
                 className="max-w-full max-h-[60vh] object-contain rounded-lg"
               />
             </div>
-            <div className="flex justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setLightboxImage(null)}
-                className="px-4 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer"
-              >
+            <ModalActions>
+              <ModalButton onClick={() => setLightboxImage(null)}>
                 关闭
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleDownloadImage(lightboxImage)}
-                disabled={downloadingImage}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl theme-btn-primary text-sm font-semibold disabled:opacity-50 cursor-pointer"
-              >
+              </ModalButton>
+              <ModalButton variant="primary" onClick={() => void handleDownloadImage(lightboxImage)} disabled={downloadingImage}>
                 <Download className="w-4 h-4" />
                 {downloadingImage ? "下载中..." : "下载配图"}
-              </button>
-            </div>
+              </ModalButton>
+            </ModalActions>
           </div>
         )}
       </Modal>
@@ -6595,28 +6381,25 @@ export function MaterialsLedgerPage() {
             })}
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
+          <ModalActions>
+            <ModalButton
               disabled={tagRecoverySubmitting || selectedRecoveryMatIds.length === 0}
               onClick={() => void handleConfirmTagRecovery(true)}
-              className="px-3.5 py-2 rounded-xl theme-btn-secondary cursor-pointer disabled:opacity-50"
             >
               忽略所选
-            </button>
-            <button
-              type="button"
+            </ModalButton>
+            <ModalButton
+              variant="primary"
               disabled={
                 tagRecoverySubmitting ||
                 selectedRecoveryMatIds.length === 0 ||
                 !pendingTagRecovery?.dsp_web_active
               }
               onClick={() => void handleConfirmTagRecovery(false)}
-              className="px-4 py-2 rounded-xl theme-btn-primary font-semibold cursor-pointer disabled:opacity-50"
             >
               {tagRecoverySubmitting ? "补跑中..." : "确认补打标"}
-            </button>
-          </div>
+            </ModalButton>
+          </ModalActions>
         </div>
       </Modal>
     </div>

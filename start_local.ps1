@@ -10,7 +10,7 @@ $BackendDir = Join-Path $RepoRoot "backend"
 $FrontendDir = Join-Path $RepoRoot "frontend"
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  跑红集团 · 快手运营综合工作台 - 本地一键启动脚本" -ForegroundColor Cyan
+Write-Host "  红脉工坊 · 剪辑与运营综合工作台 - 本地一键启动脚本" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 
 # 1. Check prerequisites

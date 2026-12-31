@@ -1,4 +1,4 @@
-# 红脉工坊交接 · 遮瑕液原料库与批量入库
+# 红擎交接 · 遮瑕液原料库与批量入库
 
 **接手智能裂变编辑口播时，先读[口播专项交接](remix-speech-handoff.md)。** 其中包含可直接复制的启动指令、已确认目标、待讨论问题和本机验收样例。下方启动指令用于原料库开发。
 
@@ -11,6 +11,7 @@
 | **已实现** | 第七阶段商品级查重、原料编号、多组检索、组合及子镜预览导出、已发布文件的批量入库。第八阶段单片局部换画面、对照预览、正式导出与计次。推荐段、一镜到底、街头采访和福利促销已接入[智能裂变](remix-studio.md#整段与局部共同匹配)，保留独立入口。 |
 | **本轮已接通** | 已入库普通单镜可由本地 ProPainter 批量补清洗并质检发布。保留整段与干净子镜分开取用。普通组合按依赖逐项切换，已就绪的干净原料支持检索、预览、下载和正式局部替换。 |
 | **直接导入原料** | 支持单条、多选和拖入。上传后自动切割、分组、本机处理并入库。入库记录按视频展示进度，可校对整片切点或重试失败项。 |
+| **开发批次暂停入库** | 对已切镜的指定原料调用 [clip_review_batch.hold](../../backend/app/services/clip_review_batch.py)，在同一事务中提交。入库记录显示「暂停入库」。逐条保存草稿、确认切点及后台重扫都会保留暂停状态。相同上传批次内所有暂停项的最新版本都确认后，才可在校对页手动选择「整批入库」。其他批次照常处理。 |
 | **清洗待开发** | 历史未入库范围补齐、保护范围与推荐人识别、质检深检、异常重修、变帧率及 HDR 验证。综合替换另见[裂变决策](remix-decisions.md)。 |
 | **未来扩展** | 陌生场景识别、多 SKU 专项识别、投放数据加权和局域网共享。重复度按最初原片时长计算，详见[裂变决策](remix-decisions.md)。 |
 
@@ -83,7 +84,7 @@
 
 ## 给新会话的启动指令
 
-> 继续开发红脉工坊。先读 `docs/clip-lab/library-decisions.md`、`library-handoff.md`、`replacement-handoff.md`、`recommendation-groups.md`、`data-and-api.md`，按 `DEVELOPMENT.md` 核对当前分支、迁移、工作区、本机服务、真实样本和任务状态。沿用原料库 Q1～Q119，按实际进度继续。优先让完整推荐段保留原声原字，内部普通单镜独立去字去音，人物讲解和一镜到底保留原版，未分类普通镜头去字暂留声。先做媒体版本、入库校验、历史补处理和隔离测试，再联调正式替换与批量生成。字幕擦除由原会话并行负责，只对接本地 ProPainter 队列和结果，禁止触发付费云任务。沿用现有架构，保留真实样本、原料 ID、编号、开发者标注和其他会话修改。完成后分别报告已验证结果、真实成品联调缺口和剩余工作。直接执行。
+> 继续开发红擎。先读 `docs/clip-lab/library-decisions.md`、`library-handoff.md`、`replacement-handoff.md`、`recommendation-groups.md`、`data-and-api.md`，按 `DEVELOPMENT.md` 核对当前分支、迁移、工作区、本机服务、真实样本和任务状态。沿用原料库 Q1～Q119，按实际进度继续。优先让完整推荐段保留原声原字，内部普通单镜独立去字去音，人物讲解和一镜到底保留原版，未分类普通镜头去字暂留声。先做媒体版本、入库校验、历史补处理和隔离测试，再联调正式替换与批量生成。字幕擦除由原会话并行负责，只对接本地 ProPainter 队列和结果，禁止触发付费云任务。沿用现有架构，保留真实样本、原料 ID、编号、开发者标注和其他会话修改。完成后分别报告已验证结果、真实成品联调缺口和剩余工作。直接执行。
 
 ## 第七阶段原料库样例
 
@@ -101,7 +102,7 @@
 
 ## 整段原片优先入库
 
-「一镜到底」「KOL/KOC推荐」「街头采访」「福利促销」已在镜头列表的「整段素材」中提供预览、原片段下载与单次整段替换导出。**入库时优先读取原片段，保留画面文字和原声**。四类整段均不依赖去字幕任务。推荐段内的动作和子镜仍可通过原片帧区间索引，整段只记一条。旧版 ProPainter 和火山试片仅供回看。
+「一镜到底」「KOL/KOC推荐」「街头采访」「福利促销」已在镜头列表的「整段素材」中提供预览、原片段下载与单次整段替换导出。**入库时优先读取原片段，保留画面文字和原声**。四类整段均不依赖去字幕任务。推荐段内的动作和子镜仍可通过原片帧区间索引，整段只记一条。历史试片仅供回看。
 
 - 用 [clip_originals.ranges](../../backend/app/services/clip_originals.py) 读取当前来源、修订对应的有效区间。来源归档和原帧区间是原始依据。按 `kind="originals"` 的任务快照 `result.segments` 可追溯当时选用的范围，`kind` 分别为 `one_take`、`kol`、`interview`、`promo`。修改标注后应重新核对有效区间，避免旧快照重新引入已排除的段。
 - `GET /api/v1/clip-lab/sources/{id}/originals` 列出当前商品的整段素材。核对 `source_id`、`version`、`start_frame`、`end_frame`、`kind` 和 `ready`。服务端用 `asset_path` 读取按原帧区间导出的 MP4。切点变化后只要原始边界仍有效，同一文件可复用。库中缺失的文件会在本机工作进程重启时补建。
@@ -119,20 +120,20 @@
 
 | 负责方 | 工作范围 |
 |---|---|
-| 独立会话 · 字幕擦除 | 负责本地 ProPainter、文字检测、掩膜、画面修复与发布结果。原会话维护 `clip_volcengine.py`、`clip_clean.py`、`CleanMonitor.tsx`、`VolcSettings.tsx`、`TrialPlayer.tsx`。历史试片代码保留。 |
+| 独立会话 · 字幕擦除 | 负责本地 ProPainter、文字检测、掩膜、画面修复与发布结果。工作台使用 `clip_clean.py`、`CleanMonitor.tsx` 和 `TrialPlayer.tsx`。历史试片代码保留。 |
 | 新会话 · 原料库与替换 | 负责分层取材、待处理范围、入库校验、分类和编号、匹配、预览、导出、综合与批量任务。复用现有服务，先在隔离测试中验证接口，保留既有独立入口。 |
 | 两边对接 | 建议共用来源、修订、原帧半开区间、媒体用途、版本、音轨策略、处理状态、质检结论与产物引用。先核对已有字段再补。批量导入安排本地处理，原料读取、匹配、导出和入库重试均不提交云任务。 |
 
-[《12.18.7》第 62 镜](http://127.0.0.1:15173/clip-lab/review/4?frame=4530) 已确认是「一镜到底」。历史火山任务 21 绑定 v5（修订主键 15），当前已确认版本为 v6（主键 38），两版切点一致。去字幕状态按修订查询，v5 的历史任务不会出现在 v6 的 `jobs` 里。开发模式下可从 `trial.reference` 同帧查看历史试片，详见 [RTX 4060 复测记录](DEVELOPMENT.md#rtx-4060-同帧复测)。`trial` 及其 `reference` 均不作为入库来源，第 62 镜使用保留字幕和原声的原片段。普通镜头的整片与组合继续使用隔离样片。**新会话不需要任何云端凭证即可开发。** 不要提交付费任务、修改密钥或恢复旧版对比入口。若后续更换服务，以成功任务的来源、区间、产物和状态为接入依据。
+[《12.18.7》第 62 镜](http://127.0.0.1:15173/clip-lab/review/4?frame=4530) 已确认是「一镜到底」。保留原片画面文字和原声。
 
 ### 普通镜头的去字幕成品如何读取
 
 **当前读取方式**　先看[清洗单镜发布记录](data-and-api.md#清洗单镜发布记录)。使用 `library_clean` 和 `clip_library_media`。完整推荐段及一镜到底始终走 `OriginalSegments`。干净子镜的无声文件不能反向拼成完整推荐。
 
-以下为开发期旧版 `mediakit` 消费协议，正式上线前按[移除清单](DEVELOPMENT.md#正式上线前移除-ai-mediakit)清理。旧版整片保留原声的约定不适用于新单镜。
+对校对页生成的去字幕成品，按以下步骤读取。
 
-1. 服务端从 [ClipJob 和 ClipRevision](../../backend/app/models/clip_lab.py) 读取 `kind="mediakit"`、`status="ready"` 的结果。核对 `job.source_id == revision.source_id`，用 `job.revision_id` 查对应修订，区分数据库主键和 `revision.version`。商品、品牌和原文件名取关联的 `ClipSource`。只读状态接口为 `GET /api/v1/clip-lab/sources/{id}/clean`，只列当前修订，响应不含存储路径。不要调用同路径的 POST 来触发入库。
-2. 读取 [process 返回值](../../backend/app/services/clip_volcengine.py) 的 `result.root`、`shot`、`engine`、`count`。根目录键只在服务端经 [media_path](../../backend/app/services/clip_lab_storage.py) 解析。任务执行中也会写入 `result`，仅有令牌或远端任务号时还没有成品。
+1. 从 [ClipJob 和 ClipRevision](../../backend/app/models/clip_lab.py) 读取同一来源和修订的 `propainter` 完成记录。历史成品仅按原有清单读取。
+2. 读取 [处理结果](../../backend/app/services/clip_clean.py) 的 `root`、`shot`、`engine` 和 `count`。在服务端解析目录并核对来源、时间和音轨。
 3. **整片**的 `shot` 为 `null`。核对 [package](../../backend/app/services/clip_clean.py) 写入的 `manifest.json` 中的来源、版本、切点与各段区间。分镜文件位于 `clips/<segment.file>`，例如 `clips/clip_00000003.mp4`。整组可按范围取带原声的 `clean.mp4`。无声代理 `preview.mp4` 仅用于预览。
 4. **单镜**的 `shot` 从 1 开始，目录中只有 `clean.mp4`，没有整片清单。用 `bounds = [0, *revision.cuts, source.stream_info["frame_count"]]` 得到 `[bounds[shot-1], bounds[shot])`。单镜文件从本地时间零开始，保留原片坐标用于追溯。尚缺成员时只入已有单镜，不能以带字幕的原片补齐整组。
 5. **排除误用**。旧 `kind="clean"` 为历史归档，`export` 是带原字幕的试导出，`CleanTrials` 是实验数据，`12.18.7-shot62-muted.mp4` 是历史试片输入。以上均不作为正式干净原料。
@@ -145,7 +146,7 @@
 
 ### 1. 先让同一份输入可重复入库
 
-- 用 [现有 FFmpeg 集成测试](../../backend/tests/test_clip_engine.py) 的 `test_mediakit_local_round_trip` 做样板。构造带音轨的成片、已保存切点和包含两镜的完整动作组。在临时数据库分别验证整片清单和单镜文件，不依赖真实账号、联网或某台机器的成片 ID。
+- 用 [现有 FFmpeg 集成测试](../../backend/tests/test_clip_engine.py) 的 `test_local_propainter_round_trip` 做样板。构造带音轨的成片、已保存切点和包含两镜的完整动作组。在临时数据库分别验证整片清单和单镜文件，不依赖真实账号、联网或某台机器的成片 ID。
 - 建议以 `clip_assets` 保存来源修订、种类、帧区间、名称快照和媒体引用（原片段或去字幕成品），以有序关系表记录组及成员，以 `clip_asset_actions` 建动作索引。单镜、同模特动作组、一镜到底、KOL/KOC 推荐段分别有可引用的身份。同一媒体尽量共享文件，动作文件夹通过索引实现。
 - 建议按商品、来源、修订、素材类型和精确区间确定唯一性，单独记录处理任务与文件。重复消费同一任务不能增加素材或重新发号。单镜先到、整片后到时复用已入库的同区间子镜，补齐组关系，不静默覆盖已有成品。切点变化后旧引用仍能回放，网页不展示剪辑版本。
 - 用后台任务处理批量入库。可先写可重复执行的本地服务，再接成功任务与历史补录。单条失败不回滚其他成功条目。任务重跑、服务重启与两个进程并发都应得到相同记录。不得反向触发擦除。
@@ -203,7 +204,7 @@
 
 - 在「剪辑工作台」增加 `/clip-lab/library`，延续现有主题、品牌商品选择和鉴权。页面按动作检索，默认折叠完整组，可展开预览和导出子镜。卡片优先显示动作短名、时长、来源成片文件名、裂变成片引用次数。原片校对页的动作分类继续隐藏。
 - 只统计成功生成的裂变成片中的实际引用。按输出和放置位置去重，原始爆款出现次数、浏览、预览、入库、试导出、下载和失败任务均不增加计数。裂变功能接通前新素材为 0。
-- 口播沿用 [shotScript.ts](../../frontend/src/components/clip-lab/shotScript.ts)。组内按时间合并，同一句跨镜只展示一次。无口播则留空，画面文案单独保留给未来「一镜到底」母版，不混入口播。
+- 口播沿用 [shotScript.ts](../../frontend/src/components/clip-lab/shotScript.ts)。一句跨镜时按重叠时长最长归属，平局归前镜。折叠组按原句索引合并。见[开发校对与补样](recommendation-groups.md#开发校对与补样)中的批次镜号、封面和整段保留规则。无口播则留空，画面文案单独保留给未来「一镜到底」母版，不混入口播。
 - 同品牌和商品授权范围内共享。后端对列表、检索、预览、下载逐一校验权限和商品状态，复用 `clip_lab:read`、`clip_lab:export` 等现有权限及品牌范围。避免通过搜索、计数、猜 ID 或媒体地址泄露其他品牌。新增接口建议放在 `/api/v1/clip-lab/assets` 下。
 
 ## 本机核对清单
@@ -238,7 +239,7 @@
 - 前端使用 React、TypeScript 与 Vite。入口见 [App.tsx](../../frontend/src/App.tsx)、[Layout.tsx](../../frontend/src/components/Layout.tsx)、[成片库](../../frontend/src/pages/ClipSourcesPage.tsx) 和 [API 客户端](../../frontend/src/lib/clipLab.ts)。若新增直达路径，检查 [登录后跳转](../../frontend/src/pages/LoginPage.tsx)。
 - 两个会话共用工作区时先检查 `git status -sb`。对 [后台任务](../../backend/app/clip_worker.py) 等共享文件做局部修改，逐项检查暂存差异，只提交本会话的修改。沿用早期拆片 Q81 本地阶段提交约定，不推送远端。
 
-在仓库根目录运行以下 PowerShell 命令回归。本次通过 109 项后端和 7 项前端测试，包含「爆款美好妆造」的替换检索与原料库。自动化测试中的火山接口使用模拟响应。构建输出放在独立目录，避免覆盖正在运行的站点。
+在仓库根目录运行以下 PowerShell 命令回归。本次通过 109 项后端和 7 项前端测试，包含「爆款美好妆造」的替换检索与原料库。构建输出放在独立目录，避免覆盖正在运行的站点。
 
 ```powershell
 git status -sb

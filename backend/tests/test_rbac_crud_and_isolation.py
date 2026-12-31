@@ -500,10 +500,10 @@ def test_user_profile_avatar_dismiss_reset_and_viewer_exemption(
     patch_res = client.patch(
         "/api/v1/auth/me",
         headers=u_headers,
-        json={"display_name": "红脉运营之星"},
+        json={"display_name": "红擎运营之星"},
     )
     assert patch_res.status_code == 200
-    assert patch_res.json()["display_name"] == "红脉运营之星"
+    assert patch_res.json()["display_name"] == "红擎运营之星"
 
     # 4. Avatar upload, serve, validation, delete
     png_bytes = (
