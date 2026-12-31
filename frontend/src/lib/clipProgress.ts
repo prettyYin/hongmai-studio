@@ -21,7 +21,7 @@ export function importProgress(rows: ImportState[]) {
   return {
     active: rows.filter(importActive).length,
     completed: rows.filter(row => row.stage === "catalog" && row.status === "ready").length,
-    failed: rows.filter(row => row.status === "failed" || row.status === "partial").length,
+    failed: rows.filter(row => row.status === "failed" || row.status === "partial" || row.status === "cancelled").length,
   };
 }
 

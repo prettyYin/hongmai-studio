@@ -552,3 +552,73 @@ def test_speech_alignment_monotonic_invariant():
     for a, b in zip(aligned, aligned[1:]):
         assert a["end_sec"] <= b["start_sec"] + 1e-6
     assert "".join(c["text"] for c in aligned).replace(" ", "") == "".join(c["text"] for c in cues).replace(" ", "")
+
+
+def test_import_history_shows_uploader_and_enforces_queued_only_owner_or_admin_cancel(tmp_path, monkeypatch):
+    ctx = _build_env(tmp_path, monkeypatch)
+    try:
+        # Owner (u_szt_ks) queued analyze job
+        s_queued = ClipSource(
+            brand_id=ctx.b_szt.id, spu_id=ctx.spu_szt.id, created_by=ctx.u_szt_ks.id,
+            original_name="owner_queued.mp4", content_sha256="a1" * 32, destination="material",
+            platform_code="kuaishou", size_bytes=1024, storage_key="Originals/oq.mp4", version=0,
+        )
+        # Owner processing analyze job
+        s_proc = ClipSource(
+            brand_id=ctx.b_szt.id, spu_id=ctx.spu_szt.id, created_by=ctx.u_szt_ks.id,
+            original_name="owner_proc.mp4", content_sha256="b2" * 32, destination="material",
+            platform_code="kuaishou", size_bytes=1024, storage_key="Originals/op.mp4", version=0,
+        )
+        # Another same-brand user (u_szt_dy) queued analyze job
+        s_other = ClipSource(
+            brand_id=ctx.b_szt.id, spu_id=ctx.spu_szt.id, created_by=ctx.u_szt_dy.id,
+            original_name="other_queued.mp4", content_sha256="c3" * 32, destination="material",
+            platform_code="douyin", size_bytes=1024, storage_key="Originals/xq.mp4", version=0,
+        )
+        ctx.db.add_all([s_queued, s_proc, s_other])
+        ctx.db.flush()
+        ctx.db.add_all([
+            ClipJob(source_id=s_queued.id, created_by=ctx.u_szt_ks.id, kind="analyze", status="queued", progress=0),
+            ClipJob(source_id=s_proc.id, created_by=ctx.u_szt_ks.id, kind="analyze", status="processing", progress=45),
+            ClipJob(source_id=s_other.id, created_by=ctx.u_szt_dy.id, kind="analyze", status="queued", progress=0),
+        ])
+        ctx.db.commit()
+
+        # 1. Owner sees uploader info & accurate can_cancel flags
+        r = ctx.client.get("/api/v1/clip-lab/assets/imports", params={"page": 1, "page_size": 20}, headers=ctx.h_szt_ks)
+        assert r.status_code == 200, r.text
+        by_name = {it["original_name"]: it for it in r.json()["items"]}
+        assert by_name["owner_queued.mp4"]["creator_name"] == (ctx.u_szt_ks.display_name or ctx.u_szt_ks.username)
+        assert by_name["owner_queued.mp4"]["created_at"]
+        assert by_name["owner_queued.mp4"]["can_cancel"] is True
+        assert by_name["owner_proc.mp4"]["can_cancel"] is False
+        assert by_name["other_queued.mp4"]["can_cancel"] is False
+
+        # 2. Non-owner non-admin cannot cancel colleague's queued job -> 403
+        assert ctx.client.post(f"/api/v1/clip-lab/assets/imports/{s_other.id}/cancel", headers=ctx.h_szt_ks).status_code == 403
+
+        # 3. Processing job cannot be cancelled -> 409
+        r_proc = ctx.client.post(f"/api/v1/clip-lab/assets/imports/{s_proc.id}/cancel", headers=ctx.h_szt_ks)
+        assert r_proc.status_code == 409
+
+        # 4. Owner cancels own queued job -> 200, status=cancelled, shows in failed tab
+        r_ok = ctx.client.post(f"/api/v1/clip-lab/assets/imports/{s_queued.id}/cancel", headers=ctx.h_szt_ks)
+        assert r_ok.status_code == 200, r_ok.text
+        assert r_ok.json()["cancelled"] is True
+        r_failed = ctx.client.get("/api/v1/clip-lab/assets/imports", params={"page": 1, "page_size": 20, "status_filter": "failed"}, headers=ctx.h_szt_ks)
+        assert r_failed.status_code == 200
+        failed_names = {it["original_name"]: it["status"] for it in r_failed.json()["items"]}
+        assert failed_names.get("owner_queued.mp4") == "cancelled"
+
+        # 5. Cancelled job can be retried back to queued
+        r_retry = ctx.client.post(f"/api/v1/clip-lab/sources/{s_queued.id}/reanalyze", headers=ctx.h_szt_ks)
+        assert r_retry.status_code == 200, r_retry.text
+        assert r_retry.json()["status"] == "queued"
+
+        # 6. Admin can cancel another user's queued job -> 200
+        r_adm = ctx.client.post(f"/api/v1/clip-lab/assets/imports/{s_other.id}/cancel", headers=ctx.h_admin)
+        assert r_adm.status_code == 200, r_adm.text
+        assert r_adm.json()["cancelled"] is True
+    finally:
+        ctx.app.dependency_overrides.clear()
+        ctx.db.close()

@@ -283,11 +283,11 @@ def detail(source_id: int, db: DB, user: Reader) -> ClipDetail:
 def retry(source_id: int, db: DB, user: Importer) -> ClipDetail:
     job = _one(db, user, source_id)[1]
     changed = db.execute(
-        update(ClipJob).where(ClipJob.id == job.id, ClipJob.status == "failed")
+        update(ClipJob).where(ClipJob.id == job.id, ClipJob.status.in_(("failed", "cancelled")))
         .values(status="queued", progress=0, error=None)
     )
     if not changed.rowcount:
-        raise HTTPException(409, "只能重试处理失败的任务")
+        raise HTTPException(409, "只能重试处理失败或已取消的任务")
     db.commit()
     return detail(source_id, db, user)
 
@@ -298,7 +298,7 @@ def reanalyze(source_id: int, db: DB, user: Importer) -> ClipDetail:
     source, job = _one(db, user, source_id)[:2]
     if job.status in ("queued", "processing"):
         return detail(source_id, db, user)
-    if job.status == "failed":
+    if job.status in ("failed", "cancelled"):
         db.execute(
             update(ClipJob)
             .where(ClipJob.id == job.id)

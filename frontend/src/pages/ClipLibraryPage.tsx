@@ -9,7 +9,7 @@ import { importActive as busy } from "@/lib/clipProgress";
 import { clipApi } from "@/lib/clipLab";
 import { useCatalogDelete } from "@/components/clip-lab/useCatalogDelete";
 import {
-  ChevronRight, Copy, Inbox, ListChecks, Play, Trash2, Upload, Users, X,
+  ChevronRight, Copy, Inbox, ListChecks, Play, Trash2, Upload, User, Users, X,
 } from "lucide-react";
 import { ClipHeader, clipButton as button, clipGrid, useClipBrands } from "@/components/clip-lab/ClipHeader";
 import { PersonaRosterModal } from "@/components/clip-lab/PersonaRosterModal";
@@ -29,8 +29,13 @@ const initial = { brand: null as number | null, spu: null as number | null, plat
   level: "", fw_class: "", sg_function: "", needs_review: false,
   replaceable_only: false, exclude_festival: false,
   source: undefined as number | undefined, name: "", search: "", page: 1 };
-const actionable = (row: LibraryImport) => ["pending", "failed", "partial"].includes(row.status);
+const actionable = (row: LibraryImport) => ["pending", "failed", "partial", "cancelled"].includes(row.status);
 type ImportStatusTab = "" | "active" | "pending" | "failed" | "ready";
+
+function shortUploadDate(iso?: string | null): string {
+  if (!iso) return "";
+  return iso.length >= 10 ? iso.slice(5, 10).replace("-", "/") : "";
+}
 
 function ImportStatus({ row }: { row: LibraryImport }) {
   if (row.stage === "analysis" && row.status === "processing") {
@@ -47,6 +52,9 @@ function ImportStatus({ row }: { row: LibraryImport }) {
   }
   if (row.status === "ready" && row.stage === "catalog") {
     return <span className="badge-emerald rounded-md px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap">已完成</span>;
+  }
+  if (row.status === "cancelled") {
+    return <span className="badge-slate rounded-md px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap">已取消</span>;
   }
   if (row.status === "failed" || row.status === "partial") {
     return <span className="badge-amber rounded-md px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap">
@@ -143,6 +151,7 @@ export function ClipLibraryPage() {
   const [refresh, setRefresh] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [cancellingSourceId, setCancellingSourceId] = useState<number | null>(null);
   const [deletingSourceId, setDeletingSourceId] = useState<number | null>(null);
   const { showToast } = useToast();
   const { can, user } = useAuth();
@@ -223,6 +232,15 @@ export function ClipLibraryPage() {
       reload();
     } catch (e) { showToast(e instanceof Error ? e.message : "提交失败", "error"); }
     finally { setRetrying(false); }
+  }
+  async function cancelImportRow(row: LibraryImport) {
+    setCancellingSourceId(row.source_id);
+    try {
+      await library.cancelImport(row.source_id);
+      showToast("已取消排队任务", "success");
+      reload();
+    } catch (e) { showToast(e instanceof Error ? e.message : "取消失败", "error"); }
+    finally { setCancellingSourceId(null); }
   }
   async function removeImportRow(row: LibraryImport) {
     if (!window.confirm(`确定移除「${row.original_name}」及其入库记录？`)) return;
@@ -320,7 +338,7 @@ export function ClipLibraryPage() {
           { key: "" as ImportStatusTab, label: "全部", count: history?.all_total ?? history?.total ?? 0, show: true },
           { key: "active" as ImportStatusTab, label: "处理中", count: history?.active ?? 0, show: !!(history?.active || importTab === "active") },
           { key: "pending" as ImportStatusTab, label: "待分析", count: history?.pending ?? 0, show: !!(history?.pending || importTab === "pending") },
-          { key: "failed" as ImportStatusTab, label: "失败", count: history?.failed ?? 0, show: !!(history?.failed || importTab === "failed") },
+          { key: "failed" as ImportStatusTab, label: "失败/取消", count: history?.failed ?? 0, show: !!(history?.failed || importTab === "failed") },
           { key: "ready" as ImportStatusTab, label: "已完成", count: history?.completed ?? 0, show: true },
         ]).filter(t => t.show).map(t => (
           <button key={t.key || "all"} type="button"
@@ -352,6 +370,13 @@ export function ClipLibraryPage() {
               <p className="truncate text-sm font-semibold" title={row.original_name}>{row.original_name}</p>
               <div className="flex flex-wrap items-center gap-2 text-xs theme-text-muted">
                 <ImportStatus row={row} />
+                {row.creator_name && (
+                  <span className="inline-flex items-center gap-1 theme-text-muted whitespace-nowrap">
+                    <User size={11} />
+                    {row.creator_name}
+                    {shortUploadDate(row.created_at) ? ` · ${shortUploadDate(row.created_at)}` : ""}
+                  </span>
+                )}
                 {row.stage === "catalog" && row.status === "ready" && (
                   <span className="tabular-nums">已入库 {row.count} 条素材</span>
                 )}
@@ -403,7 +428,14 @@ export function ClipLibraryPage() {
                   <Play size={11} fill="currentColor" /> 开始分析
                 </button>
               )}
-              {allowRetry && (row.status === "failed" || row.status === "partial") && (
+              {row.status === "queued" && row.can_cancel && (
+                <button type="button" disabled={cancellingSourceId === row.source_id}
+                  onClick={() => cancelImportRow(row)}
+                  className="theme-btn-secondary rounded-lg px-2.5 h-7 text-xs font-medium whitespace-nowrap disabled:opacity-50">
+                  取消排队
+                </button>
+              )}
+              {allowRetry && (row.status === "failed" || row.status === "partial" || row.status === "cancelled") && (
                 <button type="button" disabled={retrying} onClick={() => retry([row])}
                   className="theme-btn-secondary rounded-lg px-2.5 h-7 text-xs font-medium whitespace-nowrap disabled:opacity-50">
                   重试

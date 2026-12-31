@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, StrictInt
@@ -86,6 +87,10 @@ class LibraryImportItem(BaseModel):
     count: int
     progress: int
     errors: list[str]
+    created_by: int | None = None
+    creator_name: str = ""
+    created_at: datetime | None = None
+    can_cancel: bool = False
 
 
 class LibraryImportPage(BaseModel):

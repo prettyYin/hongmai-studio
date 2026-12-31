@@ -12,6 +12,7 @@ from sqlalchemy.orm import aliased
 
 from app.api.deps import DEMO_BRAND_CODE, apply_brand_scope, assert_brand_access, assert_not_pure_viewer
 from app.api.v1.clip_lab import DB, PRIVATE_MEDIA, Exporter, Importer, Reader, _check_removal, can_review
+from app.core.rbac import is_super_admin, user_has_permissions
 from app.models import (
     Brand,
     BrandSpu,
@@ -28,6 +29,7 @@ from app.models import (
     ClipRevision,
     ClipSource,
     ClipUpload,
+    User,
     utcnow_naive,
 )
 from app.schemas.clip_lab import ClipDelete
@@ -237,6 +239,12 @@ def browse(
     return LibraryPage(items=page_items, total=total)
 
 
+def _can_manage_import_cancel(user: User, source: ClipSource) -> bool:
+    if source.created_by == user.id:
+        return True
+    return is_super_admin(user) or user_has_permissions(user, ["rbac:update"])
+
+
 @router.get("/imports")
 def imports(
     user: Reader,
@@ -255,7 +263,7 @@ def imports(
         .group_by(ClipJob.source_id)
     )
     stmt = (
-        select(ClipSource, ClipJob, Import)
+        select(ClipSource, ClipJob, Import, User)
         .join(Brand, Brand.id == ClipSource.brand_id)
         .join(BrandSpu, and_(BrandSpu.id == ClipSource.spu_id, BrandSpu.brand_id == Brand.id))
         .outerjoin(ClipJob, and_(ClipJob.source_id == ClipSource.id, ClipJob.id.in_(latest_job_id)))
@@ -267,6 +275,7 @@ def imports(
             Import,
             and_(Import.source_id == ClipSource.id, Import.revision_id == ClipRevision.id),
         )
+        .outerjoin(User, User.id == ClipSource.created_by)
         .where(
             Brand.is_active.is_(True),
             BrandSpu.is_active.is_(True),
@@ -300,14 +309,14 @@ def imports(
     elif status_filter == "pending":
         filtered_stmt = stmt.where(status == "pending")
     elif status_filter == "failed":
-        filtered_stmt = stmt.where(status.in_(("partial", "failed")))
+        filtered_stmt = stmt.where(status.in_(("partial", "failed", "cancelled")))
     elif status_filter == "ready":
         filtered_stmt = stmt.where(status == "ready")
 
     size = page_size or 50
     order_rank = case(
         (status.in_(("processing", "queued")), 0),
-        (status.in_(("partial", "failed")), 1),
+        (status.in_(("partial", "failed", "cancelled")), 1),
         (status == "pending", 2),
         else_=3,
     )
@@ -316,8 +325,9 @@ def imports(
         .offset((page - 1) * size)
         .limit(size)
     )
+    has_import_perm = user_has_permissions(user, ["clip_lab:import"])
     items = []
-    for s, job, r in db.execute(rows):
+    for s, job, r, creator in db.execute(rows):
         migrated = (r is None and job.status == "failed" and "已迁移原片" in str(job.error or ""))
         row_status = "pending" if migrated else (r or job).status
         row_errors = (
@@ -325,6 +335,8 @@ def imports(
             if migrated
             else [display_error(msg) for msg in ((r.errors if r else [job.error]) or []) if msg]
         )
+        creator_name = (creator.display_name or creator.username) if creator else ""
+        can_cancel_row = bool(row_status == "queued" and has_import_perm and _can_manage_import_cancel(user, s))
         items.append(LibraryImportItem(
             id=(r or job).id,
             source_id=s.id,
@@ -335,6 +347,10 @@ def imports(
             original_name=s.original_name,
             count=r.count if r else 0,
             errors=row_errors,
+            created_by=s.created_by,
+            creator_name=creator_name,
+            created_at=s.created_at,
+            can_cancel=can_cancel_row,
         ))
     if page_size is None:
         return items
@@ -344,7 +360,7 @@ def imports(
             func.count(case((status == "ready", 1))),
             func.count(case((status.in_(("processing", "queued")), 1))),
             func.count(case((status == "pending", 1))),
-            func.count(case((status.in_(("partial", "failed")), 1))),
+            func.count(case((status.in_(("partial", "failed", "cancelled")), 1))),
         )
     ).one()
     filtered_total = all_total if not status_filter else db.execute(
@@ -359,6 +375,84 @@ def imports(
         pending=int(pending or 0),
         failed=int(failed or 0),
     )
+
+
+@router.post("/imports/{source_id}/cancel")
+def cancel_import(source_id: int, user: Importer, db: DB) -> dict:
+    src = db.scalar(
+        apply_brand_scope(
+            select(ClipSource).where(
+                ClipSource.id == source_id,
+                ClipSource.destination == "material",
+                ClipSource.deleted_at.is_(None),
+            ),
+            ClipSource.brand_id,
+            user,
+            None,
+            db,
+        )
+    )
+    if not src:
+        raise HTTPException(404, "入库记录不存在或无权操作")
+    if not _can_manage_import_cancel(user, src):
+        raise HTTPException(403, "仅上传人本人或管理员可取消排队中的入库任务")
+
+    latest_rev = db.scalar(
+        select(ClipRevision)
+        .where(ClipRevision.source_id == src.id, ClipRevision.version == src.version)
+        .limit(1)
+    )
+    imp = (
+        db.scalar(
+            select(Import)
+            .where(Import.source_id == src.id, Import.revision_id == latest_rev.id)
+            .limit(1)
+        )
+        if latest_rev is not None
+        else None
+    )
+    if imp is not None and imp.status in ("queued", "processing"):
+        if imp.status == "processing":
+            raise HTTPException(409, "任务已开始处理，无法取消")
+        updated = db.execute(
+            update(Import)
+            .where(Import.id == imp.id, Import.status == "queued")
+            .values(status="cancelled", lease_until=None, progress=0, errors=[])
+        )
+        if not updated.rowcount:
+            raise HTTPException(409, "任务已开始处理，无法取消")
+        db.execute(
+            update(ClipJob)
+            .where(
+                ClipJob.source_id == src.id,
+                ClipJob.revision_id == imp.revision_id,
+                ClipJob.kind == "catalog_v1",
+                ClipJob.status == "queued",
+            )
+            .values(status="cancelled", lease_until=None, progress=0, error=None)
+        )
+        db.commit()
+        return {"cancelled": True, "source_id": source_id}
+
+    job = db.scalar(
+        select(ClipJob)
+        .where(ClipJob.source_id == src.id, ClipJob.kind == "analyze")
+        .order_by(ClipJob.id.desc())
+        .limit(1)
+    )
+    if job is None:
+        raise HTTPException(404, "未找到可取消的入库任务")
+    updated = db.execute(
+        update(ClipJob)
+        .where(ClipJob.id == job.id, ClipJob.status == "queued")
+        .values(status="cancelled", lease_until=None, progress=0, error=None)
+    )
+    if not updated.rowcount:
+        if job.status == "processing":
+            raise HTTPException(409, "任务已开始处理，无法取消")
+        raise HTTPException(409, "仅支持取消排队中的任务")
+    db.commit()
+    return {"cancelled": True, "source_id": source_id}
 
 
 @router.delete("/imports/{source_id}")
@@ -414,7 +508,7 @@ def retry(payload: LibraryRetry, user: Importer, db: DB) -> dict[str, int]:
         raise HTTPException(404, "入库任务不存在或无权访问")
     queued = 0
     for imp, _source in rows:
-        if imp.status not in ("failed", "partial"):
+        if imp.status not in ("failed", "partial", "cancelled"):
             continue
         imp.status = "queued"
         imp.lease_until = None

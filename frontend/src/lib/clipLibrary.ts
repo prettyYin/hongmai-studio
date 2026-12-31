@@ -152,10 +152,14 @@ export interface LibraryImport {
   stage: "analysis" | "catalog";
   can_review: boolean;
   original_name: string;
-  status: "queued" | "processing" | "pending" | "failed" | "partial" | "ready" | "awaiting_review";
+  status: "queued" | "processing" | "pending" | "failed" | "partial" | "ready" | "awaiting_review" | "cancelled";
   count: number;
   progress: number;
   errors: string[];
+  created_by?: number | null;
+  creator_name?: string;
+  created_at?: string | null;
+  can_cancel?: boolean;
 }
 
 export interface LibraryImportPage extends PaginatedResponse<LibraryImport> {
@@ -188,6 +192,8 @@ export const library = {
     apiRequest<PaginatedResponse<Asset>>(base, { params, signal }),
   imports,
   retry: (ids: number[]) => api.post<{ queued: number }>(base + "/imports/retry", { ids }),
+  cancelImport: (source_id: number) =>
+    api.post<{ cancelled: boolean; source_id: number }>(base + "/imports/" + source_id + "/cancel", {}),
   deleteImport: (source_id: number) => api.delete<{ deleted: boolean; source_id: number }>(base + "/imports/" + source_id),
   detail: (item: Asset, search: string, signal: AbortSignal) =>
     apiRequest<AssetDetail>(base + "/" + item.id, { params: { search, segment: item.segment ?? undefined }, signal }),
