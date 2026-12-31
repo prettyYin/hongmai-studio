@@ -80,7 +80,7 @@ export async function apiRequest<T>(
 
   let body: BodyInit | undefined;
   if (options.body !== undefined) {
-    if (options.isFormData && options.body instanceof FormData) {
+    if (options.body instanceof FormData) {
       body = options.body;
     } else {
       headers["Content-Type"] = "application/json";

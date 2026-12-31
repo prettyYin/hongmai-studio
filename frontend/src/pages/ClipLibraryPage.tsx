@@ -21,6 +21,7 @@ import { ClipCardMetrics } from "@/components/clip-lab/ClipCardMetrics";
 import { AssetMedia, DownloadAsset, LibraryPlayer, duration } from "@/components/clip-lab/LibraryPlayer";
 import { library, type Asset, type LibraryImport, type LibraryImportPage } from "@/lib/clipLibrary";
 import { useClipPlatforms } from "@/lib/clipPlatforms";
+import { formatDateTime } from "@/lib/format";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import type { PaginatedResponse } from "@/types/api";
@@ -31,11 +32,6 @@ const initial = { brand: null as number | null, spu: null as number | null, plat
   source: undefined as number | undefined, name: "", search: "", page: 1 };
 const actionable = (row: LibraryImport) => ["pending", "failed", "partial", "cancelled"].includes(row.status);
 type ImportStatusTab = "" | "active" | "pending" | "failed" | "ready";
-
-function shortUploadDate(iso?: string | null): string {
-  if (!iso) return "";
-  return iso.length >= 10 ? iso.slice(5, 10).replace("-", "/") : "";
-}
 
 function ImportStatus({ row }: { row: LibraryImport }) {
   if (row.stage === "analysis" && row.status === "processing") {
@@ -371,10 +367,10 @@ export function ClipLibraryPage() {
               <div className="flex flex-wrap items-center gap-2 text-xs theme-text-muted">
                 <ImportStatus row={row} />
                 {row.creator_name && (
-                  <span className="inline-flex items-center gap-1 theme-text-muted whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1 theme-text-muted whitespace-nowrap tabular-nums">
                     <User size={11} />
                     {row.creator_name}
-                    {shortUploadDate(row.created_at) ? ` · ${shortUploadDate(row.created_at)}` : ""}
+                    {row.created_at ? ` · ${formatDateTime(row.created_at)}` : ""}
                   </span>
                 )}
                 {row.stage === "catalog" && row.status === "ready" && (

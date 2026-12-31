@@ -243,6 +243,7 @@ export const library = {
     return apiRequest<PortraitUploadResult>(base + "/personas/" + persona_id + "/portraits", {
       method: "POST",
       body: form,
+      isFormData: true,
     });
   },
   clearPersonaPortraits: (persona_id: number) =>
@@ -253,6 +254,7 @@ export const library = {
     return apiRequest<VoiceUploadResult>(base + "/personas/" + persona_id + "/voices", {
       method: "POST",
       body: form,
+      isFormData: true,
     });
   },
   clearPersonaVoices: (persona_id: number) =>

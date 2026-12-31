@@ -4,6 +4,7 @@ import { Modal, ModalCloseButton } from "@/components/Modal";
 import { UsageCount } from "./ClipCardMetrics";
 import type { useCatalogDelete } from "./useCatalogDelete";
 import { useToast } from "@/components/Toast";
+import { useClipPlayback } from "./useClipPlayback";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import { library, type Asset, type AssetDetail, type CrossVideoMatches, type Related, type V1AssetMeta } from "@/lib/clipLibrary";
@@ -94,8 +95,11 @@ function useAssetMedia(item: Asset, part: "preview" | "cover" | "playback", enab
 export function AssetMedia({ item, player = false, suspended = false, mediaEdition = "default" }: {
   item: Asset; player?: boolean; suspended?: boolean; mediaEdition?: "default" | "original";
 }) {
-  const { url, error, retry, fail } = useAssetMedia(item, player ? "playback" : "cover", true, mediaEdition);
+  const playback = useClipPlayback();
+  const { url } = useAssetMedia(item, "cover", !player, mediaEdition);
   const video = useRef<HTMLVideoElement>(null);
+  const [videoErr, setVideoErr] = useState("");
+  useEffect(() => { setVideoErr(""); }, [item.id, item.segment, mediaEdition]);
   useEffect(() => {
     const el = video.current;
     if (!suspended || !el || el.paused) return;
@@ -103,11 +107,23 @@ export function AssetMedia({ item, player = false, suspended = false, mediaEditi
     return () => { if (el.isConnected) void el.play().catch(() => {}); };
   }, [suspended]);
   if (player) {
-    if (error) return <button className="text-sm text-white/80 px-6" onClick={retry}>
-      {error} · 重新加载</button>;
-    return url ? <video ref={video} className="h-full w-full object-contain" controls autoPlay={!suspended} playsInline src={url}
-      onError={fail} /> :
-      <div className="flex items-center gap-2 text-white/75 text-sm"><LoaderCircle size={16} className="animate-spin" />正在载入原速预览</div>;
+    const qs = new URLSearchParams();
+    if (item.segment != null) qs.set("segment", String(item.segment));
+    if (mediaEdition === "original") qs.set("edition", "original");
+    const streamUrl = playback.base
+      ? `${playback.base}/assets/${item.id}${qs.toString() ? "?" + qs.toString() : ""}`
+      : "";
+    if (playback.error || videoErr) {
+      return <button className="text-sm text-white/80 px-6" onClick={() => { setVideoErr(""); playback.retry(); }}>
+        {playback.error || videoErr} · 重新加载</button>;
+    }
+    return streamUrl ? (
+      <video ref={video} key={streamUrl} className="h-full w-full object-contain"
+        controls autoPlay={!suspended} playsInline preload="auto" src={streamUrl}
+        onError={() => setVideoErr("无法播放该片段")} />
+    ) : (
+      <div className="flex items-center gap-2 text-white/75 text-sm"><LoaderCircle size={16} className="animate-spin" />正在准备预览</div>
+    );
   }
   return url ? <img alt="" className="absolute inset-0 size-full object-cover object-[center_40%] transition-transform duration-300 group-hover:scale-105" src={url} />
     : <Film className="text-white/50" aria-hidden />;

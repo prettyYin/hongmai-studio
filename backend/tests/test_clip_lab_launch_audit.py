@@ -622,3 +622,82 @@ def test_import_history_shows_uploader_and_enforces_queued_only_owner_or_admin_c
     finally:
         ctx.app.dependency_overrides.clear()
         ctx.db.close()
+
+
+def test_asset_playback_uses_fast_preview_and_playback_stream_supports_assets(tmp_path, monkeypatch):
+    from app.services import clip_library_media
+
+    ctx = _build_env(tmp_path, monkeypatch)
+    try:
+        s1, r1 = _make_ready_source(ctx.db, ctx.b_szt.id, ctx.spu_szt.id, ctx.u_szt_ks.id, "stream.mp4", "8" * 64)
+        a1 = _make_shot_asset(ctx.db, s1, r1, name="预览资产", start=0, end=90)
+        dummy_mp4 = tmp_path / "fast_prev.mp4"
+        dummy_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 64)
+        seen_modes: list[tuple[str, str]] = []
+
+        def _fake_render(_db, _asset, _source, mode, *, edition="default"):
+            seen_modes.append((mode, edition))
+            return dummy_mp4
+
+        monkeypatch.setattr(clip_library_media, "render", _fake_render)
+
+        # GET /playback uses preview mode (NOT export)
+        r_pb = ctx.client.get(f"/api/v1/clip-lab/assets/{a1.id}/playback", headers=ctx.h_szt_ks)
+        assert r_pb.status_code == 200
+        assert seen_modes[-1] == ("preview", "default")
+
+        # POST /exports stays lossless export mode
+        r_exp = ctx.client.post(f"/api/v1/clip-lab/assets/{a1.id}/exports", headers=ctx.h_szt_ks)
+        assert r_exp.status_code == 200
+        assert seen_modes[-1] == ("export", "default")
+
+        # Native Range streaming endpoint via playback cookie supports kind=assets
+        r_sess = ctx.client.get("/api/v1/clip-lab/playback/session", headers=ctx.h_szt_ks)
+        assert r_sess.status_code == 200
+        r_stream = ctx.client.get(
+            f"/api/v1/clip-lab/playback/{ctx.u_szt_ks.id}/assets/{a1.id}?edition=original",
+            headers={"Range": "bytes=0-15"},
+        )
+        assert r_stream.status_code == 206
+        assert len(r_stream.content) == 16
+        assert seen_modes[-1] == ("preview", "original")
+    finally:
+        ctx.app.dependency_overrides.clear()
+        ctx.db.close()
+
+
+def test_persona_portrait_upload_accepts_multipart_files(tmp_path, monkeypatch):
+    from app.models import ClipPersona
+    from app.services.v1_engine import persona_registry
+
+    ctx = _build_env(tmp_path, monkeypatch)
+    try:
+        persona = ClipPersona(
+            brand_id=ctx.b_szt.id, name="测试达人", persona_role="KOL",
+            face_embeddings=[], voice_embeddings=[], avatar_b64="", status="active",
+        )
+        ctx.db.add(persona)
+        ctx.db.commit()
+
+        captured: list[tuple[str, bytes]] = []
+
+        def _fake_upload(_db, pid, images):
+            captured.extend(images)
+            return {
+                "persona": {"id": pid, "name": persona.name},
+                "added_samples": len(images),
+                "results": [{"filename": fn, "ok": True, "reason": "ok"} for fn, _ in images],
+            }
+
+        monkeypatch.setattr(persona_registry, "upload_persona_portraits", _fake_upload)
+        r = ctx.client.post(
+            f"/api/v1/clip-lab/assets/personas/{persona.id}/portraits",
+            files=[("files", ("face.jpg", b"\xff\xd8\xff\xe0demo", "image/jpeg"))],
+            headers=ctx.h_szt_ks,
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["added_samples"] == 1
+        assert captured == [("face.jpg", b"\xff\xd8\xff\xe0demo")]
+    finally:
+        ctx.app.dependency_overrides.clear()
+        ctx.db.close()

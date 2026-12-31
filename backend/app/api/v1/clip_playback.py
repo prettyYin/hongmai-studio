@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
 from app.api.deps import load_active_user
-from app.api.v1 import clip_lab, clip_remix
+from app.api.v1 import clip_lab, clip_library, clip_remix
 from app.api.v1.clip_lab import DB, Reader
 from app.config import settings
 from app.core.rbac import user_has_permissions
@@ -42,7 +42,15 @@ def end_session(request: Request, response: Response):
 
 
 @router.get("/{user_id}/{kind}/{item_id}")
-def stream(user_id: int, kind: Literal["sources", "remixes"], item_id: int, request: Request, db: DB) -> FileResponse:
+def stream(
+    user_id: int,
+    kind: Literal["sources", "remixes", "assets"],
+    item_id: int,
+    request: Request,
+    db: DB,
+    edition: Literal["default", "original"] = "default",
+    segment: int | None = None,
+) -> FileResponse:
     try:
         claims = jwt.decode(request.cookies.get(COOKIE, ""), settings.JWT_SECRET_KEY,
                             algorithms=[settings.JWT_ALGORITHM], audience=AUDIENCE,
@@ -55,5 +63,7 @@ def stream(user_id: int, kind: Literal["sources", "remixes"], item_id: int, requ
     user = load_active_user(user_id, db)
     if not user_has_permissions(user, ("clip_lab:read",)):
         raise HTTPException(403, "无权预览视频")
+    if kind == "assets":
+        return clip_library.preview(item_id, user, db, segment=segment, edition=edition)
     preview = clip_lab.preview if kind == "sources" else clip_remix.preview
     return preview(item_id, db, user)

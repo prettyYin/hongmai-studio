@@ -218,6 +218,35 @@ def _combine(inputs, target, sound, preview):
                  "-bf", "0", "-movflags", "+faststart", str(target)])
 
 
+def _preview_source_for_original(orig_path: Path, work_key: str | None) -> Path:
+    if work_key:
+        cand = media_path(work_key) / "preview.mp4"
+        if cand.is_file() and cand.stat().st_size > 0:
+            return cand
+    return orig_path
+
+
+def _fast_preview_encode(
+    src_path: Path,
+    start_sec: float,
+    duration_sec: float,
+    target: Path,
+    *,
+    sound: bool,
+) -> None:
+    start_sec = max(0.0, float(start_sec))
+    duration_sec = max(0.1, float(duration_sec))
+    audio_args = ["-c:a", "aac", "-b:a", "128k", "-ac", "2"] if sound else ["-an"]
+    engine._run([
+        engine._tool("ffmpeg"), "-v", "error", "-nostdin", "-y",
+        "-ss", f"{start_sec:.3f}", "-i", str(src_path), "-t", f"{duration_sec:.3f}",
+        "-vf", "scale=720:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-threads:v", "4",
+        "-pix_fmt", "yuv420p", "-bf", "0", "-g", "48",
+        *audio_args, "-map_metadata", "-1", "-movflags", "+faststart", str(target),
+    ])
+
+
 def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str = "default") -> Path:
     """Resolve only the chosen asset. Cache paths never contain user-controlled names.
 
@@ -233,10 +262,12 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str 
         a, b = int(asset.start_frame), int(asset.end_frame)
         if not (0 <= a < b):
             raise ValueError("素材区间异常")
-        token = hashlib.sha256(json.dumps(["orig", asset.revision_id, orig_stamp, a, b]).encode()).hexdigest()[:24]
+        tag = "orig-fast-v2" if mode == "preview" else "orig"
+        token = hashlib.sha256(json.dumps([tag, asset.revision_id, orig_stamp, a, b]).encode()).hexdigest()[:24]
         ext = "jpg" if mode == "cover" else "mp4"
         dest = media_path(f"Cache/library/{asset.id}/{token}-{mode}-orig.{ext}")
         work = source.work_key
+        has_audio = bool((source.stream_info or {}).get("has_audio", True))
         db.commit()
         if dest.is_file() and dest.stat().st_size:
             return dest
@@ -261,8 +292,19 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str 
                     output.write_bytes(bytes(enc) if ok else raw_jpg)
                 else:
                     output.write_bytes(raw_jpg)
+            elif mode == "preview":
+                times = clock(info)
+                src_for_preview = _preview_source_for_original(orig_path, work)
+                start_sec = times[a] / 1000.0
+                dur_sec = max(0.1, (times[b] - times[a]) / 1000.0)
+                try:
+                    _fast_preview_encode(src_for_preview, start_sec, dur_sec, output, sound=has_audio)
+                    if not output.is_file() or not output.stat().st_size:
+                        raise ValueError("empty fast preview")
+                except (OSError, ValueError, engine.ClipEngineError):
+                    engine._encode(orig_path, info, a, b, output, preview=True)
             else:
-                engine._encode(orig_path, info, a, b, output, preview=mode == "preview")
+                engine._encode(orig_path, info, a, b, output, preview=False)
             if not output.is_file() or not output.stat().st_size:
                 raise ValueError("生成原声原画素材失败")
             if not dest.exists():
@@ -284,16 +326,17 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str 
         identity.append((mid, m.stamp, a, b))
     if not inputs:
         raise ValueError("暂无可用文件")
-    if mode == "export" and len(inputs) == 1:
+    asset_is_original = len(inputs) == 1 and files[asset.slices[0][0]].storage_key == source.storage_key
+    if len(inputs) == 1 and (mode == "export" or (mode == "preview" and not asset_is_original)):
         mid, a, b = asset.slices[0]
         if (a, b) == (files[mid].start_frame, files[mid].end_frame):
             return inputs[0][0]
-    asset_is_original = len(inputs) == 1 and files[asset.slices[0][0]].storage_key == source.storage_key
-    version = 2 if mode == "cover" else 1
+    version = 2 if mode == "cover" else (3 if mode == "preview" else 1)
     token = hashlib.sha256(json.dumps([version, asset.revision_id, identity]).encode()).hexdigest()[:24]
     ext = "jpg" if mode == "cover" else "mp4"
     dest = media_path(f"Cache/library/{asset.id}/{token}-{mode}.{ext}")
     slices, work = asset.slices, source.work_key
+    has_orig_audio = bool((source.stream_info or {}).get("has_audio", True))
     db.commit()
     if dest.is_file() and dest.stat().st_size:
         return dest
@@ -329,6 +372,35 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str 
                 engine._run([engine._tool("ffmpeg"), "-v", "error", "-nostdin", *engine._INPUT_OPTIONS,
                              "-i", str(path), "-an", "-vf", f"trim=start_frame={start},setpts=PTS-STARTPTS,"
                              "scale=360:360:force_original_aspect_ratio=decrease", "-frames:v", "1", str(output)])
+        elif mode == "preview":
+            if len(inputs) == 1 and asset_is_original:
+                path, start, end = inputs[0]
+                src_for_preview = _preview_source_for_original(path, work)
+                start_sec = times[start] / 1000.0
+                dur_sec = max(0.1, (times[end] - times[start]) / 1000.0)
+                try:
+                    _fast_preview_encode(src_for_preview, start_sec, dur_sec, output, sound=has_orig_audio)
+                    if not output.is_file() or not output.stat().st_size:
+                        raise ValueError("empty fast preview")
+                except (OSError, ValueError, engine.ClipEngineError):
+                    engine._encode(path, info, start, end, output, preview=True)
+            elif len(inputs) == 1:
+                path, start, end = inputs[0]
+                seg_info = _published_index(path, identity[0][1])
+                seg_times = clock(seg_info)
+                _fast_preview_encode(
+                    path,
+                    seg_times[start] / 1000.0,
+                    max(0.1, (seg_times[end] - seg_times[start]) / 1000.0),
+                    output,
+                    sound=bool(seg_info.get("has_audio")),
+                )
+            else:
+                tracks = {_published_index(path, stamp(path))["has_audio"] for path, _, _ in inputs}
+                if len(tracks) != 1:
+                    raise ValueError("组合不能混用原声和无声文件")
+                sound = tracks.pop()
+                _combine(inputs, output, sound, True)
         else:
             expected = [0.]
             for _, start, end in slices:
@@ -336,7 +408,7 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str 
                 expected.extend(t + offset for t in times[start + 1:end + 1])
             if len(inputs) == 1 and asset_is_original:
                 path, start, end = inputs[0]
-                engine._encode(path, info, start, end, output, preview=mode == "preview")
+                engine._encode(path, info, start, end, output, preview=False)
             else:
                 # A library shot can be silent even when the source and the parent KOL have audio.
                 tracks = {_published_index(path, stamp(path))["has_audio"] for path, _, _ in inputs}
@@ -346,9 +418,9 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str 
                 if len(inputs) == 1:
                     path, start, end = inputs[0]
                     engine._encode(path, _published_index(path, identity[0][1]), start, end, output,
-                                   preview=mode == "preview")
+                                   preview=False)
                 else:
-                    _combine(inputs, output, sound, mode == "preview")
+                    _combine(inputs, output, sound, False)
                 verify(output, expected, sound)
         if not output.is_file() or not output.stat().st_size:
             raise ValueError("生成素材失败")
