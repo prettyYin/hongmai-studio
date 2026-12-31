@@ -21,6 +21,48 @@ CONFIG_KEY = "clip_v1_ai_config"
 DEFAULT_ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 DEFAULT_ARK_VISION_MODEL = "doubao-seed-2-1-pro-260915"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_MEDIAKIT_ENDPOINT = "https://mediakit.cn-beijing.volces.com"
+
+
+@dataclass(frozen=True)
+class MediaKitConfig:
+    endpoint: str
+    api_key: str
+    source: str = "file"  # db | env | file
+
+    def public_view(self) -> dict:
+        return {
+            "mediakit_endpoint": self.endpoint,
+            "mediakit_configured": bool(self.api_key),
+            "mediakit_key_masked": mask_secret(self.api_key),
+            "mediakit_source": self.source,
+        }
+
+
+def get_mediakit_config() -> MediaKitConfig:
+    """Load Volcengine AI MediaKit credentials (never log or return raw key)."""
+    db_cfg = _load_db_override() or {}
+    db_key = _decrypt_key_if_needed(str(db_cfg.get("mediakit_api_key") or "").strip())
+    db_ep = str(db_cfg.get("mediakit_endpoint") or "").strip()
+    if db_key:
+        return MediaKitConfig(
+            endpoint=(db_ep or os.getenv("MEDIAKIT_ENDPOINT", DEFAULT_MEDIAKIT_ENDPOINT)).rstrip("/"),
+            api_key=db_key,
+            source="db",
+        )
+    env_key = os.getenv("MEDIAKIT_API_KEY", "").strip()
+    if env_key:
+        return MediaKitConfig(
+            endpoint=(db_ep or os.getenv("MEDIAKIT_ENDPOINT", DEFAULT_MEDIAKIT_ENDPOINT)).rstrip("/"),
+            api_key=env_key,
+            source="env",
+        )
+    file_key = _read_root_file("ai_mediakit.txt")
+    return MediaKitConfig(
+        endpoint=(db_ep or os.getenv("MEDIAKIT_ENDPOINT", DEFAULT_MEDIAKIT_ENDPOINT)).rstrip("/"),
+        api_key=file_key,
+        source="file",
+    )
 
 
 def mask_secret(value: str | None) -> str:
@@ -62,6 +104,7 @@ class AIConfig:
     source: str = "file"  # db | env | file
 
     def public_view(self) -> dict:
+        mk = get_mediakit_config().public_view()
         return {
             "provider": self.provider,
             "base_url": self.base_url,
@@ -70,6 +113,7 @@ class AIConfig:
             "api_key_masked": mask_secret(self.api_key),
             "timeout_seconds": self.timeout_seconds,
             "source": self.source,
+            **mk,
         }
 
 

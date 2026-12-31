@@ -107,7 +107,7 @@ def test_prescan_balance_paused_rule_resumes_immediately_on_recharge(
     assert "0 笔" not in body_text
     assert card["elements"][-2] == {"tag": "hr"}
     assert card["elements"][-1]["tag"] == "note"
-    assert card["elements"][-1]["elements"][0]["content"].startswith("红擎 · ")
+    assert card["elements"][-1]["elements"][0]["content"].startswith("红脉工坊 · ")
 
     # Simulate recharge to 200.00 -> next 60s tick should auto-resume and execute immediately
     monkeypatch.setattr(auto_pkg_svc, "_fetch_yunyeka_balance", lambda *_a, **_kw: Decimal("200.00"))
@@ -154,7 +154,7 @@ def test_unified_feishu_cards_across_live_session_and_manual_balance_alert(
         assert c["header"]["title"]["content"] == expected_title
         assert c["elements"][-2] == {"tag": "hr"}
         assert c["elements"][-1]["tag"] == "note"
-        assert c["elements"][-1]["elements"][0]["content"] == "红擎 · 2026-12-17 12:30:00"
+        assert c["elements"][-1]["elements"][0]["content"] == "红脉工坊 · 2026-12-17 12:30:00"
 
     grp = _setup_feishu_group(db_session, "统一卡片群")
     db_session.add_all(

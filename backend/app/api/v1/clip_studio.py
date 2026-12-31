@@ -385,7 +385,7 @@ def plan_source(source_id: int, data: Request, user: Reader, db: DB, result: int
 
 @router.post("/{source_id}/batches")
 def submit(source_id: int, data: Batch, user: Exporter, db: DB):
-    source, _, _, brand, product, _ = _one(db, user, source_id, ready=True)
+    source, _, _, brand, _, product, _ = _one(db, user, source_id, ready=True)
     if source.removed_at and not data.parent:
         raise HTTPException(409, "原片已从原片库删除")
     _require_script(db, source)
@@ -466,11 +466,11 @@ def submit(source_id: int, data: Batch, user: Exporter, db: DB):
 @router.get("/outputs")
 def outputs_list(user: Reader, db: DB, mine: bool | None = None, batch: str | None = None,
                  brand_id: int | None = None, spu_id: int | None = None, source_id: int | None = None,
-                 job_id: int | None = None):
+                 job_id: int | None = None, platform_code: str | None = None):
     admin = is_admin_or_super(user)
     scope = _sources(db, user, brand_id).with_only_columns(ClipSource.id, ClipSource.brand_id,
-                                                           ClipSource.spu_id).subquery()
-    stmt = (select(ClipOutput, ClipJob.status, ClipJob.progress, ClipJob.error, scope.c.brand_id, scope.c.spu_id)
+                                                           ClipSource.spu_id, ClipSource.platform_code).subquery()
+    stmt = (select(ClipOutput, ClipJob.status, ClipJob.progress, ClipJob.error, scope.c.brand_id, scope.c.spu_id, scope.c.platform_code)
             .join(ClipJob, ClipJob.id == ClipOutput.job_id).join(scope, scope.c.id == ClipOutput.source_id)
             .where(ClipOutput.deleted_at.is_(None)).order_by(ClipOutput.job_id.desc()))
     if not settings.CLIP_LAB_DEV:
@@ -485,6 +485,8 @@ def outputs_list(user: Reader, db: DB, mine: bool | None = None, batch: str | No
         stmt = stmt.where(scope.c.spu_id == spu_id)
     if job_id:
         stmt = stmt.where(ClipOutput.job_id == job_id)
+    if platform_code and platform_code.strip():
+        stmt = stmt.where(scope.c.platform_code == platform_code.strip().lower())
     items = []
     free = shutil.disk_usage(settings.CLIP_MEDIA_ROOT).free
     rows = db.execute(stmt).all()
@@ -492,11 +494,12 @@ def outputs_list(user: Reader, db: DB, mine: bool | None = None, batch: str | No
     visible_parents = set(db.scalars(select(ClipOutput.job_id).where(
         ClipOutput.job_id.in_(parents), ClipOutput.deleted_at.is_(None),
         ClipOutput.trial.is_(False) if not settings.CLIP_LAB_DEV else True))) if parents else set()
-    for out, status, progress, error, brand, product in rows:
+    for out, status, progress, error, brand, product, p_code in rows:
         d = out.details
         items.append(dict(id=out.job_id, batch=out.batch, source=out.source_id, parent=out.parent_id,
                           trial=out.trial, name=d["name"], filename=out.filename, author=d["author"],
                           user_id=out.user_id, brand_id=brand, spu_id=product, brand=d["brand"], product=d["product"],
+                          platform_code=p_code or "kuaishou",
                           time=out.submitted.isoformat(), repeat=d["repeat"]/d["total"],
                           seconds=d.get("seconds", d["total"]/d["scale"]), replaced=d["replaced"], status=status, progress=progress,
                           paused=status == "queued" and free < out.estimate, error=display_error(error),

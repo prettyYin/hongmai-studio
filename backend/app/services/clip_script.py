@@ -364,7 +364,10 @@ def _dictionary(path: Path | None, *, allow_silence=False):
 
 def _review_gaps(work, raw, lines, duration):
     """Retry short gaps between voiced phrases, with independent audio evidence per subtitle."""
-    from app.services import clip_local_speech as local, clip_transcript
+    try:
+        from app.services import clip_local_speech as local, clip_transcript
+    except ImportError:
+        return lines
 
     if not raw["separated"] or not local.sense_ready():
         return lines
@@ -486,10 +489,20 @@ def _projection(prediction, times, confirmed, glossary):
 def analyze(work: Path, times: list[float], has_audio: bool, progress, terms: Path | None = None,
             *, provisional=None):
     """Use the laboratory pipeline for both source types, keeping its raw evidence isolated."""
-    from app.services import clip_speech_pipeline, clip_local_speech
-    from app.services.clip_actions import publish
+    try:
+        from app.services import clip_speech_pipeline, clip_local_speech
+    except ImportError:
+        clip_speech_pipeline = None
+        clip_local_speech = None
+    publish = lambda *_a, **_k: None
 
-    if has_audio and (work / "index.json").is_file() and clip_local_speech.sense_ready():
+    if (
+        clip_speech_pipeline is not None
+        and clip_local_speech is not None
+        and has_audio
+        and (work / "index.json").is_file()
+        and clip_local_speech.sense_ready()
+    ):
         confirmed = _dictionary(work / "confirmed-lines.json", allow_silence=True)
         glossary = _dictionary(terms)
 

@@ -1,13 +1,37 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Download, Film, Layers, LoaderCircle, Play } from "lucide-react";
-import { Modal, ModalActions, ModalCloseButton } from "@/components/Modal";
+import { Modal, ModalCloseButton } from "@/components/Modal";
 import { UsageCount } from "./ClipCardMetrics";
 import type { useCatalogDelete } from "./useCatalogDelete";
 import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
-import { library, type Asset, type AssetDetail, type CrossVideoMatches, type Related } from "@/lib/clipLibrary";
-import { REPLACE_POLICY_META } from "@/lib/clipFramework";
+import { library, type Asset, type AssetDetail, type CrossVideoMatches, type Related, type V1AssetMeta } from "@/lib/clipLibrary";
+
+const GENERIC_PERSONA_RE = /通用|多位|多人|单人|女生|男生|素人|主讲|模特|博主|未知|路人|受访/;
+
+function levelLabel(level?: V1AssetMeta["level"]) {
+  if (level === "framework") return "整段框架";
+  if (level === "group") return "镜头组";
+  return "单个镜头";
+}
+
+function formatNamedPersona(meta?: V1AssetMeta | null) {
+  const persona = meta?.persona?.trim();
+  if (!persona) return null;
+  if (meta?.persona_role === "GENERIC" || meta?.persona_role === "UGC") return null;
+  if (GENERIC_PERSONA_RE.test(persona)) return null;
+  return `${persona}${meta?.persona_role_label ? `（${meta.persona_role_label}）` : ""}`;
+}
+
+function rowDisplayTitle(item: Asset, preferSummary: boolean) {
+  const summary = item.v1_meta?.visual_summary?.trim();
+  return preferSummary && summary ? summary : item.display_name;
+}
+
+function formatZone(zone?: string) {
+  return zone ? zone.replace(/\s*·\s*/g, " · ") : "";
+}
 
 const SetPreviewOpen = createContext<(open: boolean) => void>(() => {});
 
@@ -20,7 +44,9 @@ export function shotLabel(item: Pick<Asset, "first_shot" | "last_shot">) {
   return "第 " + item.first_shot + (item.first_shot === item.last_shot ? "" : "～" + item.last_shot) + " 镜";
 }
 
-export function DownloadAsset({ item, compact = false }: { item: Asset; compact?: boolean }) {
+export function DownloadAsset({ item, compact = false, mediaEdition = "default" }: {
+  item: Asset; compact?: boolean; mediaEdition?: "default" | "original";
+}) {
   const { can } = useAuth();
   const { showToast } = useToast();
   const [pending, setPending] = useState(false);
@@ -28,7 +54,7 @@ export function DownloadAsset({ item, compact = false }: { item: Asset; compact?
   if (item.kind === "fragment") return <span className="text-xs theme-text-muted">片段过短，仅供预览</span>;
   async function save() {
     setPending(true);
-    try { await library.download(item); }
+    try { await library.download(item, mediaEdition); }
     catch (e) { showToast(e instanceof Error ? e.message : "导出失败", "error"); }
     finally { setPending(false); }
   }
@@ -37,11 +63,11 @@ export function DownloadAsset({ item, compact = false }: { item: Asset; compact?
     className={"inline-flex items-center justify-center gap-1.5 shrink-0 rounded-xl h-9 text-sm disabled:opacity-50 " +
       (compact ? "theme-btn-secondary w-9" : "theme-btn-primary px-4")}>
     {pending ? <LoaderCircle size={15} className="animate-spin" /> : <Download size={15} />}
-    {!compact && (pending ? "导出中" : "导出 MP4")}
+    {!compact && (pending ? "导出中" : (mediaEdition === "original" ? "导出原声 MP4" : "导出 MP4"))}
   </button>;
 }
 
-function useAssetMedia(item: Asset, part: "preview" | "cover" | "playback", enabled = true) {
+function useAssetMedia(item: Asset, part: "preview" | "cover" | "playback", enabled = true, mediaEdition: "default" | "original" = "default") {
   const { can } = useAuth();
   const edition = part === "playback" && (item.kind === "fragment" || !can(PERMS.CLIP_LAB_EXPORT))
     ? "preview" : part;
@@ -54,21 +80,21 @@ function useAssetMedia(item: Asset, part: "preview" | "cover" | "playback", enab
     if (!enabled) return;
     const controller = new AbortController();
     let src = "";
-    library.media(item, edition, controller.signal).then(file => {
+    library.media(item, edition, controller.signal, mediaEdition).then(file => {
       if (!controller.signal.aborted) {
         src = URL.createObjectURL(file);
         setUrl(src);
       }
     }).catch(e => { if (!controller.signal.aborted) setError(e.message || "加载媒体失败"); });
     return () => { controller.abort(); if (src) URL.revokeObjectURL(src); };
-  }, [item.id, item.segment, item.original, edition, enabled, retry]);
+  }, [item.id, item.segment, item.original, edition, mediaEdition, enabled, retry]);
   return { url, error, retry: () => setRetry(n => n + 1), fail: () => setError("无法播放该片段") };
 }
 
-export function AssetMedia({ item, player = false, suspended = false }: {
-  item: Asset; player?: boolean; suspended?: boolean;
+export function AssetMedia({ item, player = false, suspended = false, mediaEdition = "default" }: {
+  item: Asset; player?: boolean; suspended?: boolean; mediaEdition?: "default" | "original";
 }) {
-  const { url, error, retry, fail } = useAssetMedia(item, player ? "playback" : "cover");
+  const { url, error, retry, fail } = useAssetMedia(item, player ? "playback" : "cover", true, mediaEdition);
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const el = video.current;
@@ -159,8 +185,8 @@ function Thumbnail({ item }: { item: Asset }) {
   </>;
 }
 
-function AssetRow({ item, select, matched, source = false }: {
-  item: Asset; select: (a: Asset) => void; matched?: boolean; source?: boolean;
+function AssetRow({ item, select, matched, source = false, preferSummary = false }: {
+  item: Asset; select: (a: Asset) => void; matched?: boolean; source?: boolean; preferSummary?: boolean;
 }) {
   return <div className="flex gap-3 items-center py-2.5 border-b border-[var(--border-subtle)] last:border-0">
     <Thumbnail item={item} />
@@ -169,7 +195,7 @@ function AssetRow({ item, select, matched, source = false }: {
       <span className="flex-1 min-w-0">
         <span className="block text-sm font-medium break-all">
           {matched && <span className="badge-emerald rounded px-1.5 py-0.5 mr-1.5 text-xs">匹配</span>}
-          {item.display_name}
+          {rowDisplayTitle(item, preferSummary)}
         </span>
         <span className="block text-xs theme-text-muted mt-1.5 tabular-nums">{item.has_children && "组合 · "}{duration(item)}</span>
         {source && <span className="block text-xs theme-text-muted truncate mt-1" title={item.original_name}>来源：{item.original_name}</span>}
@@ -221,44 +247,40 @@ function CrossMatches({ item, select }: { item: Asset; select: (a: Asset) => voi
     }).catch(() => {});
     return () => ctrl.abort();
   }, [item.id]);
-  if (!data) return null;
-  return <section className="space-y-2 mt-5 pt-3 border-t border-[var(--border-subtle)]">
-    <h3 className="font-semibold text-sm">跨成片可精准互换素材</h3>
-    {data.blocked_reason ? (
-      <p className="text-xs text-[var(--tone-rose-text)]">{data.blocked_reason}</p>
-    ) : (
-      <>
-        {data.exact_matches.length > 0 && (
-          <div className="space-y-1">
-            <div className="text-[11px] font-medium text-emerald-600">完全同指纹匹配（{data.exact_matches.length} 条）</div>
-            {data.exact_matches.map(({ item: cand }) => (
-              <AssetRow key={cand.id} item={cand} select={select} matched source />
-            ))}
-          </div>
-        )}
-        {data.semantic_matches.length > 0 && (
-          <div className="space-y-1 pt-1">
-            <div className="text-[11px] font-medium theme-text-muted">同部位语义兜底（{data.semantic_matches.length} 条）</div>
-            {data.semantic_matches.map(({ item: cand, score }) => (
-              <div key={cand.id}>
-                <div className="text-[10px] theme-text-muted tabular-nums">相似度 {Math.round(score * 100)}%</div>
-                <AssetRow item={cand} select={select} source />
-              </div>
-            ))}
-          </div>
-        )}
-        {!data.exact_matches.length && !data.semantic_matches.length && (
-          <p className="text-xs theme-text-muted">暂无其他成片中可互换的同类素材，继续拆解更多成片后会自动归集。</p>
-        )}
-      </>
-    )}
+  if (!data || data.blocked_reason) return null;
+  const allMatches = [...data.exact_matches, ...data.semantic_matches];
+  if (allMatches.length === 0) return null;
+  return <section className="space-y-1.5 mt-5 pt-4 border-t border-[var(--border-subtle)]">
+    <h3 className="flex items-center gap-2 font-semibold text-sm">
+      可互换同类素材
+      <span className="rounded-full bg-[var(--surface-inset)] px-2 py-0.5 text-[11px] font-semibold theme-text-muted tabular-nums">
+        {allMatches.length}
+      </span>
+    </h3>
+    {allMatches.map(({ item: cand }) => (
+      <AssetRow key={cand.id} item={cand} select={select} source />
+    ))}
   </section>;
 }
 
-function PlayerContent({ item, select, search }: { item: Asset; select: (a: Asset) => void; search: string }) {
+function PlayerContent({ item, select, search, deleteAction }: {
+  item: Asset; select: (a: Asset) => void; search: string; deleteAction?: React.ReactNode;
+}) {
   const [detail, setDetail] = useState<AssetDetail>();
   const [error, setError] = useState("");
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [mediaEdition, setMediaEdition] = useState<"default" | "original">("default");
+  const hasCleanEdition = !!item.v1_meta?.clean_edition;
+  const v1 = item.v1_meta;
+  const namedPersona = formatNamedPersona(v1);
+  const categoryParts = v1
+    ? [levelLabel(v1.level), v1.fw_class_label, v1.sg_function_label].filter(Boolean)
+    : Array.from(new Set([item.category, item.subtype, ...item.groups].filter((x): x is string => Boolean(x))));
+  const zoneText = formatZone(v1?.subject_zone_label);
+  const showAlerts = Boolean(v1?.has_festival_timing || v1?.is_aigc);
+  useEffect(() => {
+    setMediaEdition("default");
+  }, [item.id]);
   useEffect(() => {
     const ctrl = new AbortController();
     library.detail(item, search, ctrl.signal).then(data => {
@@ -267,98 +289,114 @@ function PlayerContent({ item, select, search }: { item: Asset; select: (a: Asse
     return () => ctrl.abort();
   }, [item, search]);
   return <SetPreviewOpen.Provider value={setPreviewOpen}>
-    <div className="grid gap-5 max-md:-mb-6 md:grid-cols-[minmax(240px,0.85fr)_minmax(300px,1fr)]">
-      <div className="rounded-2xl bg-black h-[42vh] md:h-[62vh] flex justify-center items-center overflow-hidden">
-        <AssetMedia item={item} player suspended={previewOpen} />
+    <div className="grid gap-5 max-md:-mb-2 md:grid-cols-[minmax(240px,0.85fr)_minmax(300px,1fr)]">
+      <div className="flex flex-col gap-2.5">
+        <div className="rounded-2xl bg-black h-[42vh] md:h-[58vh] flex justify-center items-center overflow-hidden">
+          <AssetMedia item={item} player suspended={previewOpen} mediaEdition={hasCleanEdition ? mediaEdition : "default"} />
+        </div>
+        {hasCleanEdition && (
+          <div className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--surface-inset)] p-1 text-xs">
+            <button type="button"
+              onClick={() => setMediaEdition("default")}
+              className={"flex-1 rounded-lg py-1.5 px-2.5 font-medium transition-colors " +
+                (mediaEdition === "default" ? "bg-[var(--surface)] text-emerald-600 shadow-sm" : "theme-text-muted hover:text-[var(--text-main)]")}>
+              干净无声版（已去字幕）
+            </button>
+            <button type="button"
+              onClick={() => setMediaEdition("original")}
+              className={"flex-1 rounded-lg py-1.5 px-2.5 font-medium transition-colors " +
+                (mediaEdition === "original" ? "bg-[var(--surface)] theme-text-accent shadow-sm" : "theme-text-muted hover:text-[var(--text-main)]")}>
+              回听原声原画
+            </button>
+          </div>
+        )}
       </div>
-      <div className="min-w-0 flex flex-col gap-3 md:h-[62vh]">
+      <div className="min-w-0 flex flex-col md:h-[62vh]">
         <div className="min-h-0 flex-1 md:overflow-y-auto md:pr-2">
           <div className="flex flex-wrap gap-3 justify-between items-center">
-            <span className="text-sm font-semibold tabular-nums">{duration(item)}</span>
-            <DownloadAsset item={item} />
+            <span className="text-base font-bold tabular-nums">{duration(item)}</span>
+            <DownloadAsset item={item} mediaEdition={hasCleanEdition ? mediaEdition : "default"} />
           </div>
-          <p className="mt-3 text-xs leading-relaxed theme-text-muted [overflow-wrap:anywhere] max-md:text-balance">来源：{item.original_name}</p>
-          {item.v1_meta && (
-            <div className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-3 space-y-2 text-xs">
-              <div className="flex flex-wrap gap-1.5 items-center">
-                <span className="badge-emerald px-2 py-0.5 rounded font-medium">
-                  {item.v1_meta.level === "framework" ? "L3 框架" : item.v1_meta.level === "group" ? "L2 镜头组" : "L1 单镜"}
-                </span>
-                {item.v1_meta.fw_class_label && <span className="badge-sky px-2 py-0.5 rounded">{item.v1_meta.fw_class_label}{item.v1_meta.fw_subform_label ? ` / ${item.v1_meta.fw_subform_label}` : ""}</span>}
-                {item.v1_meta.sg_function_label && <span className="badge-slate px-2 py-0.5 rounded">{item.v1_meta.sg_function_label}</span>}
-                {item.v1_meta.replace_policy && REPLACE_POLICY_META[item.v1_meta.replace_policy] && (
-                  <span className={"px-2 py-0.5 rounded border inline-flex items-center gap-1 " + REPLACE_POLICY_META[item.v1_meta.replace_policy].badge}>
-                    <span className={"size-1.5 rounded-full " + REPLACE_POLICY_META[item.v1_meta.replace_policy].dot} />
-                    {REPLACE_POLICY_META[item.v1_meta.replace_policy].label}
-                  </span>
-                )}
-                {typeof item.v1_meta.confidence === "number" && (
-                  <span className={"px-2 py-0.5 rounded border tabular-nums " + (item.v1_meta.needs_review ? "badge-amber" : "badge-emerald")}>
-                    置信度 {Math.round(item.v1_meta.confidence * 100)}%
-                  </span>
-                )}
+          <div className="mt-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-3.5 py-1 text-xs divide-y divide-[var(--border-subtle)]">
+            {categoryParts.length > 0 && (
+              <div className="flex items-baseline gap-3.5 py-2.5 leading-relaxed">
+                <span className="w-9 shrink-0 theme-text-muted">分类</span>
+                <span className="min-w-0 theme-text-main [overflow-wrap:anywhere]">{categoryParts.join(" · ")}</span>
               </div>
-              {item.v1_meta.slot_key && (
-                <div className="rounded-lg bg-[var(--surface)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] font-mono break-all">
-                  标准替换指纹：{item.v1_meta.sg_function_label} | {item.v1_meta.subject_zone_label} | {item.v1_meta.canonical_intent}
-                </div>
-              )}
-              <div className="flex flex-wrap gap-x-3 gap-y-1 theme-text-muted">
-                {item.v1_meta.persona && <span>人设：{item.v1_meta.persona}{item.v1_meta.persona_role_label ? `（${item.v1_meta.persona_role_label}）` : ""}</span>}
-                {item.v1_meta.audio_mode_label && <span>音轨：{item.v1_meta.audio_mode_label}</span>}
-                {item.v1_meta.has_festival_timing && <span className="text-orange-600 font-medium">节日时效：{item.v1_meta.festival_tag || "大促节点"}</span>}
-                {item.v1_meta.context_dependent && <span className="text-amber-600">依赖前文语境</span>}
-                {item.v1_meta.is_aigc && <span className="text-amber-600">含 AIGC</span>}
-                {item.v1_meta.trimmable_label && <span>裁剪：{item.v1_meta.trimmable_label}</span>}
+            )}
+            {zoneText && (
+              <div className="flex items-baseline gap-3.5 py-2.5 leading-relaxed">
+                <span className="w-9 shrink-0 theme-text-muted">部位</span>
+                <span className="min-w-0 theme-text-main [overflow-wrap:anywhere]">{zoneText}</span>
               </div>
-              {item.v1_meta.action_tags && item.v1_meta.action_tags.length > 0 && (
-                <div className="flex flex-wrap gap-1 pt-1">
-                  {item.v1_meta.action_tags.map(tag => (
-                    <span key={tag} className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface)]">{tag}</span>
-                  ))}
-                </div>
-              )}
-              {item.v1_meta.visual_summary && <p className="theme-text-main leading-relaxed">{item.v1_meta.visual_summary}</p>}
-              {item.v1_meta.doubts && item.v1_meta.doubts.length > 0 && (
-                <p className="text-[var(--tone-amber-text)]">复核提示：{item.v1_meta.doubts.join("；")}</p>
-              )}
-              {item.v1_meta.semantic_markers && item.v1_meta.semantic_markers.length > 0 && (
-                <div className="pt-1 border-t border-[var(--border-subtle)] space-y-1">
-                  <div className="font-medium theme-text-main">长镜软转折点</div>
-                  {item.v1_meta.semantic_markers.map((mk, idx) => (
-                    <div key={idx} className="theme-text-muted tabular-nums">
-                      {mk.time_sec.toFixed(2)}s · {mk.desc}
-                    </div>
-                  ))}
-                </div>
-              )}
+            )}
+            {namedPersona && (
+              <div className="flex items-baseline gap-3.5 py-2.5 leading-relaxed">
+                <span className="w-9 shrink-0 theme-text-muted">人物</span>
+                <span className="min-w-0 theme-text-main [overflow-wrap:anywhere]">{namedPersona}</span>
+              </div>
+            )}
+            <div className="flex items-baseline gap-3.5 py-2.5 leading-relaxed">
+              <span className="w-9 shrink-0 theme-text-muted">来源</span>
+              <span className="min-w-0 theme-text-main [overflow-wrap:anywhere]">{item.original_name}</span>
             </div>
-          )}
-          {!item.v1_meta && item.groups.length > 0 && <div className="flex flex-wrap gap-2 text-xs mt-3">
-            {item.groups.map(group => <span key={group} className="badge-slate px-2 py-1 rounded-lg">{group}</span>)}
-          </div>}
+            {showAlerts && (
+              <div className="flex items-center gap-3.5 py-2.5 leading-relaxed">
+                <span className="w-9 shrink-0 theme-text-muted">提醒</span>
+                <div className="flex flex-wrap gap-1.5 min-w-0">
+                  {v1?.has_festival_timing && (
+                    <span className="badge-amber rounded-md px-2 py-0.5 font-medium">
+                      节日时效 · {v1.festival_tag || "大促节点"}
+                    </span>
+                  )}
+                  {v1?.is_aigc && (
+                    <span className="badge-amber rounded-md px-2 py-0.5 font-medium">含 AIGC</span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
           {error && <p className="text-sm theme-text-muted mt-4">{error}</p>}
           {detail && detail.segments.length > 0 && <section className="mt-5">
             <h3 className="text-sm font-semibold">可独立使用的动作</h3>
             {detail.segments.map(part => <AssetRow key={part.segment} item={part} select={select} />)}
           </section>}
           {detail && detail.children.length > 0 && <section className="mt-5">
-            <h3 className="text-sm font-semibold">组合内容</h3>
-            {detail.children.map(child => <AssetRow key={child.id} item={child} select={select}
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              包含镜头
+              <span className="rounded-full bg-[var(--surface-inset)] px-2 py-0.5 text-[11px] font-semibold theme-text-muted tabular-nums">
+                {detail.children.length}
+              </span>
+            </h3>
+            {detail.children.map(child => <AssetRow key={child.id} item={child} select={select} preferSummary
               matched={detail.matched_children.includes(child.id)} />)}
           </section>}
-          {item.v1_meta && <CrossMatches item={item} select={select} />}
+          {detail && (detail.visual_variants?.length ?? 0) > 0 && <section className="space-y-1.5 mt-5 pt-4 border-t border-[var(--border-subtle)]">
+            <h3 className="flex items-center gap-2 font-semibold text-sm">
+              同画面不同时长版本
+              <span className="rounded-full bg-[var(--surface-inset)] px-2 py-0.5 text-[11px] font-semibold theme-text-muted tabular-nums">
+                {detail.visual_variants!.length}
+              </span>
+            </h3>
+            {detail.visual_variants!.map(variant => (
+              <AssetRow key={variant.id} item={variant} select={select} source />
+            ))}
+          </section>}
+          {v1 && <CrossMatches item={item} select={select} />}
           {item.portrait && <Relatives item={item} select={select} />}
         </div>
-        <div className="flex items-center gap-3 pt-3 border-t border-[var(--border-subtle)] max-md:sticky max-md:-bottom-6 max-md:z-20 max-md:pb-6 max-md:bg-[var(--modal-bg)]">
-          {detail?.parent && <button type="button" title={detail.parent.display_name}
-            className="inline-flex items-center gap-1.5 min-w-0 text-sm theme-text-accent hover:underline"
-            onClick={() => select(detail.parent!)}>
-            <Layers className="shrink-0" size={15} />
-            {item.segment == null ? "查看所属组合" : "查看完整单镜"}
-          </button>}
-          <UsageCount count={detail?.item.usage_count ?? item.usage_count} />
-        </div>
+      </div>
+    </div>
+    <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-4 max-md:sticky max-md:-bottom-6 max-md:z-20 max-md:pb-6 max-md:bg-[var(--modal-bg)]">
+      {detail?.parent && <button type="button" title={detail.parent.display_name}
+        className="inline-flex items-center gap-1.5 min-w-0 text-sm theme-text-accent hover:underline"
+        onClick={() => select(detail.parent!)}>
+        <Layers className="shrink-0" size={15} />
+        {item.segment == null ? "查看所属组合" : "查看完整单镜"}
+      </button>}
+      <div className="ml-auto flex items-center gap-4">
+        <UsageCount count={detail?.item.usage_count ?? item.usage_count} />
+        {deleteAction}
       </div>
     </div>
   </SetPreviewOpen.Provider>;
@@ -368,13 +406,11 @@ export function LibraryPlayer({ initial, search, close, remove }: { initial: Ass
   remove: ReturnType<typeof useCatalogDelete>["single"] }) {
   const [history, setHistory] = useState([initial]);
   const item = history[history.length - 1];
-  return <Modal open onClose={close} title={item.display_name} subtitle={[item.category, item.subtype, item.person].filter(v => v && v !== item.display_name).join(" · ")}
-    maxWidthClass="max-w-4xl">
+  return <Modal open onClose={close} title={item.display_name} maxWidthClass="max-w-4xl">
     {history.length > 1 && <button className="theme-text-accent inline-flex gap-1 items-center text-sm mb-3"
       onClick={() => setHistory(h => h.slice(0, -1))}><ArrowLeft size={15} />返回上一条</button>}
-    <PlayerContent key={item.id + "/" + item.segment} item={item} search={search} select={next => setHistory(h => [...h, next])} />
-    <ModalActions className="mt-4 max-md:mt-8 empty:hidden">
-      {item.segment == null && remove(item)}
-    </ModalActions>
+    <PlayerContent key={item.id + "/" + item.segment} item={item} search={search}
+      select={next => setHistory(h => [...h, next])}
+      deleteAction={item.segment == null ? remove(item) : null} />
   </Modal>;
 }

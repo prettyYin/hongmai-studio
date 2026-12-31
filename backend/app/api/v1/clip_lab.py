@@ -33,7 +33,7 @@ from app.schemas.clip_lab import (
     ClipUploaded, ClipUploadIn, ClipUploadOut,
 )
 from app.services import clip_originals as originals, clip_review_batch, clip_clean
-from app.services.v1_engine import ai_config, model_adapter, taxonomy as v1_taxonomy
+from app.services.v1_engine import ai_config, mediakit_client, model_adapter, taxonomy as v1_taxonomy
 
 MIN_SECONDS = 3
 def reused(*_args, **_kwargs):
@@ -78,11 +78,27 @@ def _upload(db: Session, user: User, upload_id: int) -> ClipUpload:
     return item
 
 
+def _resolve_upload_platform(user: User, requested: str | None) -> str:
+    if requested and requested.strip():
+        return requested.strip().lower()
+    active_platforms = sorted(
+        (
+            p for p in (getattr(user, "platforms", None) or [])
+            if p.is_active and getattr(p, "deleted_at", None) is None
+        ),
+        key=lambda p: (p.sort_order, p.id),
+    )
+    if active_platforms:
+        return active_platforms[0].code.lower()
+    return "kuaishou"
+
+
 @router.post("/uploads")
 def begin_upload(payload: ClipUploadIn, user: Importer, db: DB) -> ClipUploadOut:
     _check_product(db, user, payload.brand_id, payload.spu_id)
     item = ClipUpload(
         destination=payload.destination,
+        platform_code=_resolve_upload_platform(user, payload.platform_code),
         brand_id=payload.brand_id, spu_id=payload.spu_id, created_by=user.id,
         original_name=payload.filename, batch_id=payload.batch_id,
         size_bytes=payload.size_bytes, upload_key=uuid4().hex,
@@ -117,7 +133,7 @@ def _sources(db: Session, user: User, brand_id: int | None = None):
         .group_by(ClipJob.source_id)
     )
     stmt = (
-        select(ClipSource, ClipJob, ClipRevision, Brand.name, BrandSpu.name, User.display_name)
+        select(ClipSource, ClipJob, ClipRevision, Brand.name, Brand.accent_color, BrandSpu.name, User.display_name)
         .join(Brand, ClipSource.brand_id == Brand.id)
         .join(BrandSpu, and_(BrandSpu.id == ClipSource.spu_id, BrandSpu.brand_id == Brand.id))
         .join(User, ClipSource.created_by == User.id)
@@ -141,10 +157,11 @@ def _one(db: Session, user: User, source_id: int, *, ready: bool = False):
 
 
 def _summary(row, user) -> ClipSourceOut:
-    source, job, revision, brand_name, spu_name, creator_name = row
+    source, job, revision, brand_name, brand_color, spu_name, creator_name = row
     return ClipSourceOut(
         id=source.id, brand_id=source.brand_id, spu_id=source.spu_id,
-        brand_name=brand_name, spu_name=spu_name, creator_name=creator_name,
+        brand_name=brand_name, brand_color=brand_color, spu_name=spu_name, creator_name=creator_name,
+        platform_code=(getattr(source, "platform_code", None) or "kuaishou"),
         created_by=source.created_by, created_at=source.created_at.replace(tzinfo=timezone.utc),
         original_name=source.original_name, size_bytes=source.size_bytes,
         cover_version=source.version,
@@ -182,12 +199,15 @@ def sources(
     db: DB, user: Reader, page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
     brand_id: int | None = None, spu_id: int | None = None, search: str | None = None,
+    platform_code: str | None = None,
     status: ClipStatus | None = None, batch_id: str | None = None, created_by: int | None = None,
     date_from: date | None = None, date_to: date | None = None,
 ) -> ClipList:
     stmt = _sources(db, user, brand_id).where(ClipSource.removed_at.is_(None), ClipSource.destination != "material")
     if spu_id is not None:
         stmt = stmt.where(ClipSource.spu_id == spu_id)
+    if platform_code and platform_code.strip():
+        stmt = stmt.where(ClipSource.platform_code == platform_code.strip().lower())
     if search and search.strip():
         stmt = stmt.where(ClipSource.original_name.icontains(search.strip(), autoescape=True))
     if status:
@@ -350,6 +370,16 @@ def test_ai_config(payload: dict | None, user: Reader) -> dict:
         cfg = current
     try:
         return model_adapter.build_adapter(cfg).test_connection()
+    except Exception as exc:
+        raise HTTPException(502, str(exc)[:400]) from exc
+
+
+@router.post("/ai-config/test-mediakit")
+def test_mediakit_config(user: Reader) -> dict:
+    if not is_admin_or_super(user):
+        raise HTTPException(403, "仅管理员可测试 AI MediaKit 连接")
+    try:
+        return mediakit_client.MediaKitClient().test_connection()
     except Exception as exc:
         raise HTTPException(502, str(exc)[:400]) from exc
 

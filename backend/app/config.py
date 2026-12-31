@@ -120,9 +120,9 @@ class Settings(BaseSettings):
     CLIP_MEDIA_ROOT: str = str(BACKEND_DIR / "data" / "clip-media")
     CLIP_LAB_DEV: bool = False
     CLIP_RECOMMENDATIONS: bool = False
-    CLIP_FRAMEWORKS: bool = False
-    CLIP_FRAMEWORK_SUGGESTIONS: bool = False
-    CLIP_SCRIPTS: bool = False
+    CLIP_FRAMEWORKS: bool = True
+    CLIP_FRAMEWORK_SUGGESTIONS: bool = True
+    CLIP_SCRIPTS: bool = True
     CLIP_CLEAN: bool = True
 
     FERNET_KEY: str = ""

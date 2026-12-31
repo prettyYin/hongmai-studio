@@ -42,6 +42,11 @@ export interface V1AssetMeta {
   needs_review?: boolean;
   reasons?: string[];
   doubts?: string[];
+  clean_edition?: boolean;
+  subtitle_erased?: boolean;
+  audio_muted?: boolean;
+  clean_engine?: string;
+  has_original_audio_preview?: boolean;
 }
 
 export interface Asset {
@@ -49,6 +54,7 @@ export interface Asset {
   id: number;
   source_id: number;
   original_name: string;
+  platform_code?: string;
   kind: "framework" | "group" | "shot" | "kol" | "one_take" | "interview" | "promo" | "demo" | "part" | "fragment";
   original: boolean;
   display_name: string;
@@ -67,6 +73,9 @@ export interface Asset {
   groups: string[];
   segment: number | null;
   v1_meta?: V1AssetMeta | null;
+  visual_group_id?: string | null;
+  variant_count?: number;
+  variant_durations_ms?: number[];
 }
 
 export interface AssetDetail {
@@ -77,6 +86,7 @@ export interface AssetDetail {
   matched_children: number[];
   parent: Asset | null;
   boundaries_ms: number[];
+  visual_variants?: Asset[];
 }
 
 export interface Related {
@@ -97,6 +107,37 @@ export interface IntentTerm {
   usage_count: number;
 }
 
+export interface PersonaItem {
+  id: number;
+  brand_id: number;
+  name: string;
+  persona_role: "CELEBRITY" | "KOL" | "KOC" | "UGC" | "EXPERT" | "GENERIC";
+  persona_role_label: string;
+  sample_count: number;
+  max_samples: number;
+  voice_count?: number;
+  max_voice_samples?: number;
+  voice_engine?: string;
+  embedding_dim?: number;
+  face_engine?: string;
+  avatar_b64: string;
+  status: "active" | "expired";
+  usage_count: number;
+  added_samples?: number;
+}
+
+export interface VoiceUploadResult {
+  persona: PersonaItem;
+  added_samples: number;
+  results: { filename: string; ok: boolean; reason: string; duration_sec?: number; engine?: string }[];
+}
+
+export interface PortraitUploadResult {
+  persona: PersonaItem;
+  added_samples: number;
+  results: { filename: string; ok: boolean; reason: string; score?: number; engine?: string }[];
+}
+
 export interface CrossVideoMatches {
   slot_key: string;
   replace_policy: string;
@@ -111,15 +152,17 @@ export interface LibraryImport {
   stage: "analysis" | "catalog";
   can_review: boolean;
   original_name: string;
-  status: "queued" | "processing" | "failed" | "partial" | "ready" | "awaiting_review";
+  status: "queued" | "processing" | "pending" | "failed" | "partial" | "ready" | "awaiting_review";
   count: number;
   progress: number;
   errors: string[];
 }
 
 export interface LibraryImportPage extends PaginatedResponse<LibraryImport> {
+  all_total?: number;
   completed: number;
   active: number;
+  pending?: number;
   failed: number;
 }
 
@@ -145,6 +188,7 @@ export const library = {
     apiRequest<PaginatedResponse<Asset>>(base, { params, signal }),
   imports,
   retry: (ids: number[]) => api.post<{ queued: number }>(base + "/imports/retry", { ids }),
+  deleteImport: (source_id: number) => api.delete<{ deleted: boolean; source_id: number }>(base + "/imports/" + source_id),
   detail: (item: Asset, search: string, signal: AbortSignal) =>
     apiRequest<AssetDetail>(base + "/" + item.id, { params: { search, segment: item.segment ?? undefined }, signal }),
   related: (id: number, signal: AbortSignal) =>
@@ -163,14 +207,58 @@ export const library = {
       base + "/intents/" + term_id,
       { intent_name, aliases },
     ),
-  media: (item: Asset, part: "cover" | "preview" | "playback", signal: AbortSignal) =>
+  personas: (brand_id: number, signal?: AbortSignal) =>
+    apiRequest<PersonaItem[]>(base + "/personas", { params: { brand_id }, signal }),
+  createPersona: (payload: {
+    brand_id: number;
+    name: string;
+    persona_role: string;
+    status?: "active" | "expired";
+    source_id?: number;
+    start_frame?: number;
+    end_frame?: number;
+  }) => api.post<PersonaItem>(base + "/personas", payload),
+  updatePersona: (
+    persona_id: number,
+    payload: {
+      name?: string;
+      persona_role?: string;
+      status?: "active" | "expired";
+      source_id?: number;
+      start_frame?: number;
+      end_frame?: number;
+    },
+  ) => api.patch<PersonaItem>(base + "/personas/" + persona_id, payload),
+  deletePersona: (persona_id: number) =>
+    api.delete<{ deleted: boolean; id: number }>(base + "/personas/" + persona_id),
+  uploadPersonaPortraits: (persona_id: number, files: File[]) => {
+    const form = new FormData();
+    for (const f of files.slice(0, 5)) form.append("files", f);
+    return apiRequest<PortraitUploadResult>(base + "/personas/" + persona_id + "/portraits", {
+      method: "POST",
+      body: form,
+    });
+  },
+  clearPersonaPortraits: (persona_id: number) =>
+    api.delete<PersonaItem>(base + "/personas/" + persona_id + "/portraits"),
+  uploadPersonaVoices: (persona_id: number, files: File[]) => {
+    const form = new FormData();
+    for (const f of files.slice(0, 3)) form.append("files", f);
+    return apiRequest<VoiceUploadResult>(base + "/personas/" + persona_id + "/voices", {
+      method: "POST",
+      body: form,
+    });
+  },
+  clearPersonaVoices: (persona_id: number) =>
+    api.delete<PersonaItem>(base + "/personas/" + persona_id + "/voices"),
+  media: (item: Asset, part: "cover" | "preview" | "playback", signal: AbortSignal, edition: "default" | "original" = "default") =>
     apiRequest<Blob>(base + "/" + item.id + "/" + part, {
-      params: { segment: item.segment ?? undefined }, binary: true, signal,
+      params: { segment: item.segment ?? undefined, edition: edition === "original" ? "original" : undefined }, binary: true, signal,
     }),
-  async download(item: Asset) {
+  async download(item: Asset, edition: "default" | "original" = "default") {
     let disposition = "";
     const file = await apiRequest<Blob>(base + "/" + item.id + "/exports", {
-      method: "POST", params: { segment: item.segment ?? undefined }, binary: true,
+      method: "POST", params: { segment: item.segment ?? undefined, edition: edition === "original" ? "original" : undefined }, binary: true,
       onHeaders: headers => { disposition = headers.get("Content-Disposition") ?? ""; },
     });
     const utf8 = disposition.match(/filename\*=utf-8''([^;]+)/i);

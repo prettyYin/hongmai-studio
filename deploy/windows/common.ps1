@@ -24,3 +24,4 @@ $NodeExe = Find-Exe @((Join-Path $NodeDir 'node.exe')) 'node'
 
 $BackendTaskName = 'HongQing-Backend'
 $FrontendTaskName = 'HongQing-Frontend'
+$WorkerTaskName = 'HongMai-ClipWorker'

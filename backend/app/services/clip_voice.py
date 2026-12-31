@@ -194,8 +194,11 @@ def extract(preview: Path, bounds: list[int], times: list[float], progress, *, e
         # The second, slower model only runs on plausible speaker transitions.
         secondary = _score(samples, models / ERES, [t for t in points if primary[t] < 0.62])
         progress(55)
-        from app.services import clip_local_speech as local
-        if enhanced and local.sense_ready():
+        try:
+            from app.services import clip_local_speech as local
+        except ImportError:
+            local = None
+        if enhanced and local is not None and local.sense_ready():
             transcript = []
             for piece in local.sense(samples, list(local.windows(samples))):
                 pending = []

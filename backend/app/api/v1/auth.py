@@ -17,7 +17,14 @@ from app.api.deps import (
     is_pure_viewer,
 )
 from app.config import settings
-from app.core.rbac import DEMO_BRAND_CODE, get_user_permissions, get_user_role_codes, user_has_permissions
+from app.core.rbac import (
+    DEMO_BRAND_CODE,
+    get_user_inherited_permissions,
+    get_user_permissions,
+    get_user_role_codes,
+    get_user_role_permissions,
+    user_has_permissions,
+)
 from app.core.security import (
     create_access_token,
     evaluate_password_strength,
@@ -30,6 +37,8 @@ from app.schemas.auth import (
     ChangePasswordRequest,
     LoginRequest,
     LoginResponse,
+    PlatformBrief,
+    UserPermissionOverrideItem,
     UserProfile,
     UserSelfUpdateRequest,
 )
@@ -68,6 +77,15 @@ def build_user_profile(user: User) -> UserProfile:
     else:
         sorted_brands = [b for b in sorted(user.brands, key=lambda b: (b.sort_order, b.id)) if b.code != DEMO_BRAND_CODE]
         brand_ids = sorted({b.id for b in sorted_brands})
+    sorted_platforms = [
+        p for p in sorted(getattr(user, "platforms", None) or [], key=lambda p: (p.sort_order, p.id))
+        if p.is_active and getattr(p, "deleted_at", None) is None
+    ]
+    overrides = [
+        UserPermissionOverrideItem(permission_code=ov.permission_code, effect=ov.effect)  # type: ignore[arg-type]
+        for ov in sorted(getattr(user, "permission_overrides", None) or [], key=lambda o: o.permission_code)
+        if ov.effect in ("allow", "deny")
+    ]
     avatar_url = f"/api/v1/auth/avatars/{user.avatar_path}" if user.avatar_path else None
     return UserProfile(
         clip_lab_dev=settings.CLIP_LAB_DEV and user_has_permissions(user, ("clip_lab:read", "clip_lab:annotate")),
@@ -82,8 +100,13 @@ def build_user_profile(user: User) -> UserProfile:
         roles=get_user_role_codes(user),
         role_ids=sorted(r.id for r in user.roles),
         permissions=get_user_permissions(user),
+        role_permissions=get_user_role_permissions(user),
+        inherited_permissions=get_user_inherited_permissions(user),
+        permission_overrides=overrides,
         brand_ids=brand_ids,
         brands=[BrandBrief.model_validate(b) for b in sorted_brands],
+        platform_ids=sorted(p.id for p in sorted_platforms),
+        platforms=[PlatformBrief.model_validate(p) for p in sorted_platforms],
         last_login_at=user.last_login_at,
         created_at=user.created_at,
     )
@@ -96,6 +119,8 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
         .options(
             selectinload(User.roles).selectinload(Role.permissions),
             selectinload(User.brands),
+            selectinload(User.platforms),
+            selectinload(User.permission_overrides),
         )
         .where(User.username == payload.username.strip())
     )

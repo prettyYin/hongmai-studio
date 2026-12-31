@@ -6,14 +6,68 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.core.rbac import (
     ALL_PERMISSION_CODES,
+    DEFAULT_CLIP_ONLY_ALLOWED_PERMS,
     LEGACY_PERMISSION_MIGRATION_MAP,
     PERMISSION_DEFINITIONS,
     PRESET_ROLES,
 )
 from app.core.security import hash_password
 from app.database import SessionLocal
-from app.models.auth import Brand, Permission, Role, User
+from app.models.auth import Brand, Permission, Platform, Role, User
 from app.models.system import SystemConfig
+
+DEFAULT_PLATFORMS: list[dict[str, object]] = [
+    {
+        "code": "douyin",
+        "name": "抖音",
+        "accent_color": "#fe2c55",
+        "sort_order": 1,
+        "is_active": True,
+        "is_system": True,
+        "restrict_permissions": True,
+        "allowed_permissions": DEFAULT_CLIP_ONLY_ALLOWED_PERMS,
+    },
+    {
+        "code": "kuaishou",
+        "name": "快手",
+        "accent_color": "#ff5000",
+        "sort_order": 2,
+        "is_active": True,
+        "is_system": True,
+        "restrict_permissions": False,
+        "allowed_permissions": [],
+    },
+    {
+        "code": "xiaohongshu",
+        "name": "小红书",
+        "accent_color": "#ff2442",
+        "sort_order": 3,
+        "is_active": True,
+        "is_system": True,
+        "restrict_permissions": True,
+        "allowed_permissions": DEFAULT_CLIP_ONLY_ALLOWED_PERMS,
+    },
+    {
+        "code": "wechat_channels",
+        "name": "视频号",
+        "accent_color": "#07c160",
+        "sort_order": 4,
+        "is_active": True,
+        "is_system": True,
+        "restrict_permissions": True,
+        "allowed_permissions": DEFAULT_CLIP_ONLY_ALLOWED_PERMS,
+    },
+    {
+        "code": "tmall",
+        "name": "天猫",
+        "accent_color": "#ff0036",
+        "sort_order": 5,
+        "is_active": True,
+        "is_system": True,
+        "restrict_permissions": True,
+        "allowed_permissions": DEFAULT_CLIP_ONLY_ALLOWED_PERMS,
+    },
+]
 
 DEFAULT_BRANDS: list[dict[str, object]] = [
     {
@@ -245,6 +299,67 @@ def seed_database(db: Session) -> None:
                 existing_brands_by_lower_code.pop(by_name.code.lower(), None)
                 by_name.code = code
                 existing_brands_by_lower_code[code.lower()] = by_name
+
+    # 6. Default Platforms (create if missing; preserve admin-edited policies)
+    all_platforms = list(db.scalars(select(Platform)).all())
+    existing_platforms = {p.code.lower(): p for p in all_platforms}
+    for p_cfg in DEFAULT_PLATFORMS:
+        p_code = str(p_cfg["code"]).lower()
+        if p_code not in existing_platforms:
+            platform = Platform(
+                code=str(p_cfg["code"]),
+                name=str(p_cfg["name"]),
+                accent_color=str(p_cfg["accent_color"]),
+                sort_order=int(p_cfg["sort_order"]),  # type: ignore[arg-type]
+                is_active=bool(p_cfg["is_active"]),
+                is_system=bool(p_cfg["is_system"]),
+                restrict_permissions=bool(p_cfg["restrict_permissions"]),
+                allowed_permissions=list(p_cfg["allowed_permissions"]),  # type: ignore[arg-type]
+            )
+            db.add(platform)
+            existing_platforms[p_code] = platform
+    db.flush()
+
+    # 7. One-time backfill: grant clip_lab:* to existing operation_specialist & operations_manager
+    clip_roles_flag = db.scalar(select(SystemConfig).where(SystemConfig.key == "rbac_clip_lab_roles_backfilled_v1"))
+    if clip_roles_flag is None:
+        clip_full = ["clip_lab:read", "clip_lab:import", "clip_lab:annotate", "clip_lab:export"]
+        for r_code in ("operation_specialist", "operations_manager"):
+            role = existing_roles.get(r_code)
+            if role is None:
+                continue
+            current_codes = {p.code for p in role.permissions}
+            merged = current_codes | set(clip_full)
+            role.permissions = [
+                existing_perms[c]
+                for c in ALL_PERMISSION_CODES
+                if c in merged and c in existing_perms
+            ]
+        db.add(
+            SystemConfig(
+                key="rbac_clip_lab_roles_backfilled_v1",
+                value=True,
+                description="One-time backfill granting clip_lab:* permissions to operation roles",
+            )
+        )
+        db.flush()
+
+    # 8. One-time backfill: assign existing users with no platforms to kuaishou
+    user_platforms_flag = db.scalar(select(SystemConfig).where(SystemConfig.key == "rbac_user_platforms_backfilled_v1"))
+    if user_platforms_flag is None:
+        ks_platform = existing_platforms.get("kuaishou")
+        if ks_platform is not None:
+            for u in db.scalars(select(User).where(User.is_deleted.is_(False))).all():
+                if not u.platforms:
+                    u.platforms = [ks_platform]
+        db.add(
+            SystemConfig(
+                key="rbac_user_platforms_backfilled_v1",
+                value=True,
+                description="One-time backfill assigning existing users to Kuaishou platform",
+            )
+        )
+        db.flush()
 
     db.commit()
 

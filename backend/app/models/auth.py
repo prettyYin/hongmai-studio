@@ -28,6 +28,8 @@ class Brand(Base, TimestampMixin, SoftDeleteMixin):
     accent_color: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    restrict_permissions: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    allowed_permissions: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     created_by: Mapped[Optional[int]] = mapped_column(BigIntType, nullable=True, index=True)
     updated_by: Mapped[Optional[int]] = mapped_column(BigIntType, nullable=True, index=True)
 
@@ -41,6 +43,54 @@ class Brand(Base, TimestampMixin, SoftDeleteMixin):
         back_populates="brand",
         cascade="all, delete-orphan",
     )
+
+
+class Platform(Base, TimestampMixin, SoftDeleteMixin):
+    __tablename__ = "platforms"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id: Mapped[BigIntPK]
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    accent_color: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_system: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    restrict_permissions: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    allowed_permissions: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    created_by: Mapped[Optional[int]] = mapped_column(BigIntType, nullable=True, index=True)
+    updated_by: Mapped[Optional[int]] = mapped_column(BigIntType, nullable=True, index=True)
+
+    users: Mapped[list["User"]] = relationship(
+        "User",
+        secondary="user_platforms",
+        back_populates="platforms",
+    )
+
+
+class UserPlatform(Base):
+    __tablename__ = "user_platforms"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    user_id: Mapped[int] = mapped_column(
+        BigIntType, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    platform_id: Mapped[int] = mapped_column(
+        BigIntType, ForeignKey("platforms.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class UserPermissionOverride(Base):
+    __tablename__ = "user_permission_overrides"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    user_id: Mapped[int] = mapped_column(
+        BigIntType, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    permission_code: Mapped[str] = mapped_column(String(100), primary_key=True)
+    effect: Mapped[str] = mapped_column(String(16), nullable=False)
+
+    user: Mapped["User"] = relationship("User", back_populates="permission_overrides")
 
 
 class UserBrand(Base):
@@ -132,6 +182,18 @@ class User(Base, TimestampMixin):
         "Brand",
         secondary="user_brands",
         back_populates="users",
+        lazy="selectin",
+    )
+    platforms: Mapped[list["Platform"]] = relationship(
+        "Platform",
+        secondary="user_platforms",
+        back_populates="users",
+        lazy="selectin",
+    )
+    permission_overrides: Mapped[list["UserPermissionOverride"]] = relationship(
+        "UserPermissionOverride",
+        back_populates="user",
+        cascade="all, delete-orphan",
         lazy="selectin",
     )
 

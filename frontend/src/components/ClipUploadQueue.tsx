@@ -14,6 +14,7 @@ interface Item {
 
 export interface Batch {
   destination: "benchmark" | "material";
+  platformCode?: string;
   id: string;
   product: string;
   spuId: number;
@@ -25,7 +26,7 @@ interface Queue {
   batch: Batch | null;
   failures: Batch[];
   busy: boolean;
-  submit: (files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"]) => string;
+  submit: (files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"], platformCode?: string) => string;
   cancel: (index: number) => void;
   retry: (batch: Batch, index: number) => void;
   dismiss: (id: string) => void;
@@ -70,7 +71,7 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
         try {
           const upload = item.uploadId
             ? await clipApi.progress(item.uploadId)
-            : await clipApi.beginUpload(value.brandId, value.spuId, value.id, item.file, value.destination);
+            : await clipApi.beginUpload(value.brandId, value.spuId, value.id, item.file, value.destination, value.platformCode);
           item.uploadId = upload.upload_id;
           const received = new Set(upload.received);
           const count = Math.ceil(item.file.size / upload.chunk_size);
@@ -111,12 +112,12 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
       setBatch(null);
     }
   }
-  function submit(files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"]) {
+  function submit(files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"], platformCode?: string) {
     if (active.current) throw new Error("上批文件仍在上传");
     const value: Batch = {
       // HTTP on a LAN address lacks randomUUID, but still supports getRandomValues.
       id: crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join("-"),
-      brandId, spuId, product, destination,
+      brandId, spuId, product, destination, platformCode,
       items: files.map(file => ({ file, uploaded: 0, state: "pending" })),
     };
     void process(value);

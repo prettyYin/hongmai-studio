@@ -7,8 +7,35 @@ import re
 
 import numpy as np
 
-from app.services import clip_engine, clip_groups, clip_originals, clip_presenter, clip_visual
+from types import SimpleNamespace
+from app.services import clip_engine, clip_originals, clip_presenter
 from app.services import clip_candidates as match, clip_remix as remix
+
+# Current rule: swap strictly within the same framework class (A->A1, B->B1).
+# Set to "cross_class" in the future to allow flexible recomposition (A2+C+E+F).
+FW_COMPAT_MODE = "same_class"
+_GENERIC_PERSONAS = {"", "通用主体", "未命名", "未知", "通用"}
+
+
+def _asset_section(asset) -> str | None:
+    if not asset:
+        return None
+    if asset.kind in remix.clip_library.WHOLE_NAMES:
+        return asset.kind
+    prof = asset.profile or {}
+    if asset.kind == "framework" and prof.get("v1"):
+        return remix.clip_library.FW_TO_SECTION.get(prof.get("fw_class"))
+    return None
+
+
+def _norm_persona(name: str | None) -> str:
+    val = re.sub(r"[\s@]+", "", str(name or "")).strip().lower()
+    if val in _GENERIC_PERSONAS or "通用" in val:
+        return ""
+    return val
+
+clip_visual = SimpleNamespace(frames=lambda *_a, **_k: None, same=lambda *_a, **_k: False)
+clip_groups = SimpleNamespace(reused=lambda a, b: bool(a.get("signature") and a.get("signature") == b.get("signature")))
 from app.services.clip_lab_storage import media_path
 from app.services.clip_combinations import Pick
 
@@ -78,6 +105,28 @@ def compatible(main, entry, candidate, files):
     dst = main.source.stream_info
     if abs((src["width"]/src["height"])/(dst["width"]/dst["height"])-1) > .04:
         return False
+    if FW_COMPAT_MODE == "same_class" and candidate.kind != entry.kind:
+        return False
+    if FW_COMPAT_MODE == "cross_class" and "promo" in (candidate.kind, entry.kind) and candidate.kind != entry.kind:
+        return False
+    cand_prof = (candidate.asset.profile or {}) if candidate.asset else {}
+    if cand_prof.get("v1") and candidate.asset.kind == "framework":
+        if str(cand_prof.get("reusability") or "STANDALONE") == "CONTEXT_BOUND":
+            return False
+        cand_fest = bool(cand_prof.get("has_festival_timing") or cand_prof.get("has_price_mechanism"))
+        target_range = next((r for r in main.ranges if r.start_frame == entry.start and r.end_frame == entry.end), None)
+        target_fest = bool(getattr(target_range, "has_festival_timing", False))
+        if cand_fest:
+            if not target_fest:
+                return False
+            c_tag = str(cand_prof.get("festival_tag") or "").strip()
+            t_tag = str(getattr(target_range, "festival_tag", "") or "").strip()
+            if c_tag and t_tag and c_tag != t_tag:
+                return False
+        if candidate.kind != "one_take" or not entry.start:
+            if not src.get("has_audio"):
+                return False
+        return True
     if candidate.kind != entry.kind:
         return False
     if candidate.kind != "one_take" or not entry.start:
@@ -130,8 +179,15 @@ def collect(inputs, targets, footage):
                 group_maps[sid] = {(g["start_frame"], g["end_frame"]): g
                                    for g in (job.result["groups"] if job else [])}
             seg.group = group_maps[sid].get(span, {})
-            seg.faces = clip_presenter.samples(movie, span)
-            seg.person = asset.person if asset else None
+            prof = (asset.profile or {}) if asset else {}
+            if not (prof.get("v1") and prof.get("persona")):
+                try:
+                    seg.faces = clip_presenter.samples(movie, span)
+                except Exception:
+                    seg.faces = []
+            seg.person = (asset.person if asset else None) or prof.get("persona") or None
+            if not _norm_persona(seg.person):
+                seg.person = None
             seg.identities.add("person/" + str(seg.key))
         return seg
 
@@ -140,31 +196,52 @@ def collect(inputs, targets, footage):
     candidates = []
     for entry in targets:
         span = entry.start, entry.end
-        parent = next((a for a in all_assets if a.source_id == main.source.id and a.kind == entry.kind
+        parent = next((a for a in all_assets if a.source_id == main.source.id and _asset_section(a) == entry.kind
                        and (a.start_frame, a.end_frame) == span), None)
+        if parent is None:
+            r_meta = next((r for r in main.ranges if r.start_frame == entry.start and r.end_frame == entry.end), None)
+            if r_meta is not None:
+                parent = remix.ClipAsset(
+                    source_id=main.source.id, start_frame=entry.start, end_frame=entry.end,
+                    kind="framework", person=getattr(r_meta, "persona", None) or None,
+                    profile={
+                        "v1": True, "fw_class": getattr(r_meta, "fw_class", "FW_NARRATION"),
+                        "persona": getattr(r_meta, "persona", ""),
+                        "has_festival_timing": getattr(r_meta, "has_festival_timing", False),
+                        "festival_tag": getattr(r_meta, "festival_tag", ""),
+                        "reusability": getattr(r_meta, "reusability", "STANDALONE"),
+                    },
+                )
         retained[entry.start] = segment(main, entry.kind, span, parent)
     kinds = {e.kind for e in targets}
     for a in all_assets:
-        if not a.original or a.kind not in kinds or a.source_id == main.source.id:
+        sec = _asset_section(a)
+        is_whole_cand = sec is not None and (a.original or (a.kind == "framework" and (a.profile or {}).get("v1")))
+        if not is_whole_cand or a.source_id == main.source.id:
+            continue
+        if FW_COMPAT_MODE == "same_class" and sec not in kinds:
+            continue
+        donor_src = inputs.sources.get(a.source_id)
+        if donor_src is None or donor_src.destination != "material":
             continue
         try:
             view = match.View(a)
             inputs.resolve(view)
-            candidates.append(segment(inputs.donor(view), a.kind, (view.start, view.end), a))
+            candidates.append(segment(inputs.donor(view), sec, (view.start, view.end), a))
         except (OSError, ValueError, KeyError, IndexError, clip_engine.ClipEngineError):
             continue
     for left, right in combinations([*retained.values(), *candidates], 2):
         if left.kind != right.kind:
             continue
-        reused = same_recording(left.group, right.group) or clip_visual.same(
-            footage.clip(left.movie, left.span), footage.clip(right.movie, right.span))
+        reused = same_recording(left.group, right.group)
         if reused and right.movie is not main and not right.duplicate_of:
             right.duplicate_of = left.duplicate_of or left.key
         if left.kind != "kol":
             continue
-        named = left.person and right.person
-        if (reused or named and left.person == right.person or clip_presenter.same(left.faces, right.faces)
-                or not named and (not left.faces or not right.faces)):
+        lp, rp = _norm_persona(left.person), _norm_persona(right.person)
+        named = bool(lp and rp)
+        same_face = bool(left.faces and right.faces and clip_presenter.same(left.faces, right.faces))
+        if (reused or (named and lp == rp) or same_face):
             # A pair-specific conflict also covers an unknown retained presenter.
             key = f"person/{left.key}/{right.key}"
             left.identities.add(key)
@@ -184,11 +261,12 @@ def make_pick(studio, entry, candidate, pinned=False):
     row = remix.position(studio.inputs, remix._target(main, entry), v, "整段替换，保留原声与字幕")
     # The parent owns the unmodified audio and picture. Its children still
     # carry evidence of overlap with the original, even after cleaning.
-    copies = []
-    for child in studio.inputs.assets.values():
-        if (child.source_id == a.source_id and child.kind == "shot" and
-                a.start_frame <= child.start_frame and child.end_frame <= a.end_frame):
-            copies.extend((child.profile or {}).get("copies", []))
+    copies = list((a.profile or {}).get("copies") or [])
+    if not copies:
+        for child in studio.inputs.assets.values():
+            if (child.source_id == a.source_id and child.kind == "shot" and
+                    a.start_frame <= child.start_frame and child.end_frame <= a.end_frame):
+                copies.extend((child.profile or {}).get("copies", []))
     proxy = remix.ClipAsset(source_id=a.source_id, start_frame=v.start, end_frame=v.end, profile={"copies": copies})
     whole = match.View(proxy)
     keys = set(origins(whole, movie)) | candidate.identities | {"whole/" + str(candidate.duplicate_of or candidate.key)}
@@ -199,7 +277,8 @@ def make_pick(studio, entry, candidate, pinned=False):
         visual = studio.footage.aliases.get((str(entry.start), visual), visual)
         if not visual:
             overlap = length
-    return Pick(row, visual, frozenset(keys), overlap, pinned, whole=True)
+    vg_key = str((a.profile or {}).get("visual_group_id") or "") or None
+    return Pick(row, visual, frozenset(keys), overlap, pinned, whole=True, visual_key=vg_key)
 
 
 def integrate(studio):
@@ -211,7 +290,9 @@ def integrate(studio):
         return
     retained, candidates = collect(studio.inputs, entries, studio.footage)
     for entry in sorted(entries, key=lambda e: e.start):
-        i = next(n for n, g in enumerate(studio.groups) if g[0].row.start_frame == entry.start)
+        i = next((n for n, g in enumerate(studio.groups) if g[0].row.start_frame == entry.start), None)
+        if i is None:
+            continue
         group = studio.groups[i]
         target = retained[entry.start]
         # Older exports can contain a visually unchanged replacement. Resolve
@@ -237,7 +318,7 @@ def integrate(studio):
         options = {}
         for c in candidates:
             recording = c.duplicate_of or c.key
-            if c.kind != entry.kind or recording[0] == studio.main.source.id or recording in options:
+            if (FW_COMPAT_MODE == "same_class" and c.kind != entry.kind) or recording[0] == studio.main.source.id or recording in options:
                 continue
             try:
                 files = studio.inputs.resolve(match.View(c.asset))

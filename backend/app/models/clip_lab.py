@@ -25,6 +25,7 @@ class ClipSource(Base, TimestampMixin, SoftDeleteMixin):
     original_name: Mapped[str] = mapped_column(String(255))
     content_sha256: Mapped[str] = mapped_column(String(64))
     destination: Mapped[str] = mapped_column(String(12), default="legacy", server_default="legacy")
+    platform_code: Mapped[str] = mapped_column(String(64), default="kuaishou", server_default="kuaishou", index=True)
     size_bytes: Mapped[int] = mapped_column(BigIntType)
     storage_key: Mapped[str] = mapped_column(String(180))
     stream_info: Mapped[dict | None] = mapped_column(JSON)
@@ -41,6 +42,7 @@ class ClipUpload(Base, TimestampMixin):
     id: Mapped[BigIntPK]
     batch_id: Mapped[str] = mapped_column(String(64), index=True)
     destination: Mapped[str] = mapped_column(String(12), default="benchmark", server_default="benchmark")
+    platform_code: Mapped[str] = mapped_column(String(64), default="kuaishou", server_default="kuaishou", index=True)
     upload_key: Mapped[str] = mapped_column(String(32))
     brand_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("brands.id"))
     spu_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("brand_spus.id"))

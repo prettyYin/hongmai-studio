@@ -1,11 +1,61 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.brand import BrandBrief
+
+
+class PlatformBrief(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    code: str
+    name: str
+    accent_color: Optional[str] = None
+
+
+class PlatformOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    code: str
+    name: str
+    accent_color: Optional[str] = None
+    sort_order: int
+    is_active: bool
+    is_system: bool
+    restrict_permissions: bool = False
+    allowed_permissions: list[str] = Field(default_factory=list)
+    user_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class PlatformCreateRequest(BaseModel):
+    code: str = Field(min_length=2, max_length=64)
+    name: str = Field(min_length=1, max_length=100)
+    accent_color: Optional[str] = Field(default=None, max_length=32)
+    sort_order: Optional[int] = None
+    is_active: bool = True
+    restrict_permissions: bool = True
+    allowed_permissions: list[str] = Field(default_factory=list)
+
+
+class PlatformUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    accent_color: Optional[str] = Field(default=None, max_length=32)
+    sort_order: Optional[int] = None
+    is_active: Optional[bool] = None
+    restrict_permissions: Optional[bool] = None
+    allowed_permissions: Optional[list[str]] = None
+
+
+class UserPermissionOverrideItem(BaseModel):
+    permission_code: str = Field(min_length=1, max_length=100)
+    effect: Literal["allow", "deny"]
 
 
 class LoginRequest(BaseModel):
@@ -28,8 +78,13 @@ class UserProfile(BaseModel):
     roles: list[str] = Field(default_factory=list)
     role_ids: list[int] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
+    role_permissions: list[str] = Field(default_factory=list)
+    inherited_permissions: list[str] = Field(default_factory=list)
+    permission_overrides: list[UserPermissionOverrideItem] = Field(default_factory=list)
     brand_ids: list[int] = Field(default_factory=list)
     brands: list[BrandBrief] = Field(default_factory=list)
+    platform_ids: list[int] = Field(default_factory=list)
+    platforms: list[PlatformBrief] = Field(default_factory=list)
     last_login_at: Optional[datetime] = None
     created_at: datetime
 
@@ -58,6 +113,8 @@ class UserCreateRequest(BaseModel):
     role_ids: Optional[list[int]] = None
     role_codes: Optional[list[str]] = None
     brand_ids: Optional[list[int]] = None
+    platform_ids: Optional[list[int]] = None
+    permission_overrides: Optional[list[UserPermissionOverrideItem]] = None
 
     @field_validator("password", mode="before")
     @classmethod
@@ -76,6 +133,8 @@ class UserUpdateRequest(BaseModel):
     role_ids: Optional[list[int]] = None
     role_codes: Optional[list[str]] = None
     brand_ids: Optional[list[int]] = None
+    platform_ids: Optional[list[int]] = None
+    permission_overrides: Optional[list[UserPermissionOverrideItem]] = None
 
     @field_validator("password", mode="before")
     @classmethod

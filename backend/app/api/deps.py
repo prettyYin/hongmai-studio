@@ -50,6 +50,8 @@ def load_active_user(user_id: int, db: Session) -> User:
         .options(
             selectinload(User.roles).selectinload(Role.permissions),
             selectinload(User.brands),
+            selectinload(User.platforms),
+            selectinload(User.permission_overrides),
         )
         .where(User.id == user_id)
     )

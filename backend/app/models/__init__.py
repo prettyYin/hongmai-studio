@@ -3,10 +3,13 @@ from app.models.auth import (
     Brand,
     BrandSpu,
     Permission,
+    Platform,
     Role,
     RolePermission,
     User,
     UserBrand,
+    UserPermissionOverride,
+    UserPlatform,
     UserRole,
 )
 from app.models.base import Base, BigIntFK, BigIntPK, BigIntType, MYSQL_TABLE_ARGS, utcnow_naive
@@ -14,7 +17,8 @@ from app.models.clip_framework import ClipFrameworkRevision
 from app.models.clip_lab import ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload
 from app.models.clip_library import (
     ClipAsset, ClipAssetAction, ClipAssetGroup, ClipAssetMember, ClipAssetSearchTerm,
-    ClipIntentTerm, ClipLibraryImport, ClipLibraryMedia, ClipNameAllocation, ClipNameCounter, ClipOutputUsage,
+    ClipIntentTerm, ClipLibraryImport, ClipLibraryMedia, ClipNameAllocation, ClipNameCounter,
+    ClipOutputUsage, ClipPersona,
 )
 from app.models.clip_studio import ClipSpeechDraft
 from app.models.live import (
@@ -65,6 +69,9 @@ __all__ = [
     "RolePermission",
     "AuditLog",
     "Brand",
+    "Platform",
+    "UserPlatform",
+    "UserPermissionOverride",
     "UserBrand",
     "BrandSpu",
     "ClipFrameworkRevision",
@@ -84,6 +91,7 @@ __all__ = [
     "ClipNameAllocation",
     "ClipNameCounter",
     "ClipOutputUsage",
+    "ClipPersona",
     "ExternalCredential",
     "CredentialPoolItem",
     "KuaishouOAuthAccount",

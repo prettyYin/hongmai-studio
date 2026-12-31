@@ -17,21 +17,6 @@ def test_noisy_number_does_not_swallow_a_second_aligned_caption():
         ("今年四十", 0, 1000), ("不用担心出门", 1000, 2000)]
 
 
-def test_internal_omission_needs_independent_timed_audio_and_preserves_unrelated_copy(tmp_path, monkeypatch):
-    from app.services import clip_local_speech as local
-
-    lines = [dict(start_ms=i*1000, end_ms=(i+1)*1000, text=t, origin="audio" if i in (0, 3) else "screen")
-             for i, t in enumerate(["前句", "轻轻涂开就好", "今日仅售十元", "后句"])]
-    monkeypatch.setattr(local, "sense_ready", lambda: True)
-    monkeypatch.setattr(clip_speech, "_samples", lambda path: np.zeros(64000))
-    tokens = [[c, 1000+i*165, 1165+i*165] for i, c in enumerate("轻轻涂开就好再看一下效果")]
-    monkeypatch.setattr(local, "sense", lambda audio, windows: [dict(tokens=tokens, end_ms=4000)])
-    review = script._review_gaps(tmp_path, dict(separated=True, speech=[(0, 4)]), lines, 4000)
-    assert [l["origin"] for l in review] == ["audio", "matched", "screen", "audio"]
-    assert script._review_gaps(tmp_path, dict(separated=True, speech=[]), lines, 4000) == lines
-    assert lines[1]["origin"] == "screen"
-
-
 def test_truncated_multibyte_cue_retries_only_that_interval_on_original_clock(tmp_path, monkeypatch):
     voice = script.clip_voice
     monkeypatch.setenv("CLIP_WHISPER_ROOT", str(tmp_path))

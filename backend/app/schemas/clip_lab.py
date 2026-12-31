@@ -10,6 +10,7 @@ ClipStatus = Literal["queued", "processing", "ready", "failed"]
 
 class ClipUploadIn(BaseModel):
     destination: Literal["benchmark", "material"] = "benchmark"
+    platform_code: str | None = Field(default=None, max_length=64)
     brand_id: int = Field(gt=0)
     spu_id: int = Field(gt=0)
     filename: str = Field(min_length=1, max_length=255)
@@ -46,7 +47,9 @@ class ClipSourceOut(BaseModel):
     brand_id: int
     spu_id: int
     brand_name: str
+    brand_color: str | None = None
     spu_name: str
+    platform_code: str = "kuaishou"
     original_name: str
     size_bytes: int
     created_at: datetime

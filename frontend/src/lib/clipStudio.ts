@@ -82,6 +82,7 @@ export interface Output {
   author: string;
   brand: string;
   product: string;
+  platform_code?: string;
   user_id: number;
   time: string;
   trial: boolean;

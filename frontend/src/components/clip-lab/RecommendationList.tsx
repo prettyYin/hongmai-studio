@@ -12,12 +12,21 @@ import type { Preview } from "./usePreview";
 
 const names = { person: "人物推荐", celebrity: "明星推荐", creator: "达人推荐", exclude: "已排除" };
 export const groupName = "KOL/KOC推荐";
-export const sectionNames = { kol: groupName, one_take: "一镜到底", interview: "街头采访", promo: "福利促销" };
+export const sectionNames = {
+  narration: "N段式口播",
+  kol: groupName,
+  one_take: "一镜到底",
+  interview: "街头采访",
+  promo: "福利促销",
+  drama: "微剧情",
+};
 export const typeTint = {
-  interview: { "--group-tint": "hsl(207 92% 65%)" } as CSSProperties,
-  promo: { "--group-tint": "hsl(34 98% 59%)" } as CSSProperties,
+  narration: { "--group-tint": "hsl(217 91% 60%)" } as CSSProperties,
+  interview: { "--group-tint": "hsl(193 90% 48%)" } as CSSProperties,
+  promo: { "--group-tint": "hsl(28 96% 56%)" } as CSSProperties,
   kol: { "--group-tint": "hsl(169 79% 47%)" } as CSSProperties,
-  one_take: { "--group-tint": "hsl(255 94% 71%)" } as CSSProperties,
+  one_take: { "--group-tint": "hsl(258 90% 66%)" } as CSSProperties,
+  drama: { "--group-tint": "hsl(344 85% 58%)" } as CSSProperties,
 };
 export const shotRange = (g: ShotRange) => g.first_shot + "~" + g.last_shot;
 const score = (s: number | null) => s == null ? "—" : s.toFixed(3);

@@ -10,9 +10,13 @@ WORKDIR /app
 # Install uv package manager
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
-# Install Python dependencies via uv
+# Install ffmpeg for Clip Lab frame indexing, cutting, and audio extraction
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python dependencies (including voiceprint group) via uv
 COPY backend/pyproject.toml backend/uv.lock* ./
-RUN uv sync --no-dev --no-install-project
+RUN uv sync --no-dev --group voice --no-install-project
 
 # Ensure Playwright Chromium and OS system libraries are installed for QR capture
 RUN uv run --no-dev playwright install --with-deps chromium \

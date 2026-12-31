@@ -7,7 +7,7 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType S4U -RunLevel Highest
 $trigger = New-ScheduledTaskTrigger -AtStartup
 
-foreach ($pair in @(@($BackendTaskName, 'start-backend.ps1'), @($FrontendTaskName, 'start-frontend.ps1'))) {
+foreach ($pair in @(@($BackendTaskName, 'start-backend.ps1'), @($WorkerTaskName, 'start-clip-worker.ps1'), @($FrontendTaskName, 'start-frontend.ps1'))) {
     $name = $pair[0]
     $script = Join-Path $PSScriptRoot $pair[1]
     $action = New-ScheduledTaskAction -Execute $ps `

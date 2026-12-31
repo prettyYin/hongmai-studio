@@ -20,8 +20,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SPEC_PATH = Path(__file__).resolve().parent / "taxonomy_and_rules.json"
-ENGINE_VERSION = "v1.1-multimodal"
+ENGINE_VERSION = "v1.2-hd-asr"
 CONFIDENCE_AUTO_PASS_THRESHOLD = 0.80
+VIRAL_HOOK_INTENTS: tuple[str, ...] = ("颜值氛围", "猎奇反差")
 
 FWCode = Literal[
     "FW_NARRATION",
@@ -41,7 +42,7 @@ SGCode = Literal[
     "SG_TRUST",
     "SG_CTA",
 ]
-PersonaRole = Literal["CELEBRITY", "KOL", "UGC", "EXPERT", "GENERIC"]
+PersonaRole = Literal["CELEBRITY", "KOL", "KOC", "UGC", "EXPERT", "GENERIC"]
 SubjectZone = Literal[
     "ZONE_PRODUCT",
     "ZONE_TEXTURE",
@@ -151,6 +152,7 @@ FW_CLASSES_V11: list[dict[str, Any]] = [
 PERSONA_ROLE_LABELS: dict[str, str] = {
     "CELEBRITY": "明星",
     "KOL": "达人",
+    "KOC": "KOC/种草达人",
     "UGC": "素人",
     "EXPERT": "专家/主理人",
     "GENERIC": "通用主体",
@@ -273,7 +275,9 @@ def normalize_persona_role(raw_role: str | None, legacy_fw: str | None = None, p
         return "EXPERT"
     if any(k in p for k in ("素人", "路人", "空姐", "学生", "消费者", "宝妈")):
         return "UGC"
-    if any(k in p for k in ("达人", "博主", "KOL", "KOC", "痞幼")):
+    if any(k in p for k in ("KOC", "koc", "种草")):
+        return "KOC"
+    if any(k in p for k in ("达人", "博主", "KOL", "痞幼")):
         return "KOL"
     return "GENERIC"
 
@@ -307,6 +311,8 @@ def normalize_replace_policy(raw_policy: str | None, fw_class: str = "FW_NARRATI
     if fw_class in ("FW_ONE_TAKE", "FW_DRAMA", "FW_INTERVIEW"):
         return "LOCKED"
     val = str(raw_policy or "").strip().upper()
+    if fw_class == "FW_NARRATION":
+        return "GROUP_ONLY" if val == "GROUP_ONLY" else "FREE"
     if val in REPLACE_POLICY_LABELS:
         return val
     if sg_function == "SG_COMPARE":
@@ -430,6 +436,8 @@ class V1Shot(BaseModel):
     vo_text: str = Field(default="", max_length=500)
     confidence: float = Field(default=0.85, ge=0.0, le=1.0)
     scene_score: float = Field(default=0.0, ge=0.0)
+    visual_group_id: str = Field(default="", max_length=64)
+    copies: list[dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -484,6 +492,9 @@ class V1ShotGroup(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     doubts: list[str] = Field(default_factory=list)
 
+    visual_group_id: str = Field(default="", max_length=64)
+    copies: list[dict[str, Any]] = Field(default_factory=list)
+
     @model_validator(mode="before")
     @classmethod
     def _coerce_fields(cls, data: Any) -> Any:
@@ -530,6 +541,8 @@ class V1Framework(BaseModel):
     persona_role: PersonaRole = "GENERIC"
     audio_mode: AudioMode = "VOICEOVER"
     visual_pack: str = Field(default="默认字幕包装", max_length=120)
+    has_burned_subtitle: bool = True
+    subtitle_style: dict[str, Any] = Field(default_factory=dict)
     is_aigc: bool = False
     has_festival_timing: bool = False
     festival_tag: str = Field(default="", max_length=40)
@@ -543,6 +556,8 @@ class V1Framework(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     doubts: list[str] = Field(default_factory=list)
     groups: list[V1ShotGroup] = Field(min_length=1)
+    visual_group_id: str = Field(default="", max_length=64)
+    copies: list[dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod

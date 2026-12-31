@@ -16,7 +16,7 @@ export type SGCode =
   | "SG_TRUST"
   | "SG_CTA";
 
-export type PersonaRole = "CELEBRITY" | "KOL" | "UGC" | "EXPERT" | "GENERIC";
+export type PersonaRole = "CELEBRITY" | "KOL" | "KOC" | "UGC" | "EXPERT" | "GENERIC";
 export type ReplacePolicy = "FREE" | "GROUP_ONLY" | "LOCKED";
 export type AudioMode = "BGM_ONLY" | "VOICEOVER" | "LIVE_SPEECH";
 export type Reusability = "STANDALONE" | "CONTEXT_BOUND";
@@ -99,7 +99,7 @@ export const FW_CLASSES: FWClassMeta[] = [
 ];
 
 export const SG_FUNCTIONS: SGFunctionMeta[] = [
-  { code: "SG_HOOK", name_zh: "钩子吸睛", color: "#be123c", bg: "#ffe4e6", desc: "视觉抓停、反差亮相或悬念开场" },
+  { code: "SG_HOOK", name_zh: "爆款吸睛", color: "#be123c", bg: "#ffe4e6", desc: "颜值氛围、猎奇反差等外采吸睛与开场抓停画面" },
   { code: "SG_PAIN", name_zh: "痛点引入", color: "#c2410c", bg: "#ffedd5", desc: "竞品翻车反例与肤质/妆容痛点" },
   { code: "SG_PRODUCT", name_zh: "产品特写", color: "#7e22ce", bg: "#f3e8ff", desc: "开箱外观、质地刷头微距与成分" },
   { code: "SG_DEMO", name_zh: "使用实操", color: "#1d4ed8", bg: "#dbeafe", desc: "彩妆上妆或护肤护理全流程动作" },
@@ -112,6 +112,7 @@ export const SG_FUNCTIONS: SGFunctionMeta[] = [
 export const PERSONA_ROLE_LABELS: Record<PersonaRole, string> = {
   CELEBRITY: "明星",
   KOL: "达人",
+  KOC: "KOC/种草达人",
   UGC: "素人",
   EXPERT: "专家/主理人",
   GENERIC: "通用主体",

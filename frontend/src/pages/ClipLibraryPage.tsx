@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Pagination } from "@/components/Pagination";
 import { DEFAULT_PAGE_SIZE, pageCount } from "@/lib/pagination";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useClipUploads } from "@/components/ClipUploadQueue";
 import { ImportProgress, SourceImport } from "@/components/clip-lab/SourceImport";
 import { ProgressBar, Waiting } from "@/components/clip-lab/ClipProgress";
@@ -9,91 +9,103 @@ import { importActive as busy } from "@/lib/clipProgress";
 import { clipApi } from "@/lib/clipLab";
 import { useCatalogDelete } from "@/components/clip-lab/useCatalogDelete";
 import {
-  BookOpenText, Inbox, ListChecks, LoaderCircle, Play, Upload, X,
+  ChevronRight, Inbox, ListChecks, Play, Trash2, Upload, Users, X,
 } from "lucide-react";
 import { ClipHeader, clipButton as button, clipGrid, useClipBrands } from "@/components/clip-lab/ClipHeader";
-import { IntentDictionaryModal } from "@/components/clip-lab/IntentDictionaryModal";
+import { PersonaRosterModal } from "@/components/clip-lab/PersonaRosterModal";
 import { LibraryCategories } from "@/components/clip-lab/LibraryCategories";
-import { REPLACE_POLICY_META } from "@/lib/clipFramework";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { Modal } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
 import { ClipCardMetrics } from "@/components/clip-lab/ClipCardMetrics";
 import { AssetMedia, DownloadAsset, LibraryPlayer, duration } from "@/components/clip-lab/LibraryPlayer";
 import { library, type Asset, type LibraryImport, type LibraryImportPage } from "@/lib/clipLibrary";
+import { useClipPlatforms } from "@/lib/clipPlatforms";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import type { PaginatedResponse } from "@/types/api";
 
-const states = { awaiting_review: "待确认切点", queued: "准备入库", processing: "正在入库", partial: "部分镜头入库失败", ready: "已完成", failed: "入库失败" };
-const initial = { brand: null as number | null, spu: null as number | null,
+const initial = { brand: null as number | null, spu: null as number | null, platform: "",
   level: "", fw_class: "", sg_function: "", needs_review: false,
   replaceable_only: false, exclude_festival: false,
   source: undefined as number | undefined, name: "", search: "", page: 1 };
-const retryable = (row: LibraryImport) => ["failed", "partial"].includes(row.status);
+const actionable = (row: LibraryImport) => ["pending", "failed", "partial"].includes(row.status);
+type ImportStatusTab = "" | "active" | "pending" | "failed" | "ready";
 
 function ImportStatus({ row }: { row: LibraryImport }) {
   if (row.stage === "analysis" && row.status === "processing") {
-    return <span className="flex items-center gap-2 tabular-nums">
-      自动切割中 {row.progress}%
-      <span className="w-20"><ProgressBar label="自动切割进度" percent={row.progress} /></span>
+    const phaseLabel = row.progress >= 78 ? "去字幕清洗中" : "自动拆解中";
+    return <span className="inline-flex items-center gap-2 tabular-nums">
+      <span className="rounded-md px-2 py-0.5 text-[11px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30 whitespace-nowrap">
+        {phaseLabel} {row.progress}%
+      </span>
+      <span className="w-24"><ProgressBar label={phaseLabel + "进度"} percent={row.progress} /></span>
     </span>;
   }
-  const label = row.stage === "catalog" ? states[row.status] : row.status === "failed" ? "切割失败"
-    : row.status === "ready" ? "准备入库" : "准备切割镜头";
-  const style = retryable(row) || row.status === "awaiting_review" ? "badge-amber" : busy(row) ? "badge-slate" : "badge-emerald";
-  return <span className={style + " rounded-md px-2 py-1"}>{busy(row) ? <Waiting>{label}</Waiting> : label}</span>;
+  if (row.status === "pending") {
+    return <span className="rounded-md px-2 py-0.5 text-[11px] font-semibold bg-slate-400/15 text-slate-300 border border-slate-400/25 whitespace-nowrap">待分析</span>;
+  }
+  if (row.status === "ready" && row.stage === "catalog") {
+    return <span className="badge-emerald rounded-md px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap">已完成</span>;
+  }
+  if (row.status === "failed" || row.status === "partial") {
+    return <span className="badge-amber rounded-md px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap">
+      {row.status === "partial" ? "部分失败" : "分析失败"}
+    </span>;
+  }
+  const label = row.status === "queued" ? "排队中" : "准备入库";
+  return <span className="badge-slate rounded-md px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"><Waiting>{label}</Waiting></span>;
 }
 
 function Card({ item, show, filter, check }: { item: Asset; show: () => void; filter: () => void;
   check: ReturnType<typeof useCatalogDelete>["check"] }) {
   const meta = item.v1_meta;
-  const levelLabel = item.kind === "framework" ? "L3 框架" : item.kind === "group" ? "L2 镜头组" : item.kind === "shot" ? "L1 单镜" : "";
-  const rpMeta = meta?.replace_policy ? REPLACE_POLICY_META[meta.replace_policy] : null;
+  const isFramework = item.kind === "framework";
+  const typeLabel = isFramework ? "整段框架" : "画面镜头";
+  const shortTitle = (
+    meta?.canonical_intent
+    || item.display_name.split("·").slice(-1)[0]?.trim()
+    || item.display_name
+  );
+  const subParts = isFramework
+    ? [meta?.fw_class_label || item.category].filter(Boolean)
+    : [meta?.sg_function_label || item.category, (meta?.subject_zone_label || "").split("·")[0]].filter(Boolean);
+  const subLine = subParts.join(" · ");
   return <article className="relative glass-panel glass-panel-hover min-w-0 rounded-2xl overflow-hidden flex flex-col">
     {check(item, item.display_name)}
     <button type="button" aria-label={(item.has_children ? "展开组合 " : "预览 ") + item.display_name} onClick={show}
       className="relative group grid place-items-center w-full overflow-hidden bg-slate-950 aspect-square">
       <AssetMedia item={item} />
       <div className="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1 max-w-[88%]">
-        {levelLabel && <span className={"text-[11px] font-medium rounded-md px-1.5 py-0.5 text-white " +
-          (item.kind === "framework" ? "bg-indigo-600/85" : item.kind === "group" ? "bg-sky-600/85" : "bg-slate-700/85")}>
-          {levelLabel}
-        </span>}
-        {rpMeta && item.kind !== "framework" && (
-          <span className="text-[11px] font-medium rounded-md px-1.5 py-0.5 bg-black/70 text-white inline-flex items-center gap-1">
-            <span className={"size-1.5 rounded-full " + rpMeta.dot} />{rpMeta.short}
-          </span>
+        <span className={"text-[11px] font-medium rounded-md px-1.5 py-0.5 text-white " +
+          (isFramework ? "bg-violet-600/90" : "bg-sky-600/90")}>
+          {typeLabel}
+        </span>
+        {meta?.clean_edition ? (
+          <span className="text-[11px] font-medium rounded-md px-1.5 py-0.5 bg-emerald-600/90 text-white">去字幕静音</span>
+        ) : meta && (
+          <span className="text-[11px] font-medium rounded-md px-1.5 py-0.5 bg-slate-800/85 text-white/95">含原声</span>
         )}
         {meta?.has_festival_timing && (
           <span className="text-[11px] font-medium rounded-md px-1.5 py-0.5 bg-orange-500/90 text-white">
-            {meta.festival_tag || "节日时效"}
+            {meta.festival_tag || "节日"}
           </span>
         )}
-        {meta?.needs_review && <span className="text-[11px] font-medium rounded-md px-1.5 py-0.5 bg-amber-500/90 text-white">待复核</span>}
       </div>
       <span className="absolute bottom-2.5 left-2.5 flex gap-1.5 items-center rounded-md bg-black/65 text-white text-xs px-2 py-1 tabular-nums">
         <Play size={11} fill="currentColor" />{duration(item)}
       </span>
+      {(item.variant_count ?? 1) > 1 && (
+        <span className="absolute bottom-2.5 right-2.5 rounded-md bg-black/65 text-white text-[11px] font-medium px-1.5 py-0.5 tabular-nums">
+          含 {item.variant_count} 个时长
+        </span>
+      )}
     </button>
     <div className="flex items-start gap-2 px-2.5 pt-2.5 sm:px-4 sm:pt-3.5">
-      <div className="min-w-0 flex-1 space-y-1.5">
+      <div className="min-w-0 flex-1 space-y-1">
         <button onClick={show} className="block w-full truncate text-left text-sm font-semibold hover:text-[var(--accent-1)]"
-          title={item.display_name}>{item.display_name}</button>
-        <div className="flex flex-wrap gap-1">
-          {meta?.subject_zone_label && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--surface-inset)] theme-text-main">{meta.subject_zone_label}</span>
-          )}
-          {meta?.persona_role_label && item.kind === "framework" && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--surface-inset)] theme-text-main">{meta.persona_role_label}</span>
-          )}
-          {meta?.is_aigc && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded badge-amber">AIGC</span>
-          )}
-          {meta?.action_tags && meta.action_tags.slice(0, 2).map(tag => (
-            <span key={tag} className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--surface-inset)] theme-text-muted">{tag}</span>
-          ))}
-        </div>
+          title={item.display_name}>{shortTitle}</button>
+        {subLine && <p className="truncate text-xs theme-text-secondary" title={subLine}>{subLine}</p>}
         <button title={"按来源筛选 · " + item.original_name} aria-label={"按来源筛选 " + item.original_name} onClick={filter}
           className="block w-full truncate text-left text-xs theme-text-muted hover:underline hover:text-[var(--accent-1)]">
           来源：{item.original_name}
@@ -122,12 +134,15 @@ export function ClipLibraryPage() {
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<Asset>();
   const { tree, setTree, scoped } = useClipBrands(filter.brand, filter.spu);
-  const filtered = !!(scoped || filter.level || filter.fw_class || filter.sg_function || filter.needs_review || filter.replaceable_only || filter.exclude_festival || filter.search || filter.source);
+  const platforms = useClipPlatforms();
+  const filtered = !!(scoped || filter.platform || filter.level || filter.fw_class || filter.sg_function || filter.needs_review || filter.replaceable_only || filter.exclude_festival || filter.search || filter.source);
   const [panel, setPanel] = useState(!!restored);
-  const [dictOpen, setDictOpen] = useState(false);
+  const [importTab, setImportTab] = useState<ImportStatusTab>("");
+  const [rosterOpen, setRosterOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [deletingSourceId, setDeletingSourceId] = useState<number | null>(null);
   const { showToast } = useToast();
   const { can, user } = useAuth();
   const { batch, busy: uploading } = useClipUploads();
@@ -143,7 +158,8 @@ export function ClipLibraryPage() {
     }
   }, [panel, filter, importsPage, batchId, pageSize, importsSize]);
   const allowRetry = can(PERMS.CLIP_LAB_IMPORT);
-  const failed = imports.filter(retryable);
+  const pageActionable = imports.filter(actionable);
+  const pageHasPending = pageActionable.some(r => r.status === "pending");
   const update = (change: Partial<typeof initial>) => {
     setResult(undefined);
     setFilter(old => ({ ...old, page: 1, ...change }));
@@ -162,11 +178,18 @@ export function ClipLibraryPage() {
       try {
         const [res, records] = await Promise.all([
           library.list({ ...scope, page: filter.page, page_size: pageSize, search: filter.search.trim(), source_id: filter.source,
+            platform_code: filter.platform || undefined,
             level: filter.level || undefined, fw_class: filter.fw_class || undefined,
             sg_function: filter.sg_function || undefined, needs_review: filter.needs_review || undefined,
             replaceable_only: filter.replaceable_only || undefined,
             exclude_festival: filter.exclude_festival || undefined }, signal),
-          library.imports({ ...scope, page: importsPage, page_size: panel ? importsSize : 50, batch_id: batchId }, signal),
+          library.imports({
+            ...scope,
+            page: importsPage,
+            page_size: panel ? importsSize : 50,
+            batch_id: batchId,
+            status_filter: panel && importTab ? importTab : undefined,
+          }, signal),
         ]);
         if (signal.aborted) return;
         if (!res.items.length && filter.page > 1) {
@@ -185,7 +208,7 @@ export function ClipLibraryPage() {
     }
     timer = window.setTimeout(load, filter.search ? 230 : 0);
     return () => { ctrl.abort(); window.clearTimeout(timer); };
-  }, [filter, pageSize, importsPage, importsSize, panel, refresh, uploaded, batchId]);
+  }, [filter, pageSize, importsPage, importsSize, panel, importTab, refresh, uploaded, batchId]);
   async function retry(rows: LibraryImport[]) {
     setRetrying(true);
     try {
@@ -195,10 +218,20 @@ export function ClipLibraryPage() {
         await clipApi.reanalyze(row.source_id);
         queued++;
       }
-      showToast("已重新提交 " + queued + " 条视频，稍后自动处理", "success");
+      showToast("已提交 " + queued + " 条视频，稍后自动拆解入库", "success");
       reload();
-    } catch (e) { showToast(e instanceof Error ? e.message : "重试失败", "error"); }
+    } catch (e) { showToast(e instanceof Error ? e.message : "提交失败", "error"); }
     finally { setRetrying(false); }
+  }
+  async function removeImportRow(row: LibraryImport) {
+    if (!window.confirm(`确定移除「${row.original_name}」及其入库记录？`)) return;
+    setDeletingSourceId(row.source_id);
+    try {
+      await library.deleteImport(row.source_id);
+      showToast("已移除入库记录", "success");
+      reload();
+    } catch (e) { showToast(e instanceof Error ? e.message : "移除失败", "error"); }
+    finally { setDeletingSourceId(null); }
   }
 
   return <div className="space-y-5 theme-text-main" onDragOver={e => e.preventDefault()} onDrop={e => {
@@ -210,10 +243,11 @@ export function ClipLibraryPage() {
       filtered={filtered} onReset={() => { setImportsPage(1); update(initial); }}
       actions={<>
         {deletion.bulk}
-        <button className={button} onClick={() => setDictOpen(true)}><BookOpenText size={16} />意图词典</button>
+        <button className={button} onClick={() => setRosterOpen(true)}><Users size={16} />人物花名册</button>
         <button className={button} onClick={() => { setPanel(true); reload(); }}><ListChecks size={16} />入库记录
-          {!!history?.active && <Waiting>已完成 {history.completed} / {history.total} 条</Waiting>}
-          {!!history?.failed && <span className="badge-amber rounded-md px-1.5 text-xs">{history.failed} 异常</span>}
+          {!!history?.active && <Waiting>已完成 {history.completed} / {history.all_total ?? history.total} 条</Waiting>}
+          {!!history?.pending && !history?.failed && <span className="badge-slate rounded-md px-1.5 text-xs">{history.pending} 待分析</span>}
+          {!!history?.failed && <span className="badge-amber rounded-md px-1.5 text-xs">{history.failed} 失败</span>}
         </button>
         {allowRetry && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-4 h-10 disabled:opacity-50"
           disabled={uploading} onClick={() => setFiles([])}><Upload size={16} />{uploading ? "正在上传" : "导入原料视频"}</button>}
@@ -223,6 +257,11 @@ export function ClipLibraryPage() {
       }}>
         <LibraryCategories value={{ level: filter.level, fw_class: filter.fw_class, sg_function: filter.sg_function, needs_review: filter.needs_review, replaceable_only: filter.replaceable_only, exclude_festival: filter.exclude_festival }}
           onChange={next => update(next)} />
+        <select aria-label="来源平台" value={filter.platform} onChange={e => update({ platform: e.target.value })}
+          className="theme-select h-8 rounded-full px-3 text-xs shrink-0">
+          <option value="">全部平台</option>
+          {platforms.map(p => <option key={p.code} value={p.code}>{p.name}</option>)}
+        </select>
       </BrandSpuFilterBar>} />
     <ImportProgress material onFilter={item => {
       setBatchId(item.id); setImportsPage(1); setHistory(undefined); setPanel(true); reload();
@@ -246,7 +285,7 @@ export function ClipLibraryPage() {
             <button className="theme-text-accent text-sm mt-2" onClick={() => { setImportsPage(1); update(initial); }}>查看全部原料</button>
           </> : <>
             <h3 className="font-medium">暂无可用原料</h3>
-            <p className="text-sm theme-text-muted mt-2">导入视频后自动切割并入库，可在入库记录中校对切点。</p>
+            <p className="text-sm theme-text-muted mt-2">导入原料视频后系统会自动拆解、去字幕静音并入库。</p>
           </>}
         </div> :
         <div className={clipGrid}>
@@ -260,11 +299,13 @@ export function ClipLibraryPage() {
           setFilter(old => ({ ...old, page }));
         }} />}
     </section>
-    {dictOpen && <IntentDictionaryModal tree={tree} initialSpuId={filter.spu}
-      onClose={() => setDictOpen(false)} onChanged={reload} />}
+    {rosterOpen && <PersonaRosterModal tree={tree} initialBrandId={filter.brand}
+      onClose={() => setRosterOpen(false)} onChanged={reload} />}
     {selected && <LibraryPlayer initial={selected} search={filter.search} close={() => setSelected(undefined)}
       remove={deletion.single} />}
-    {panel && <Modal open onClose={() => { setPanel(false); if (batchId) setHistory(undefined); setBatchId(undefined); setImportsPage(1); }} title={batchId ? "本批入库记录" : "入库记录"}
+    {panel && <Modal open maxWidthClass="max-w-2xl"
+      onClose={() => { setPanel(false); if (batchId) setHistory(undefined); setBatchId(undefined); setImportTab(""); setImportsPage(1); }}
+      title={batchId ? "本批入库记录" : "入库记录"}
       bodyRef={importsRef}
       footer={<Pagination name="入库记录" inline showTotal scrollRef={importsRef}
         page={importsPage} pageSize={importsSize} total={history?.total ?? 0} loading={refreshing}
@@ -272,34 +313,88 @@ export function ClipLibraryPage() {
           setRefreshing(true);
           setImportsPage(page);
           setImportsSize(size);
-        }} />}
-      subtitle={imports.some(row => row.status === "awaiting_review")
-        ? "请逐条校对待确认的视频。确认全部切点后，在校对页选择「整批入库」。"
-        : "视频切割后自动入库。需要调整时，可校对整条视频的切点，保存后自动更新原料。"}>
-      {history && history.completed < history.total && <div className="flex items-center gap-3 flex-wrap text-sm">
-        <span role="status" className="font-medium tabular-nums inline-flex gap-2 items-center">
-          {!!history.active && <LoaderCircle aria-hidden size={14} className="theme-text-accent motion-safe:animate-spin" />}
-          {batchId ? "本批" : ""}已完成 {history.completed} / {history.total} 条
-        </span>
-        {!!history.failed && <span className="text-xs theme-text-muted">{history.failed} 条异常</span>}
-        {allowRetry && failed.length > 0 && <button className={button + " ml-auto"} disabled={retrying}
-          onClick={() => retry(failed)}>{retrying ? <Waiting>提交中</Waiting> : "重试本页失败项（" + failed.length + "）"}</button>}
-      </div>}
-      {!imports.length && <p className="my-5 text-sm theme-text-muted">{refreshing ? <Waiting>正在加载入库记录</Waiting> : error || "暂无入库记录"}</p>}
-      {imports.map(row => <div key={row.stage + row.id} className="py-4 border-b border-[var(--border-subtle)] last:border-0">
-        <p className="break-all text-sm font-medium">{row.original_name}</p>
-        <div className="flex flex-wrap gap-2 items-center mt-2 text-xs">
-          <ImportStatus row={row} />
-          {row.stage === "catalog" && row.status !== "awaiting_review" && !busy(row) && <span className="theme-text-muted">已入库 {row.count} 条素材（含组内镜头）</span>}
-          {row.can_review && <Link className="ml-auto theme-text-accent hover:underline"
-            state={{ importHistory: { filter, importsPage, batchId, pageSize, importsSize } }}
-            to={"/clip-lab/review/" + row.source_id}>校对切点</Link>}
-          {allowRetry && retryable(row) && <button disabled={retrying} className="ml-auto theme-text-accent" onClick={() => retry([row])}>
-            {row.stage === "analysis" ? "v1.0 开始分析" : "重试入库"}
-          </button>}
-        </div>
-        {row.errors.map((msg, i) => <p key={i} className="mt-2 text-xs theme-text-muted">{msg}</p>)}
-      </div>)}
+        }} />}>
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        {([
+          { key: "" as ImportStatusTab, label: "全部", count: history?.all_total ?? history?.total ?? 0, show: true },
+          { key: "active" as ImportStatusTab, label: "处理中", count: history?.active ?? 0, show: !!(history?.active || importTab === "active") },
+          { key: "pending" as ImportStatusTab, label: "待分析", count: history?.pending ?? 0, show: !!(history?.pending || importTab === "pending") },
+          { key: "failed" as ImportStatusTab, label: "失败", count: history?.failed ?? 0, show: !!(history?.failed || importTab === "failed") },
+          { key: "ready" as ImportStatusTab, label: "已完成", count: history?.completed ?? 0, show: true },
+        ]).filter(t => t.show).map(t => (
+          <button key={t.key || "all"} type="button"
+            onClick={() => { setImportTab(t.key); setImportsPage(1); }}
+            className={"px-3 py-1 rounded-full text-xs border transition-colors whitespace-nowrap " +
+              (importTab === t.key
+                ? "bg-rose-500/20 border-rose-500/45 text-white font-semibold"
+                : "bg-[var(--surface-inset)] border-[var(--border-subtle)] theme-text-muted hover:text-[var(--text-main)]")}>
+            {t.label} <span className="tabular-nums opacity-80 ml-0.5">{t.count}</span>
+          </button>
+        ))}
+        {allowRetry && pageActionable.length > 0 && (
+          <button type="button" disabled={retrying} onClick={() => retry(pageActionable)}
+            className="ml-auto theme-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 h-8 text-xs font-semibold disabled:opacity-50 whitespace-nowrap">
+            {retrying ? <Waiting>提交中</Waiting> : (pageHasPending ? `批量开始分析（${pageActionable.length}）` : `重试失败项（${pageActionable.length}）`)}
+          </button>
+        )}
+      </div>
+      {!imports.length && <p className="my-6 text-center text-sm theme-text-muted">{refreshing ? <Waiting>正在加载入库记录</Waiting> : error || "当前分类暂无记录"}</p>}
+      <div className="divide-y divide-[var(--border-subtle)]">
+        {imports.map(row => (
+          <div key={row.stage + row.id} className="flex items-center gap-3 py-3">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <p className="truncate text-sm font-semibold" title={row.original_name}>{row.original_name}</p>
+              <div className="flex flex-wrap items-center gap-2 text-xs theme-text-muted">
+                <ImportStatus row={row} />
+                {row.stage === "catalog" && row.status === "ready" && (
+                  <span className="tabular-nums">已入库 {row.count} 条素材</span>
+                )}
+                {row.status === "pending" && <span>历史迁移视频，点击自动拆解入库</span>}
+                {(row.status === "failed" || row.status === "partial") && row.errors[0] && (
+                  <span className="truncate max-w-[360px]" title={row.errors[0]}>{row.errors[0]}</span>
+                )}
+                {row.stage === "analysis" && row.status === "processing" && (
+                  <span>{row.progress >= 78 ? "正在执行云端去字幕" : "正在提取画面与口播"}</span>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {row.status === "ready" && row.stage === "catalog" && (
+                <button type="button"
+                  onClick={() => {
+                    setPanel(false);
+                    setBatchId(undefined);
+                    setImportTab("");
+                    update({ source: row.source_id, name: row.original_name });
+                  }}
+                  className="inline-flex items-center gap-0.5 text-xs font-medium text-emerald-400 hover:underline whitespace-nowrap">
+                  查看原料 <ChevronRight size={13} />
+                </button>
+              )}
+              {allowRetry && row.status === "pending" && (
+                <button type="button" disabled={retrying} onClick={() => retry([row])}
+                  className="inline-flex items-center gap-1 text-xs font-semibold theme-text-accent hover:underline whitespace-nowrap disabled:opacity-50">
+                  <Play size={11} fill="currentColor" /> 开始分析
+                </button>
+              )}
+              {allowRetry && (row.status === "failed" || row.status === "partial") && (
+                <button type="button" disabled={retrying} onClick={() => retry([row])}
+                  className="theme-btn-secondary rounded-lg px-2.5 h-7 text-xs font-medium whitespace-nowrap disabled:opacity-50">
+                  重试
+                </button>
+              )}
+              {allowRetry && !busy(row) && row.status !== "ready" && (
+                <button type="button" aria-label={"移除 " + row.original_name} title="移除"
+                  disabled={deletingSourceId === row.source_id}
+                  onClick={() => removeImportRow(row)}
+                  className="grid place-items-center size-7 rounded-lg theme-text-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors disabled:opacity-40">
+                  <Trash2 size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
     </Modal>}
   </div>;
 }

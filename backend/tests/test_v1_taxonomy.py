@@ -21,7 +21,7 @@ def test_v11_taxonomy_counts():
         "N段式口播", "KOL/KOC推荐", "一镜到底", "街头采访", "福利促销", "微剧情",
     }
     assert len(SG_LABELS) == 8
-    assert len(PERSONA_ROLE_LABELS) == 5
+    assert len(PERSONA_ROLE_LABELS) == 6
     assert len(SUBJECT_ZONE_LABELS) == 10
 
 

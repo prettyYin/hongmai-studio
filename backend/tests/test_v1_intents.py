@@ -78,8 +78,8 @@ def test_merge_intents_rewrites_history_and_enables_exact_cross_match():
         catalog_v1.sync_source_assets(db, s2, r2, _make_analysis("黑眼圈拍开"))
         db.commit()
 
-        # Before merge: different slot keys -> 0 exact match, 1 semantic fallback? Check exact
-        g_a = db.scalar(select(ClipAsset).where(ClipAsset.source_id == s1.id, ClipAsset.kind == "group", ClipAsset.start_frame == 0))
+        # Before merge: single-shot units are stored directly as kind="shot" (no redundant 1-shot group wrapper)
+        g_a = db.scalar(select(ClipAsset).where(ClipAsset.source_id == s1.id, ClipAsset.kind == "shot", ClipAsset.start_frame == 0))
         res_before = intent_registry.find_matching_assets(db, g_a)
         assert len(res_before["exact_matches"]) == 0
 
@@ -88,7 +88,7 @@ def test_merge_intents_rewrites_history_and_enables_exact_cross_match():
         t_dup = db.scalar(select(ClipIntentTerm).where(ClipIntentTerm.intent_name == "黑眼圈拍开"))
         merged = intent_registry.merge_intents(db, spu.id, [t_dup.id], t_target.id)
         assert merged["merged_count"] == 1
-        assert merged["updated_assets"] == 2  # group + shot in video B
+        assert merged["updated_assets"] == 1  # single shot in video B (no redundant 1-shot group)
 
         # After merge: exact cross-video match succeeds!
         db.expire_all()
@@ -100,7 +100,7 @@ def test_merge_intents_rewrites_history_and_enables_exact_cross_match():
         assert score == 1.0
 
         # LOCKED shot is blocked from local swap
-        g_locked = db.scalar(select(ClipAsset).where(ClipAsset.source_id == s1.id, ClipAsset.kind == "group", ClipAsset.start_frame == 100))
+        g_locked = db.scalar(select(ClipAsset).where(ClipAsset.source_id == s1.id, ClipAsset.kind == "shot", ClipAsset.start_frame == 100))
         locked_res = intent_registry.find_matching_assets(db, g_locked)
         assert locked_res["blocked_reason"] is not None
         assert locked_res["exact_matches"] == []

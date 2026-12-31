@@ -20,7 +20,8 @@ from app.models import (
     utcnow_naive,
 )
 from app.schemas.clip_frameworks import V1RestoreRequest, V1SaveRequest, V1SuggestRequest
-from app.services.v1_engine import catalog_v1
+from app.services.clip_lab_storage import media_path
+from app.services.v1_engine import catalog_v1, persona_registry, visual_dedup
 from app.services.v1_engine.taxonomy import (
     CONFIDENCE_AUTO_PASS_THRESHOLD,
     ENGINE_VERSION,
@@ -152,11 +153,22 @@ def save(source_id: int, payload: V1SaveRequest, db: DB, user: Reader):
     except Exception as exc:
         raise HTTPException(422, f"框架结构校验失败：{exc}") from exc
 
-    data = validated.model_dump()
+    data = visual_dedup.annotate_payload_visual_groups(db, source, revision, validated.model_dump())
+    validated = V1AnalysisResult.model_validate(data)
     if payload.confirm:
-        # When user explicitly confirms, mark reviewed items as clean unless user left doubts empty
+        # When user explicitly confirms, mark reviewed items as clean and silently harvest face samples
         data["auto_passed"] = True
         data["summary"]["confirmed_by_human"] = True
+        try:
+            src_file = media_path(source.storage_key)
+            if src_file.is_file():
+                for fw in validated.frameworks:
+                    if fw.persona and fw.persona != "通用主体":
+                        persona_registry.harvest_face_sample_if_matched(
+                            db, source.brand_id, fw.persona, src_file, fw.start_frame, fw.end_frame,
+                        )
+        except Exception:
+            pass
 
     ver = _next_version(db, source.id, user.id)
     kind = "confirmed" if payload.confirm else "draft"
@@ -173,7 +185,23 @@ def save(source_id: int, payload: V1SaveRequest, db: DB, user: Reader):
     ))
     source.stream_info = dict(info, v1_summary=data["summary"])
     db.flush()
-    asset_count = catalog_v1.sync_source_assets(db, source, revision, validated)
+    asset_count = 0
+    if source.destination == "material":
+        # Check if any replaceable interval lacks a clean silent edition yet
+        existing_clean = _existing_clean_segments(db, source.id, revision.version)
+        if _needs_clean_job(validated, existing_clean):
+            db.add(ClipJob(
+                source_id=source.id,
+                revision_id=revision.id,
+                created_by=user.id,
+                kind="catalog_v1",
+                status="queued",
+                progress=0,
+            ))
+        else:
+            asset_count = catalog_v1.sync_source_assets(
+                db, source, revision, validated, clean_segments=existing_clean,
+            )
     db.commit()
     return {
         "version": ver,
@@ -236,7 +264,59 @@ def restore(source_id: int, payload: V1RestoreRequest, db: DB, user: Reader):
         created_at=utcnow_naive(),
     ))
     db.flush()
-    if isinstance(old.payload, dict) and old.payload.get("schema_version") == "1.0.0":
-        catalog_v1.sync_source_assets(db, source, revision, old.payload)
+    if source.destination == "material" and isinstance(old.payload, dict) and str(old.payload.get("schema_version") or "").startswith("1."):
+        try:
+            annotated = visual_dedup.annotate_payload_visual_groups(db, source, revision, old.payload)
+            validated = V1AnalysisResult.model_validate(annotated)
+            existing_clean = _existing_clean_segments(db, source.id, revision.version)
+            if _needs_clean_job(validated, existing_clean):
+                db.add(ClipJob(
+                    source_id=source.id,
+                    revision_id=revision.id,
+                    created_by=user.id,
+                    kind="catalog_v1",
+                    status="queued",
+                    progress=0,
+                ))
+            else:
+                catalog_v1.sync_source_assets(db, source, revision, validated, clean_segments=existing_clean)
+        except Exception:
+            pass
     db.commit()
     return {"version": ver, "kind": "draft"}
+
+
+def _existing_clean_segments(db, source_id: int, cut_version: int) -> list[dict]:
+    from app.models import ClipLibraryMedia
+    prefix = f"CleanV1/{source_id}/v{cut_version}/"
+    rows = db.scalars(
+        select(ClipLibraryMedia).where(
+            ClipLibraryMedia.source_id == source_id,
+            ClipLibraryMedia.storage_key.like(f"{prefix}%"),
+        )
+    ).all()
+    return [
+        {
+            "start_frame": r.start_frame,
+            "end_frame": r.end_frame,
+            "storage_key": r.storage_key,
+            "stamp": r.stamp,
+            "engine": "mediakit-erase-pro-v5",
+        }
+        for r in rows
+    ]
+
+
+def _needs_clean_job(result: V1AnalysisResult, existing_clean: list[dict]) -> bool:
+    for fw in result.frameworks:
+        for g in fw.groups:
+            if g.replace_policy in ("FREE", "GROUP_ONLY"):
+                if not any(s["start_frame"] <= g.start_frame and g.end_frame <= s["end_frame"] for s in existing_clean):
+                    return True
+            else:
+                for ix in g.shot_indices:
+                    shot = next((s for s in result.shots if s.index == ix), None)
+                    if shot and shot.replace_policy in ("FREE", "GROUP_ONLY"):
+                        if not any(s["start_frame"] <= shot.start_frame and shot.end_frame <= s["end_frame"] for s in existing_clean):
+                            return True
+    return False

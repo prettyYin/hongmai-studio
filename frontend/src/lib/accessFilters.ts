@@ -1,9 +1,9 @@
 import { PERMISSION_MODULE_LABELS } from "./permissions.ts";
 import type { PermissionDef, RoleRecord, UserRecord } from "@/types/api";
 
-export type UserFilter = { search: string; status: string; role: string; brand: string };
+export type UserFilter = { search: string; status: string; role: string; brand: string; platform: string };
 export type RoleFilter = { search: string; type: string; module: string };
-export const initialUsers: UserFilter = { search: "", status: "", role: "", brand: "" };
+export const initialUsers: UserFilter = { search: "", status: "", role: "", brand: "", platform: "" };
 export const initialRoles: RoleFilter = { search: "", type: "", module: "" };
 
 export function matchUser(user: UserRecord, filter: UserFilter) {
@@ -11,6 +11,14 @@ export function matchUser(user: UserRecord, filter: UserFilter) {
   if (query && ![user.username, user.display_name].some(v => v?.toLowerCase().includes(query))) return false;
   if (filter.status && user.is_active !== (filter.status === "active")) return false;
   if (filter.role && !user.roles.includes(filter.role)) return false;
+  if (filter.platform) {
+    const pIds = user.platform_ids?.length ? user.platform_ids : (user.platforms ?? []).map(p => p.id);
+    if (filter.platform === "none") {
+      if (pIds.length) return false;
+    } else if (!pIds.includes(Number(filter.platform))) {
+      return false;
+    }
+  }
   if (!filter.brand) return true;
   const allBrands = user.roles.includes("super_admin");
   const ids = user.brand_ids?.length ? user.brand_ids : (user.brands ?? []).map(b => b.id);

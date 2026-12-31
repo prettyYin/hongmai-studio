@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
@@ -18,6 +18,66 @@ from app.models import Base
 from app.seed import run_seed
 
 
+def _ensure_clip_persona_voice_column(target_engine) -> None:
+    """Idempotently add voice_embeddings JSON column to clip_personas on SQLite/MySQL."""
+    try:
+        cols = {c["name"] for c in inspect(target_engine).get_columns("clip_personas")}
+    except Exception:
+        return
+    if "voice_embeddings" in cols:
+        return
+    dialect = target_engine.dialect.name
+    ddl = (
+        "ALTER TABLE clip_personas ADD COLUMN voice_embeddings JSON DEFAULT '[]'"
+        if dialect == "sqlite"
+        else "ALTER TABLE clip_personas ADD COLUMN voice_embeddings JSON NULL"
+    )
+    with target_engine.begin() as conn:
+        conn.execute(text(ddl))
+
+
+def _ensure_multi_platform_schema(target_engine) -> None:
+    """Idempotently add multi-platform & brand permission ceiling columns on SQLite/MySQL."""
+    insp = inspect(target_engine)
+    dialect = target_engine.dialect.name
+    table_names = set(insp.get_table_names())
+
+    alterations: list[tuple[str, str, str]] = [
+        (
+            "brands",
+            "restrict_permissions",
+            "ALTER TABLE brands ADD COLUMN restrict_permissions BOOLEAN NOT NULL DEFAULT 0",
+        ),
+        (
+            "brands",
+            "allowed_permissions",
+            (
+                "ALTER TABLE brands ADD COLUMN allowed_permissions JSON DEFAULT '[]'"
+                if dialect == "sqlite"
+                else "ALTER TABLE brands ADD COLUMN allowed_permissions JSON NULL"
+            ),
+        ),
+        (
+            "clip_sources",
+            "platform_code",
+            "ALTER TABLE clip_sources ADD COLUMN platform_code VARCHAR(64) NOT NULL DEFAULT 'kuaishou'",
+        ),
+        (
+            "clip_uploads",
+            "platform_code",
+            "ALTER TABLE clip_uploads ADD COLUMN platform_code VARCHAR(64) NOT NULL DEFAULT 'kuaishou'",
+        ),
+    ]
+    for table, column, ddl in alterations:
+        if table not in table_names:
+            continue
+        cols = {c["name"] for c in insp.get_columns(table)}
+        if column in cols:
+            continue
+        with target_engine.begin() as conn:
+            conn.execute(text(ddl))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Ensure upload directory exists
@@ -25,6 +85,8 @@ async def lifespan(_app: FastAPI):
 
     # Ensure tables exist (safe no-op if Alembic already ran) and seed baseline data
     Base.metadata.create_all(bind=engine)
+    _ensure_clip_persona_voice_column(engine)
+    _ensure_multi_platform_schema(engine)
     run_seed()
 
     if settings.SCHEDULER_ENABLED:

@@ -188,12 +188,17 @@ class Dialogue:
         job = self.inputs.db.scalar(select(ClipJob).filter_by(source_id=sid, kind="script")
                                     .order_by(ClipJob.id.desc()).limit(1))
         provisional = place == "main" and getattr(movie, "provisional", False)
-        if not job or (job.status != "ready" and not provisional):
+        v1_asr = (not job or job.status != "ready") and bool(movie.lines)
+        if not v1_asr and (not job or (job.status != "ready" and not provisional)):
             return
         limits = self.bounds[place] = (movie.times[start], movie.times[end])
         cuts = boundaries(movie)
-        lips = [(movie.times[e.start], movie.times[e.end]) for e in walk(remix.timeline(movie))
-                if (e.data.get("profile") or {}).get("speech") and not e.children]
+        lips = [] if v1_asr else [
+            (movie.times[e.start], movie.times[e.end]) for e in walk(remix.timeline(movie))
+            if (e.data.get("profile") or {}).get("speech") and not e.children
+        ]
+        cue_job_id = 0 if v1_asr else job.id
+        cue_revision = movie.revision.version if v1_asr else job.result.get("revision", 0)
         for index, line in enumerate(movie.lines):
             if not spoken(line) or not intersects(line, *limits):
                 continue
@@ -204,11 +209,11 @@ class Dialogue:
                 reason = "这句口播跨越了不同的音频片段，请先核对"
             if any(intersects(line, x, y) for x, y in lips):
                 reason = "出镜讲话口型受保护"
-            if not job.result.get("separated", True):
+            if not v1_asr and not job.result.get("separated", True):
                 reason = "人声与背景音尚未分离，暂时无法修改口播"
-            if provisional:
+            if not v1_asr and provisional:
                 reason = "口播精校中"
-            cue = dict(key=key, source=sid, place=place, job=job.id, revision=job.result.get("revision", 0),
+            cue = dict(key=key, source=sid, place=place, job=cue_job_id, revision=cue_revision,
                        index=index, start_ms=a, end_ms=b, original=words(line), text=words(line),
                        initial=self.base.get(key, {}).get("text", words(line)), reference=None,
                        blocked=reason, shot=remix.speech_owner(line, cuts), name=movie.source.original_name)

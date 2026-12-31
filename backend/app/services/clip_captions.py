@@ -98,7 +98,54 @@ def stamp(ms):
     return f"{n//360000}:{n//6000%60:02}:{n//100%60:02}.{n%100:02}"
 
 
-def script(work, cues, dest, w, h, *, shift=0.):
+def _framework_subtitle_spans(main) -> list[tuple[float, float, bool, dict]]:
+    """Return (start_ms, end_ms, has_burned_subtitle, subtitle_style) for v1.2 frameworks."""
+    try:
+        from app.database import SessionLocal
+        from app.services.v1_engine import catalog_v1
+
+        with SessionLocal() as db:
+            payload = catalog_v1.latest_v1_payload(db, main.source.id, main.revision.id)
+        if not isinstance(payload, dict):
+            return []
+        spans = []
+        for fw in payload.get("frameworks") or []:
+            if not isinstance(fw, dict):
+                continue
+            a = float(fw.get("start_sec") or 0.0) * 1000.0
+            b = float(fw.get("end_sec") or 0.0) * 1000.0
+            has_sub = bool(fw.get("has_burned_subtitle", True))
+            st = fw.get("subtitle_style") if isinstance(fw.get("subtitle_style"), dict) else {}
+            if b > a:
+                spans.append((a, b, has_sub, st))
+        return spans
+    except Exception:
+        return []
+
+
+def _hex_to_ass_bgr(value: str | None, fallback: str) -> str:
+    s = str(value or "").strip().lstrip("#")
+    if re.fullmatch(r"[0-9a-fA-F]{6}", s):
+        return (s[4:6] + s[2:4] + s[0:2]).upper()
+    return fallback
+
+
+def _style_from_v1(sub_style: dict | None, w: int, h: int):
+    st = sub_style or {}
+    cy_raw = float(st.get("position_y_ratio", 0.76) or 0.76)
+    cy = max(0.25, min(0.90, cy_raw))
+    lvl = str(st.get("font_size_level") or "medium").lower()
+    size_mult = 0.025 if lvl == "small" else (0.039 if lvl == "large" else 0.031)
+    height = min(size_mult * h, 0.072 * w)
+    advance = min(0.062 * w, height * 1.05)
+    fill = _hex_to_ass_bgr(st.get("text_color"), "FFFFFF")
+    stroke = _hex_to_ass_bgr(st.get("outline_color"), "000000")
+    border_style = 3 if st.get("has_bg_box") else 1
+    border = 0.10 if border_style == 3 else 0.082
+    return height, advance, 0.5, cy, fill, stroke, -1, border, border_style
+
+
+def script(work, cues, dest, w, h, *, shift=0., subtitle_spans=None):
     screen = work/"script-v1"/"screen.json"
     rows = json.loads(screen.read_bytes()) if screen.is_file() else []
     preview = cv2.VideoCapture(str(work/"preview.mp4")) if rows else None
@@ -118,7 +165,18 @@ def script(work, cues, dest, w, h, *, shift=0.):
                 others = [row for row in rows if row["confidence"] >= .85 and .52 <= row["box"][1] < .88
                           and row["box"][0] < .5 < row["box"][2] and not clip_clean.PROTECTED.search(row["text"])]
                 ref = min(others, key=lambda row: abs(row["start_ms"]-a), default=None)
-            size, advance, cx, cy, fill, stroke, bold, border = style(ref, preview, w, h)
+            border_style = 1
+            matched_v1_style = None
+            if ref is None and subtitle_spans:
+                mid = (a + b) / 2.0
+                for sa, sb, _has_sub, st in subtitle_spans:
+                    if sa <= mid <= sb and st:
+                        matched_v1_style = st
+                        break
+            if matched_v1_style:
+                size, advance, cx, cy, fill, stroke, bold, border, border_style = _style_from_v1(matched_v1_style, w, h)
+            else:
+                size, advance, cx, cy, fill, stroke, bold, border = style(ref, preview, w, h)
             text = re.sub(r"\s+", " ", text).translate(str.maketrans({"\\": "＼", "{": "｛", "}": "｝"}))
             # Break long edited lines into successive legible phrases on the same baseline.
             chunks, chunk = [], ""
@@ -135,8 +193,9 @@ def script(work, cues, dest, w, h, *, shift=0.):
                 half = min(.48, units(chunk)*advance/(2*w)+.02)
                 x = round(max(half, min(cx, 1-half))*w)
                 y = round(min(.91*h-size*.6, max(size*.6, cy*h)))
+                box_tag = f"\\4c&H000000&" if border_style == 3 else ""
                 tags = (rf"{{\pos({x},{y})\b{bold}\fs{round(size*1.28)}\fscx{round(100*advance/size)}"
-                        rf"\bord{size*border:.2f}\1c&H{fill}&\3c&H{stroke}&}}")
+                        rf"\bord{size*border:.2f}\1c&H{fill}&\3c&H{stroke}&{box_tag}}}")
                 start = a + (b-a)*elapsed/len(text)
                 elapsed += len(chunk)
                 end = a + (b-a)*elapsed/len(text)
@@ -270,13 +329,24 @@ def processors(stack, ocr=None):
 
 
 def prepare(main, plan, clips, folder, w, h, progress, *, edited=()):
+    subtitle_spans = _framework_subtitle_spans(main)
     cues = spoken([line for i, line in enumerate(main.lines) if f"main:{i}" not in edited], plan.positions)
+    if subtitle_spans:
+        filtered = []
+        for cue in cues:
+            mid = (cue[0] + cue[1]) / 2.0
+            has_sub = next((hs for sa, sb, hs, _ in subtitle_spans if sa <= mid <= sb), True)
+            if has_sub:
+                filtered.append(cue)
+        cues = filtered
     scan = spoken(main.lines, plan.positions) if edited else cues
     if not scan:
         return {}, False
     if cues:
-        script(media_path(main.source.work_key), cues, folder/"voice.ass", w, h)
+        script(media_path(main.source.work_key), cues, folder/"voice.ass", w, h, subtitle_spans=subtitle_spans)
     ocr = os.environ.get("CLIP_OCR_PYTHON") or "E:/Environment/ocr-venv/Scripts/python.exe"
+    if Processor is None or not Path(ocr).is_file():
+        return {}, bool(cues)
     checked = {}
     with ExitStack() as stack:
         detector, painter = processors(stack, ocr)

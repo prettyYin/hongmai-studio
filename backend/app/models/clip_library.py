@@ -170,3 +170,23 @@ class ClipIntentTerm(Base, TimestampMixin):
     intent_name: Mapped[str] = mapped_column(String(64))
     aliases: Mapped[list] = mapped_column(JSON, default=list)
     usage_count: Mapped[int] = mapped_column(default=0)
+
+
+class ClipPersona(Base, TimestampMixin):
+    """Per-brand persona roster combining local InsightFace ArcFace 512d embeddings and commercial role."""
+    __tablename__ = "clip_personas"
+    __table_args__ = (
+        UniqueConstraint("brand_id", "name", name="uq_clip_persona_brand_name"),
+        Index("ix_clip_persona_brand_role", "brand_id", "persona_role"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[BigIntPK]
+    brand_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("brands.id"), index=True)
+    name: Mapped[str] = mapped_column(String(64))
+    persona_role: Mapped[str] = mapped_column(String(24), default="KOC")
+    face_embeddings: Mapped[list] = mapped_column(JSON, default=list)
+    voice_embeddings: Mapped[list] = mapped_column(JSON, default=list)
+    avatar_b64: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="active")
+    usage_count: Mapped[int] = mapped_column(default=0)

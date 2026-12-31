@@ -37,7 +37,7 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.services.clip_lab_storage import media_path
-from app.services.v1_engine import intent_registry
+from app.services.v1_engine import intent_registry, visual_dedup
 from app.services.v1_engine.taxonomy import (
     AUDIO_MODE_LABELS,
     CUT_TYPE_LABELS,
@@ -142,6 +142,52 @@ def _reset_asset_children(db, asset_id: int) -> None:
     db.execute(delete(ClipAssetAction).where(ClipAssetAction.asset_id == asset_id))
     db.execute(delete(ClipAssetSearchTerm).where(ClipAssetSearchTerm.asset_id == asset_id))
     db.execute(delete(ClipAssetMember).where(ClipAssetMember.parent_id == asset_id))
+
+
+def _ensure_clean_media_records(
+    db, source: ClipSource, clean_segments: list[dict[str, Any]] | None,
+) -> list[tuple[int, int, ClipLibraryMedia, str]]:
+    """Register clean silent ClipLibraryMedia rows for erased replaceable intervals."""
+    if not clean_segments:
+        return []
+    registered: list[tuple[int, int, ClipLibraryMedia, str]] = []
+    for seg in clean_segments:
+        a = int(seg["start_frame"])
+        b = int(seg["end_frame"])
+        key = str(seg["storage_key"])
+        seg_engine = str(seg.get("engine") or "mediakit-erase-pro-v5")
+        path = media_path(key)
+        st = path.stat() if path.is_file() else None
+        stamp_val = str(seg.get("stamp") or (f"{st.st_size}-{st.st_mtime_ns}" if st else "0-0"))
+        existing = db.scalar(select(ClipLibraryMedia).where(ClipLibraryMedia.storage_key == key))
+        if existing:
+            existing.source_id = source.id
+            existing.stamp = stamp_val
+            existing.start_frame = a
+            existing.end_frame = b
+            media = existing
+        else:
+            media = ClipLibraryMedia(
+                source_id=source.id,
+                job_id=None,
+                storage_key=key,
+                stamp=stamp_val,
+                start_frame=a,
+                end_frame=b,
+            )
+            db.add(media)
+        db.flush()
+        registered.append((a, b, media, seg_engine))
+    return registered
+
+
+def _find_clean_media(
+    clean_medias: list[tuple[int, int, ClipLibraryMedia, str]], start_frame: int, end_frame: int,
+) -> tuple[ClipLibraryMedia, str] | None:
+    for a, b, media, seg_engine in clean_medias:
+        if a <= start_frame and end_frame <= b:
+            return media, seg_engine
+    return None
 
 
 def _upsert_asset(
@@ -251,8 +297,17 @@ def sync_source_assets(
     source: ClipSource,
     revision: ClipRevision,
     analysis: V1AnalysisResult | dict[str, Any],
+    *,
+    clean_segments: list[dict[str, Any]] | None = None,
 ) -> int:
-    """Synchronize all L3 / L2 / L1 assets for one source revision atomically."""
+    """Synchronize all L3 / L2 / L1 assets for one material source revision atomically.
+
+    Strict isolation rule: benchmark/legacy originals are remix templates and MUST NEVER
+    be cataloged into the 原料库 (clip_assets / clip_library_imports / clip_intent_terms).
+    """
+    if source.destination != "material":
+        return 0
+
     if isinstance(analysis, dict):
         result = V1AnalysisResult.model_validate(analysis)
     else:
@@ -261,6 +316,8 @@ def sync_source_assets(
     spu = db.get(BrandSpu, source.spu_id)
     spu_name = spu.name if spu else result.spu_name
     media = _ensure_source_media_record(db, source)
+    clean_medias = _ensure_clean_media_records(db, source, clean_segments)
+    has_orig_audio = bool((source.stream_info or {}).get("has_audio"))
     fps = float(result.fps)
 
     # Deactivate old active assets for this source before re-activating current revision keys
@@ -273,6 +330,7 @@ def sync_source_assets(
 
     shot_map = {s.index: s for s in result.shots}
     created_assets = 0
+    dedup_candidates: list[ClipAsset] = []
 
     for fw in result.frameworks:
         fw_label = FW_LABELS[fw.fw_class]
@@ -282,7 +340,7 @@ def sync_source_assets(
         fw_first_shot = min(ix for g in fw.groups for ix in g.shot_indices)
         fw_last_shot = max(ix for g in fw.groups for ix in g.shot_indices)
 
-        group_assets: list[ClipAsset] = []
+        fw_child_assets: list[ClipAsset] = []
         fw_all_tags: list[str] = []
 
         for g in fw.groups:
@@ -311,6 +369,10 @@ def sync_source_assets(
                 s_dur_ms = round((shot.end_frame - shot.start_frame) * 1000.0 / fps)
                 s_tags = clean_action_tags(shot.action_tags, s_intent, s_sg_label)
                 s_display = f"{s_sg_label} · {s_intent}"
+                s_replaceable = shot.replace_policy in ("FREE", "GROUP_ONLY") or g.replace_policy in ("FREE", "GROUP_ONLY")
+                s_clean_hit = _find_clean_media(clean_medias, shot.start_frame, shot.end_frame) if s_replaceable else None
+                s_media_id = s_clean_hit[0].id if s_clean_hit else media.id
+                s_is_clean = s_clean_hit is not None
                 s_profile = {
                     "v1": True,
                     "level": "shot",
@@ -347,14 +409,23 @@ def sync_source_assets(
                     "trimmable_label": TRIMMABLE_LABELS.get(g.trimmable, g.trimmable),
                     "confidence": shot.confidence,
                     "needs_review": shot.confidence < 0.80,
+                    "clean_edition": s_is_clean,
+                    "subtitle_erased": s_is_clean,
+                    "audio_muted": s_is_clean,
+                    "clean_engine": s_clean_hit[1] if s_clean_hit else "",
+                    "has_original_audio_preview": has_orig_audio,
                     "groups": [s_sg_label, fw_label, "单镜"],
-                    "speech": fw.audio_mode == "LIVE_SPEECH",
+                    "speech": shot.replace_policy == "LOCKED",
+                    "visual_group_id": shot.visual_group_id,
+                    "copies": shot.copies,
                 }
                 s_key = f"v1:{source.id}:r{revision.version}:shot:{shot.start_frame}:{shot.end_frame}"
                 s_groups = [
                     s_sg_label, fw_label, "单镜", shot.sg_function, fw.fw_class,
                     shot.subject_zone, f"rp:{shot.replace_policy}", s_slot,
                 ]
+                if s_is_clean:
+                    s_groups.append("clean:erased")
                 if fw.has_festival_timing:
                     s_groups.append("flag:festival")
                 s_asset = _upsert_asset(
@@ -368,7 +439,7 @@ def sync_source_assets(
                     first_shot=shot.index,
                     last_shot=shot.index,
                     duration_ms=s_dur_ms,
-                    media_id=media.id,
+                    media_id=s_media_id,
                     name=f"{fw_label}_{s_sg_label}_{s_intent}",
                     display_name=s_display,
                     category=s_sg_label,
@@ -384,11 +455,21 @@ def sync_source_assets(
                         *[m.desc for m in shot.semantic_markers],
                     ],
                 )
+                s_asset.original = not s_is_clean
                 shot_assets.append(s_asset)
+                dedup_candidates.append(s_asset)
                 created_assets += 1
 
             g_tags = clean_action_tags(g.action_tags, g_intent, sg_label)
             fw_all_tags.extend([g_intent, *g_tags])
+            # Do NOT wrap a 1-shot unit in a redundant kind="group" asset; attach the shot directly to its framework.
+            if len(shot_assets) == 1:
+                fw_child_assets.append(shot_assets[0])
+                continue
+            g_replaceable = g.replace_policy in ("FREE", "GROUP_ONLY")
+            g_clean_hit = _find_clean_media(clean_medias, g.start_frame, g.end_frame) if g_replaceable else None
+            g_media_id = g_clean_hit[0].id if g_clean_hit else media.id
+            g_is_clean = g_clean_hit is not None
             g_profile = {
                 "v1": True,
                 "level": "group",
@@ -423,13 +504,22 @@ def sync_source_assets(
                 "confidence": g.confidence,
                 "needs_review": g.needs_review,
                 "doubts": g.doubts,
+                "clean_edition": g_is_clean,
+                "subtitle_erased": g_is_clean,
+                "audio_muted": g_is_clean,
+                "clean_engine": g_clean_hit[1] if g_clean_hit else "",
+                "has_original_audio_preview": has_orig_audio,
                 "groups": [sg_label, fw_label, "镜头组"],
+                "visual_group_id": g.visual_group_id,
+                "copies": g.copies,
             }
             g_key = f"v1:{source.id}:r{revision.version}:group:{g.start_frame}:{g.end_frame}"
             g_groups = [
                 sg_label, fw_label, "镜头组", g.sg_function, fw.fw_class,
                 g.subject_zone, f"rp:{g.replace_policy}", g_slot,
             ]
+            if g_is_clean:
+                g_groups.append("clean:erased")
             if fw.has_festival_timing:
                 g_groups.append("flag:festival")
             g_asset = _upsert_asset(
@@ -443,7 +533,7 @@ def sync_source_assets(
                 first_shot=g_first,
                 last_shot=g_last,
                 duration_ms=g_dur_ms,
-                media_id=media.id,
+                media_id=g_media_id,
                 name=f"{fw_label}_{sg_label}_{g_intent}",
                 display_name=f"{sg_label} · {g_intent}",
                 category=sg_label,
@@ -459,9 +549,11 @@ def sync_source_assets(
                     *(shot_map[ix].visual_summary for ix in g.shot_indices),
                 ],
             )
+            g_asset.original = not g_is_clean
             for pos, s_asset in enumerate(shot_assets):
                 db.add(ClipAssetMember(parent_id=g_asset.id, position=pos, child_id=s_asset.id))
-            group_assets.append(g_asset)
+            fw_child_assets.append(g_asset)
+            dedup_candidates.append(g_asset)
             created_assets += 1
 
         fw_tags = list(dict.fromkeys(fw_all_tags))[:8]
@@ -493,7 +585,14 @@ def sync_source_assets(
             "needs_review": fw.needs_review,
             "reasons": fw.reasons,
             "doubts": fw.doubts,
+            "clean_edition": False,
+            "subtitle_erased": False,
+            "audio_muted": False,
+            "clean_engine": "",
+            "has_original_audio_preview": has_orig_audio,
             "groups": [fw_label, "框架"],
+            "visual_group_id": fw.visual_group_id,
+            "copies": fw.copies,
         }
         fw_key = f"v1:{source.id}:r{revision.version}:fw:{fw.start_frame}:{fw.end_frame}"
         fw_groups = [fw_label, "框架", fw.fw_class, "rp:FREE"]
@@ -525,9 +624,12 @@ def sync_source_assets(
                 *fw_tags, *[SG_LABELS[g.sg_function] for g in fw.groups],
             ],
         )
-        for pos, g_asset in enumerate(group_assets):
-            db.add(ClipAssetMember(parent_id=fw_asset.id, position=pos, child_id=g_asset.id))
+        for pos, child_asset in enumerate(fw_child_assets):
+            db.add(ClipAssetMember(parent_id=fw_asset.id, position=pos, child_id=child_asset.id))
         created_assets += 1
+
+    # Run near-duration (±15%) visual dedup across active material assets
+    visual_dedup.apply_near_duration_dedup(db, source, dedup_candidates)
 
     # Record/update ClipLibraryImport status as ready
     fp = hashlib.sha256(f"v1:{source.id}:{revision.id}:{created_assets}".encode()).hexdigest()

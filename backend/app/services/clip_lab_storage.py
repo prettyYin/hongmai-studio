@@ -141,6 +141,7 @@ def finish_upload(db: Session, upload: ClipUpload) -> ClipUploaded:
         if not source:
             source = ClipSource(
                 destination=upload.destination,
+                platform_code=(getattr(upload, "platform_code", None) or "kuaishou"),
                 brand_id=upload.brand_id,
                 spu_id=upload.spu_id,
                 original_name=upload.original_name,

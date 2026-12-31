@@ -71,15 +71,24 @@ def build(inputs, plan, result, folder, w, h):
         overlays.append(f"ass={name}")
     patches = []
     if clean:
-        with ExitStack() as stack:
-            ocr = os.environ.get("CLIP_OCR_PYTHON") or "E:/Environment/ocr-venv/Scripts/python.exe"
-            detector, painter = captions.processors(stack, ocr)
-            for j, (movie, x, y, dt, originals) in enumerate(clean):
-                src = media_path(movie.source.storage_key)
-                dest = folder/f"repair-{j}.mp4"
-                if captions.clean(src, x, y, dest, detector, painter, originals=originals):
-                    times = [v+dt for v in movie.times[x:y]]
-                    patches.append((dest, times[0], times[-1], _clock_expr(times)))
+        import logging
+        from pathlib import Path
+        ocr = os.environ.get("CLIP_OCR_PYTHON") or "E:/Environment/ocr-venv/Scripts/python.exe"
+        if not Path(ocr).is_file():
+            logging.getLogger(__name__).warning("OCR Python 环境不存在 (%s)，跳过旧字幕擦除 patch，仅叠加新字幕与克隆人声", ocr)
+        else:
+            try:
+                with ExitStack() as stack:
+                    detector, painter = captions.processors(stack, ocr)
+                    for j, (movie, x, y, dt, originals) in enumerate(clean):
+                        src = media_path(movie.source.storage_key)
+                        dest = folder/f"repair-{j}.mp4"
+                        if captions.clean(src, x, y, dest, detector, painter, originals=originals):
+                            times = [v+dt for v in movie.times[x:y]]
+                            patches.append((dest, times[0], times[-1], _clock_expr(times)))
+            except Exception:
+                logging.getLogger(__name__).warning("旧字幕擦除 patch 失败，已降级保留新字幕与克隆人声", exc_info=True)
+                patches = []
     return tracks, overlays, patches
 
 

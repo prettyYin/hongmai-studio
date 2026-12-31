@@ -1,6 +1,6 @@
-# 红擎 (HongQing)
+# 红脉工坊 (HongMai)
 
-快手磁力金牛素材包装、直播间开播监控与创作者视频管理工具。
+快手磁力金牛素材包装、直播间开播监控、剪辑工作台（原片/原料/智能裂变）与多平台权限管理工具。
 
 ![Python](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
@@ -136,7 +136,7 @@ docker compose up -d --build
 
 ## 配置说明
 
-- **核心密钥**：在 `.env` 配置 `FERNET_KEY`、`JWT_SECRET_KEY` 与 `INITIAL_ADMIN_PASSWORD`（`start_local.ps1` 自动生成）；`FERNET_KEY` 用于加密库内所有 Token/Cookie/密钥，迁移环境时务必保持一致。
+- **核心密钥**：在 `.env` 配置 `FERNET_KEY`、`JWT_SECRET_KEY` 与 `INITIAL_ADMIN_PASSWORD`（默认示例：`Admin@123456`，生产环境请务必修改，`start_local.ps1` 自动生成密钥）；`FERNET_KEY` 用于加密库内所有 Token/Cookie/密钥，迁移环境时务必保持一致。
 - **数据库切换与迁移**：本地默认 SQLite，生产改 `DATABASE_URL` 即可切换 MySQL 8.0 / 8.4；SQLite 无损迁移指南见 [docs/mysql-migration.md](docs/mysql-migration.md)。
 - **多环境调度隔离**：通过 `SCHEDULER_ENABLED` 控制定时任务开关，测试环境复用线上 Token 时建议设置 `SCHEDULER_DISABLED_JOBS=kuaishou_token_refresh_job,account_session_keepalive_job`，防止本地续期顶掉线上 Token。
 - **外部凭据**：磁力金牛 OAuth、创作者账号、SandBase 与嗨创凭据均在「系统与配置」录入，后端 Fernet 加密存储。

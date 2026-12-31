@@ -29,7 +29,9 @@ def test_mysql8_ddl_offline_compilation_all_tables() -> None:
     """Verify MySQL DDL including the clip lab tables."""
     dialect = mysql.dialect()
     tables = list(Base.metadata.sorted_tables)
-    assert len(tables) == 54, f"Expected 54 tables, found {len(tables)}"
+    assert len(tables) == 60, f"Expected 60 tables, found {len(tables)}"
+    assert {"clip_framework_revisions", "clip_intent_terms", "clip_personas",
+            "platforms", "user_platforms", "user_permission_overrides"} <= {t.name for t in tables}
     assert {"clip_speech_drafts", "clip_locks", "clip_outputs", "clip_output_serials", "clip_placements"} <= {t.name for t in tables}
     assert {"clip_assets", "clip_asset_actions", "clip_asset_members", "clip_asset_search_terms",
             "clip_library_imports", "clip_library_media", "clip_name_counters",

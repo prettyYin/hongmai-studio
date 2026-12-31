@@ -37,6 +37,13 @@ def _checked():
 def _require_script(db, source):
     if not settings.CLIP_SCRIPTS or not source.stream_info.get("has_audio"):
         return
+    if source.work_key and (media_path(source.work_key) / "speech_cues.json").is_file():
+        return
+    from app.models import ClipRevision
+    from app.services.v1_engine import catalog_v1
+    rev = db.scalar(select(ClipRevision).filter_by(source_id=source.id, version=source.version))
+    if rev and catalog_v1.latest_v1_payload(db, source.id, rev.id) is not None:
+        return
     status = db.scalar(select(ClipJob.status).filter_by(source_id=source.id, kind="script")
                        .order_by(ClipJob.id.desc()).limit(1))
     if status == "failed":

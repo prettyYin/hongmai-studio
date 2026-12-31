@@ -10,6 +10,7 @@ import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import { remix } from "@/lib/clipRemix";
+import { useClipPlatforms } from "@/lib/clipPlatforms";
 import { percent, studio, type Output } from "@/lib/clipStudio";
 import { ClipCardMetrics } from "@/components/clip-lab/ClipCardMetrics";
 import { ProgressBar, Waiting } from "@/components/clip-lab/ClipProgress";
@@ -64,12 +65,23 @@ export function ClipOutputsPage() {
   const flat = view !== "batch";
   const more = filters === "open";
   const { can } = useAuth();
+  const platforms = useClipPlatforms();
   const confirm = useConfirm();
   const { showToast } = useToast();
   const allowed = can(PERMS.CLIP_LAB_EXPORT);
   const [admin, setAdmin] = useState(false);
   const [items, setItems] = useState<Output[]>([]);
   const batches = useMemo(() => outputProgress(items), [items]);
+  const batchLabels = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const o of items) {
+      if (map.has(o.batch)) continue;
+      const count = batches.get(o.batch)?.total ?? 1;
+      const ts = o.time.slice(5, 16).replace("T", " ").replace("-", "/");
+      map.set(o.batch, `${ts} · ${o.product || o.name} · ${count} 条`);
+    }
+    return map;
+  }, [items, batches]);
   const currentId = savedFilters.group || batch;
   const currentBatch = batches.get(currentId);
   const banner = outputBanner(currentBatch);
@@ -158,6 +170,7 @@ export function ClipOutputsPage() {
       && (!filter.source || o.source === Number(filter.source))
       && (!filter.group || o.batch === filter.group)
       && (!filter.kind || !!o.parent === (filter.kind === "iteration"))
+      && (!filter.platform || (o.platform_code || "kuaishou") === filter.platform)
       && (!filter.status || o.status === filter.status);
   });
   const { setTree, scoped } = useClipBrands(brand, product);
@@ -180,7 +193,7 @@ export function ClipOutputsPage() {
     }, true, row.id);
   }
   const filtered = scoped || (mine !== undefined && mine !== !admin) ||
-    ["text", "author", "from", "to", "source", "group", "kind", "status"].some(key => filter[key]);
+    ["text", "author", "from", "to", "source", "group", "kind", "platform", "status"].some(key => filter[key]);
   function reset() {
     setSelected([]);
     setFailureBatch("");
@@ -316,8 +329,9 @@ export function ClipOutputsPage() {
       </div>
       <div className="flex gap-2 flex-wrap items-center">
         {pick("source","全部原片",new Map(items.map(o => [o.source,o.name])))}
-        {pick("group","全部批次",new Map(items.map(o => [o.batch,o.batch.slice(0,8)])))}
+        {pick("group","全部批次",batchLabels)}
         {pick("kind","全部类型",new Map([["new","裂变"],["iteration","迭代"]]))}
+        {pick("platform","全部平台",new Map(platforms.map(p => [p.code, p.name])))}
         {pick("status","全部状态",new Map(Object.entries(states)))}
       </div>
     </ClipHeader>
@@ -340,7 +354,7 @@ export function ClipOutputsPage() {
       </div>}
     {!banner && filter.group && <button type="button" title={filter.group} aria-label="清除批次筛选"
       className="badge-sky inline-flex items-center gap-2 px-2 py-1 rounded-lg text-xs"
-      onClick={() => change("group", "")}>批次 {filter.group.slice(0, 8)}<X size={13} /></button>}
+      onClick={() => change("group", "")}>{batchLabels.get(filter.group) || "所选批次"}<X size={13} /></button>}
     {allowed && selecting && visible.length > 0 && <div className="flex items-center gap-3 flex-wrap text-sm">
       <label className="flex items-center gap-2 min-h-9"><input type="checkbox" className="accent-[var(--accent-1)]"
         checked={pageItems.every(o => selected.includes(o.id))} onChange={e => selectAll(pageItems,e.target.checked)} />{flat ? "全选本页" : "全选"}</label>

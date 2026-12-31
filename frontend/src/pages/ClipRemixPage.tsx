@@ -96,10 +96,12 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
   const plan = job?.plan || data?.plan;
   // An original can be opened as soon as the cuts are ready. Do not follow
   // live transcription for historical comparisons or frozen iterations.
+  const treeHasSpeech = (nodes: Snapshot["tree"]): boolean =>
+    nodes.some(node => !!node.speech || treeHasSpeech(node.children));
   const needsScript = useMemo(() => scriptEnabled && !id && !parent && !!data &&
     (data.provisional || data.groups_pending || !(data.speech
-    ? Object.values(data.speech.cues).some(cue => cue.place === "main")
-    : data.tree.some(node => node.speech))), [scriptEnabled, id, parent, data]);
+    ? Object.keys(data.speech.cues).length > 0
+    : treeHasSpeech(data.tree))), [scriptEnabled, id, parent, data]);
   const scriptJob = useScriptJob(source, needsScript);
   const script = needsScript ? scriptJob.data : undefined;
   const [receivedScript, setReceivedScript] = useState<string>();

@@ -9,7 +9,9 @@ export interface ClipSource {
   brand_id: number
   spu_id: number
   brand_name: string
+  brand_color?: string | null
   spu_name: string
+  platform_code?: string
   original_name: string
   size_bytes: number
   created_at: string
@@ -37,6 +39,16 @@ export interface AiEngineConfig {
   api_key_masked: string
   timeout_seconds: number
   source: string
+  mediakit_endpoint?: string
+  mediakit_configured?: boolean
+  mediakit_key_masked?: string
+  mediakit_source?: string
+}
+export interface MediaKitTestResult {
+  ok: boolean
+  endpoint: string
+  elapsed_ms: number
+  http_status: number
 }
 export interface AiEngineTestResult {
   ok: boolean
@@ -119,7 +131,7 @@ export interface ShotRange {
   last_shot: number;
 }
 export interface OriginalRange extends ShotRange {
-  kind: "one_take" | "kol" | "interview" | "promo";
+  kind: "narration" | "one_take" | "kol" | "interview" | "promo" | "drama";
 }
 export interface OriginalItem extends OriginalRange {
   source_id: number;
@@ -243,8 +255,13 @@ export const clipApi = {
     api.put<AiEngineConfig>(`${path}/ai-config`, body),
   testAiConfig: (body?: { provider?: string; base_url?: string; model?: string; api_key?: string; timeout_seconds?: number }) =>
     api.post<AiEngineTestResult>(`${path}/ai-config/test`, body ?? {}),
-  beginUpload: (brand_id: number, spu_id: number, batch_id: string, file: File, destination: "benchmark" | "material") =>
-    api.post<UploadProgress>(`${path}/uploads`, { brand_id, spu_id, batch_id, destination, filename: file.name, size_bytes: file.size }),
+  testMediaKit: () => api.post<MediaKitTestResult>(`${path}/ai-config/test-mediakit`, {}),
+  beginUpload: (brand_id: number, spu_id: number, batch_id: string, file: File, destination: "benchmark" | "material", platform_code?: string) =>
+    api.post<UploadProgress>(`${path}/uploads`, {
+      brand_id, spu_id, batch_id, destination,
+      ...(platform_code ? { platform_code } : {}),
+      filename: file.name, size_bytes: file.size,
+    }),
   progress: (id: number) => api.get<UploadProgress>(`${path}/uploads/${id}`),
   uploadPart(id: number, n: number, blob: Blob) {
     const body = new FormData();

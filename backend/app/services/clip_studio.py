@@ -4,7 +4,62 @@ from collections import Counter, defaultdict
 from app.schemas.clip_remix import RemixPlan, Replacement
 from app.services import clip_dialogue as speech
 from types import SimpleNamespace
-clip_visual = SimpleNamespace(Footage=lambda *_a, **_k: SimpleNamespace(same=lambda *_x, **_y: False, frames=lambda *_x, **_y: None))
+class _VisualDeduper:
+    """Visual-group-backed duplicate & self-replacement detector (0-token)."""
+
+    def __init__(self, inputs):
+        self.inputs = inputs
+        self.aliases = {}
+        self.copies = {}
+
+    def _tokens_for_pick(self, pick):
+        if pick is None:
+            return set()
+        tokens = {k[5:] for k in pick.origins if isinstance(k, str) and k.startswith("copy/")}
+        if getattr(pick, "visual_key", None):
+            tokens.add(pick.visual_key)
+        return tokens
+
+    def same(self, left, right):
+        return bool(left and right and left == right)
+
+    def frames(self, *_x, **_y):
+        return None
+
+    def unchanged(self, pick, _main, span):
+        a, b = span
+        cand_tokens = self._tokens_for_pick(pick)
+        if not cand_tokens:
+            return False
+        for tok in cand_tokens:
+            for x, y in self.copies.get(tok, ()):
+                if x < b and y > a:
+                    return True
+        return False
+
+    def distinct(self, picks):
+        seen = set()
+        out = []
+        for p in picks:
+            key = getattr(p, "visual_key", None)
+            if not key:
+                toks = sorted(k for k in (getattr(p, "origins", None) or ()) if isinstance(k, str) and k.startswith("copy/"))
+                key = "|".join(toks) if toks else None
+            if key:
+                if key in seen:
+                    continue
+                seen.add(key)
+            out.append(p)
+        return out
+
+    def normalize(self, item):
+        return item
+
+    def clip(self, *_x, **_y):
+        return None
+
+
+clip_visual = SimpleNamespace(Footage=_VisualDeduper)
 def assemble(*args, **kwargs):
     raise ValueError("旧版子镜重组已停用，请使用 v1.0 双轨框架")
 def intervals(*args, **kwargs):
@@ -13,8 +68,8 @@ from app.services import clip_candidates as match, clip_remix as remix
 from app.services.clip_combinations import Pick, Space, picture, recipe
 
 REVIEW = "固定画面、切点或素材已变化，请复核固定项"
-LIMIT = "同源已达两次，保留原画面"
-PROTECTED = {"promo", "interview", "one_take"}
+LIMIT = "同源画面已达上限，保留原画面"
+PROTECTED = {"promo", "interview", "one_take", "drama"}
 
 
 def whole_spans(main):
@@ -98,11 +153,20 @@ def snapshot(main, e, job=None, sub=None):
                 rows=rows, job=job.id if job else None, trial=bool(job and job.result["plan"]["trial"]))
 
 
+OPENING_WHOLE_LOCK_KINDS = frozenset({"one_take", "drama", "interview", "kol", "promo"})
+
+
 def with_opening(main, items, entries=None):
     entries = entries or remix.timeline(main)
-    first = next((r for r in main.ranges if r.kind == "kol" and r.start_frame == 0), None)
-    opener = (remix.clip_library.Entry("kol", first.first_shot, first.last_shot, 0, first.end_frame,
-              {"name": "KOL/KOC 推荐段"}, True, [], []) if first else entries[0])
+    first = next((r for r in main.ranges if r.start_frame == 0 and r.kind in OPENING_WHOLE_LOCK_KINDS), None)
+    if first:
+        label = remix.clip_library.WHOLE_NAMES.get(first.kind, first.kind)
+        opener = remix.clip_library.Entry(
+            first.kind, first.first_shot, first.last_shot, 0, first.end_frame,
+            {"name": getattr(first, "title", "") or label}, True, [], [],
+        )
+    else:
+        opener = entries[0]
     if any(i["frames"][0] < opener.end for i in items):
         return items
     pin = snapshot(main, opener)
@@ -136,11 +200,14 @@ def shot_tree(main):
     """Resolve lockable ranges without matching candidates or counting combinations."""
     entries = remix.timeline(main)
     nodes = {code(e): e for e in walk(entries)}
-    ranges = [r for r in main.ranges if r.kind == "kol"]
+    ranges = [r for r in main.ranges if r.kind in remix.clip_library.WHOLE_NAMES]
     for r in ranges:
         children = [e for e in entries if r.start_frame <= e.start and e.end <= r.end_frame]
-        group = remix.clip_library.Entry("kol", r.first_shot, r.last_shot, r.start_frame, r.end_frame,
-                                         {"name": "KOL/KOC 推荐段", "category": ["KOL/KOC推荐"]}, True, [], children)
+        name = remix.clip_library.WHOLE_NAMES.get(r.kind, r.kind)
+        group = remix.clip_library.Entry(
+            r.kind, r.first_shot, r.last_shot, r.start_frame, r.end_frame,
+            {"name": getattr(r, "title", "") or name, "category": [name]}, True, [], children,
+        )
         nodes[code(group)] = group
     return entries, nodes, ranges
 
@@ -175,6 +242,7 @@ class Studio:
         for e in walk(self.entries):
             for t, a, b in match.View(remix._target(self.main, e)).copies():
                 self.copies[t].append((a, b))
+        self.footage.copies = self.copies
         self.pool = match.Pool(inputs.assets.values())
         self.evidence = defaultdict(list)
         for view in self.pool.views:
@@ -195,12 +263,12 @@ class Studio:
                 continue
             lock = next((item for item in locks if item["frames"][0] == entry.start
                          and len(item["rows"]) == 1 and (a := inputs.assets.get(item["rows"][0]["asset"]))
-                         and a.kind in remix.clip_library.WHOLE_NAMES), None)
+                         and remix._whole_kind(a) is not None), None)
             if lock:
                 saved = lock["rows"][0]
                 root = self.nodes[lock["key"]]
                 view = match.View(inputs.assets[saved["asset"]])
-                if (view.asset.kind != root.kind or saved["clip"]["asset"] != remix._asset_identity(view.asset)
+                if (remix._whole_kind(view.asset) != root.kind or saved["clip"]["asset"] != remix._asset_identity(view.asset)
                         or self.inputs.resolve(view) != saved["clip"]["files"]):
                     raise ValueError(REVIEW)
                 row = remix.position(inputs, remix._target(self.main, root), view, "已固定整段音画")
@@ -215,7 +283,13 @@ class Studio:
             if len(group) == 1:
                 continue
             kept = group[-1]
-            options = [p for p in group[:-1] if all(mandatory[k] < 2 for k in p.origins)]
+            options = [
+                p for p in group[:-1]
+                if all(
+                    mandatory[k] < (1 if isinstance(k, str) and k.startswith(("copy/", "person/", "whole/")) else 2)
+                    for k in p.origins
+                )
+            ]
             # Remove unchanged footage before choosing between fresh and
             # previously used origins, so an apparent swap cannot hide a fallback.
             if not kept.slot:
@@ -331,7 +405,15 @@ class Studio:
                      and not match.overlap(view, match.View(a))]
             options = match.Matches(views, "暂无来源已确认的同类妆造")
         else:
-            options = self.pool.find(view, keep=False, local=local or bool(view.profile.get("scene")), duration=1)
+            slot_vo = self.main.speech(e.start, e.end, display=True)
+            if self.dialogue:
+                edited_changes = self.dialogue.on(self.main.times[e.start], self.main.times[e.end])
+                if edited_changes:
+                    slot_vo = " ".join(str(ed["text"]) for _, ed in edited_changes)
+            options = self.pool.find(
+                view, keep=False, local=local or bool(view.profile.get("scene")),
+                duration=1, vo_text=slot_vo, trial=self.trial,
+            )
         options = remix._eligible(self.inputs, target, options, self.trial)
         if protected and options.choices:
             options = match.Matches([], "保留完整音画及原字幕")
@@ -406,8 +488,9 @@ class Studio:
     def pick(self, target, v, length, reason=None, pinned=False):
         row = remix.position(self.inputs, target, v, reason)
         movie = self.inputs.donor(v)
+        vg_key = str((v.profile or {}).get("visual_group_id") or "") or None
         return Pick(row, remix.digest([row.end_frame, identity(v, self.evidence)]), origins(v, movie),
-                    repeated(v, movie, self.main, self.copies, length), pinned)
+                    repeated(v, movie, self.main, self.copies, length), pinned, visual_key=vg_key)
 
     def plan(self, picks):
         s = self.main.source
@@ -486,8 +569,8 @@ class Studio:
             row = actual.get(e.start)
             if row and row.replacement.whole and row.end_frame == e.end:
                 return dict(info, start_ms=row.start_ms, end_ms=row.end_ms, children=[], whole_asset=row.replacement.asset_id, speech=row.replacement.speech)
-            if e.kind == "promo":
-                children = []
+            if e.kind in ("promo",):
+                children = [node(c) for c in e.children]
             elif row and row.end_frame == e.end and e.kind not in remix.clip_library.WHOLE_NAMES:
                 children = donor_children(self.inputs, row)
             else:

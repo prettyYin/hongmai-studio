@@ -17,6 +17,7 @@ from app.api.deps import (
     user_has_permissions,
 )
 from app.core.pinyin_utils import generate_unique_brand_code
+from app.core.rbac import ALL_PERMISSION_CODES
 from app.models.auth import Brand, BrandSpu, User
 from app.models.base import mark_soft_deleted, tombstone_unique_value, utcnow_naive
 from app.models.live import FeishuNotificationGroup, LiveRoom
@@ -150,6 +151,19 @@ def create_brand(
 
     max_attempts = 10 if auto_generated_code else 1
     brand: Brand | None = None
+    canonical_perms = set(ALL_PERMISSION_CODES)
+    if body.restrict_permissions or body.allowed_permissions:
+        if not user_has_permissions(current_user, ("rbac:update",)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="仅具备权限管理（rbac:update）的管理员可配置品牌权限上限",
+            )
+        unknown = sorted({c for c in body.allowed_permissions if c not in canonical_perms})
+        if unknown:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"存在未知权限编码: {', '.join(unknown)}",
+            )
     for _ in range(max_attempts):
         code = generate_unique_brand_code(db, name) if auto_generated_code else raw_code
         brand = Brand(
@@ -159,6 +173,8 @@ def create_brand(
             accent_color=accent_color,
             sort_order=sort_order,
             is_active=body.is_active,
+            restrict_permissions=bool(body.restrict_permissions),
+            allowed_permissions=sorted(set(body.allowed_permissions)) if body.restrict_permissions else [],
             created_by=current_user.id,
         )
         db.add(brand)
@@ -366,6 +382,23 @@ def update_brand(
             brand.sort_order = int(updates["sort_order"])
         if "is_active" in updates and updates["is_active"] is not None:
             brand.is_active = bool(updates["is_active"])
+        if "restrict_permissions" in updates or "allowed_permissions" in updates:
+            if not user_has_permissions(current_user, ("rbac:update",)):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="仅具备权限管理（rbac:update）的管理员可配置品牌权限上限",
+                )
+            if "restrict_permissions" in updates and updates["restrict_permissions"] is not None:
+                brand.restrict_permissions = bool(updates["restrict_permissions"])
+            if "allowed_permissions" in updates and updates["allowed_permissions"] is not None:
+                canonical_perms = set(ALL_PERMISSION_CODES)
+                unknown = sorted({c for c in updates["allowed_permissions"] if c not in canonical_perms})
+                if unknown:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"存在未知权限编码: {', '.join(unknown)}",
+                    )
+                brand.allowed_permissions = sorted(set(updates["allowed_permissions"]))
         brand.updated_by = current_user.id
 
         try:

@@ -218,8 +218,57 @@ def _combine(inputs, target, sound, preview):
                  "-bf", "0", "-movflags", "+faststart", str(target)])
 
 
-def render(db, asset: ClipAsset, source: ClipSource, mode: str) -> Path:
-    """Resolve only the chosen asset. Cache paths never contain user-controlled names."""
+def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str = "default") -> Path:
+    """Resolve only the chosen asset. Cache paths never contain user-controlled names.
+
+    When `edition == "original"`, render directly from `source.storage_key` over
+    `[asset.start_frame, asset.end_frame)` so operators can preview/export original
+    audio and captions even for assets whose default edition is clean + silent.
+    """
+    if edition == "original":
+        orig_path = media_path(source.storage_key)
+        if not orig_path.is_file():
+            raise ValueError("原片文件缺失")
+        orig_stamp = stamp(orig_path)
+        a, b = int(asset.start_frame), int(asset.end_frame)
+        if not (0 <= a < b):
+            raise ValueError("素材区间异常")
+        token = hashlib.sha256(json.dumps(["orig", asset.revision_id, orig_stamp, a, b]).encode()).hexdigest()[:24]
+        ext = "jpg" if mode == "cover" else "mp4"
+        dest = media_path(f"Cache/library/{asset.id}/{token}-{mode}-orig.{ext}")
+        work = source.work_key
+        db.commit()
+        if dest.is_file() and dest.stat().st_size:
+            return dest
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with _render_slots, TemporaryDirectory(dir=dest.parent) as tmp:
+            if dest.is_file() and dest.stat().st_size:
+                return dest
+            output = Path(tmp) / dest.name
+            info = engine._load_index(media_path(work))
+            if mode == "cover":
+                import cv2
+                import numpy as np
+                raw_jpg = engine._get_jpeg(orig_path, info, a)
+                arr = np.frombuffer(raw_jpg, dtype=np.uint8)
+                img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                if img is not None:
+                    h, w = img.shape[:2]
+                    scale = min(1.0, 360.0 / max(1, max(h, w)))
+                    if scale < 1.0:
+                        img = cv2.resize(img, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
+                    ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                    output.write_bytes(bytes(enc) if ok else raw_jpg)
+                else:
+                    output.write_bytes(raw_jpg)
+            else:
+                engine._encode(orig_path, info, a, b, output, preview=mode == "preview")
+            if not output.is_file() or not output.stat().st_size:
+                raise ValueError("生成原声原画素材失败")
+            if not dest.exists():
+                output.replace(dest)
+        return dest
+
     files = {m.id: m for m in db.scalars(select(ClipLibraryMedia).where(
         ClipLibraryMedia.source_id == source.id,
         ClipLibraryMedia.id.in_({s[0] for s in asset.slices})))}

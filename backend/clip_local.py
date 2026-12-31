@@ -120,8 +120,14 @@ def prepare() -> None:
     from alembic.config import Config
 
     command.upgrade(Config(str(ROOT / "alembic.ini")), "head")
+    from app.database import engine
+    from app.main import _ensure_clip_persona_voice_column, _ensure_multi_platform_schema
+    from app.models import Base
     from app.seed import run_seed
 
+    Base.metadata.create_all(bind=engine)
+    _ensure_clip_persona_voice_column(engine)
+    _ensure_multi_platform_schema(engine)
     run_seed()
 
 

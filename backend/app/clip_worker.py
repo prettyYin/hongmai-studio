@@ -33,6 +33,7 @@ from app.models import (
     BrandSpu,
     ClipFrameworkRevision,
     ClipJob,
+    ClipLibraryImport,
     ClipRevision,
     ClipSource,
     utcnow_naive,
@@ -40,7 +41,7 @@ from app.models import (
 from app.models.clip_studio import ClipOutput
 from app.services.clip_lab_storage import media_path, purge_abandoned_uploads, read_times
 from app.services.clip_thumbnails import ensure_thumbnails
-from app.services.v1_engine import catalog_v1, intent_registry
+from app.services.v1_engine import catalog_v1, clean_v1, intent_registry, persona_registry, visual_dedup
 from app.services.v1_engine.pipeline import run_full_pipeline, run_stage_b_structure
 from app.services.v1_engine.taxonomy import ENGINE_VERSION, V1AnalysisResult
 
@@ -199,6 +200,11 @@ def _execute(job_id: int, attempt: int) -> dict:
             if job.kind in ("analyze", "framework_suggest")
             else ""
         )
+        brand_roster = (
+            persona_registry.load_brand_roster(db, source.brand_id)
+            if job.kind in ("analyze", "framework_suggest")
+            else []
+        )
         db.expunge_all()
 
     if job.kind == "remix":
@@ -212,9 +218,31 @@ def _execute(job_id: int, attempt: int) -> dict:
         return _package(source, revision, job_id, progress)
 
     if job.kind == "catalog_v1":
+        from app.services.clip_engine import _load_index
+
         if revision is None:
             raise ValueError("找不到切点版本")
-        return {"source_id": source.id, "revision_id": revision.id}
+        if source.destination != "material" or not source.work_key:
+            return {"source_id": source.id, "revision_id": revision.id, "clean_segments": []}
+        with database.SessionLocal() as db:
+            payload = catalog_v1.latest_v1_payload(db, source.id, revision.id)
+        if not payload:
+            return {"source_id": source.id, "revision_id": revision.id, "clean_segments": []}
+        validated = V1AnalysisResult.model_validate(payload)
+        full_index = _load_index(media_path(source.work_key))
+        clean_segments = clean_v1.clean_material_replaceable_ranges(
+            media_path(source.storage_key),
+            full_index,
+            source.id,
+            revision.version,
+            validated,
+            progress=progress,
+        )
+        return {
+            "source_id": source.id,
+            "revision_id": revision.id,
+            "clean_segments": clean_segments,
+        }
 
     if job.kind == "framework_suggest":
         from app.services.clip_engine import _load_index
@@ -248,9 +276,24 @@ def _execute(job_id: int, attempt: int) -> dict:
             video_name=source.original_name,
             few_shot_examples=few_shots,
             spu_intents_prompt=spu_intents_prompt,
-            progress=progress,
+            brand_roster=brand_roster,
+            progress=(lambda p: progress(min(76, p))) if source.destination == "material" else progress,
         )
-        return {"v1_result": result.model_dump(), "revision_id": revision.id}
+        clean_segments = []
+        if source.destination == "material":
+            clean_segments = clean_v1.clean_material_replaceable_ranges(
+                media_path(source.storage_key),
+                index_info,
+                source.id,
+                revision.version,
+                result,
+                progress=progress,
+            )
+        return {
+            "v1_result": result.model_dump(),
+            "revision_id": revision.id,
+            "clean_segments": clean_segments,
+        }
 
     if job.kind != "analyze":
         raise ValueError(f"未知的视频任务类型：{job.kind}")
@@ -271,6 +314,7 @@ def _execute(job_id: int, attempt: int) -> dict:
 
     # Step 2: Run v1.0 Stage A (FP filtering + recovery) + Stage B (L2/L3 + dynamic tags)
     candidates = full_index.get("candidates") or []
+    is_material = source.destination == "material"
     cuts, v1_result = run_full_pipeline(
         media_path(source.storage_key),
         work,
@@ -281,7 +325,8 @@ def _execute(job_id: int, attempt: int) -> dict:
         video_name=source.original_name,
         few_shot_examples=few_shots,
         spu_intents_prompt=spu_intents_prompt,
-        progress=progress,
+        brand_roster=brand_roster,
+        progress=(lambda p: progress(min(76, p))) if is_material else progress,
     )
 
     # Persist refined cuts inside index.json
@@ -289,8 +334,22 @@ def _execute(job_id: int, attempt: int) -> dict:
     full_index["engine"] = ENGINE_VERSION
     (work / "index.json").write_text(json.dumps(full_index, separators=(",", ":")), encoding="utf-8")
 
+    # Step 2.5 (material ONLY): Blocking cloud subtitle erasure + silent alignment
+    # MUST finish before cataloging so 100% of replaceable material assets enter clean.
+    clean_segments: list[dict] = []
+    if is_material:
+        next_ver = int(source.version or 0) + 1
+        clean_segments = clean_v1.clean_material_replaceable_ranges(
+            media_path(source.storage_key),
+            full_index,
+            source.id,
+            next_ver,
+            v1_result,
+            progress=progress,
+        )
+
     # Step 3: Build review thumbnail sheets for final cuts
-    progress(95)
+    progress(97)
     ensure_thumbnails(work, cuts)
 
     stream_info = {
@@ -305,6 +364,7 @@ def _execute(job_id: int, attempt: int) -> dict:
         "info": stream_info,
         "cuts": cuts,
         "v1_result": v1_result.model_dump(),
+        "clean_segments": clean_segments,
     }
 
 
@@ -346,7 +406,9 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             db.flush()
 
             fw_ver = _next_fw_version(db, source.id, job.created_by)
-            v1_payload = result["v1_result"]
+            v1_payload = visual_dedup.annotate_payload_visual_groups(
+                db, source, revision, result["v1_result"],
+            )
             db.add(ClipFrameworkRevision(
                 source_id=source.id,
                 user_id=job.created_by,
@@ -360,13 +422,20 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             ))
             db.flush()
 
-            asset_count = catalog_v1.sync_source_assets(db, source, revision, v1_payload)
+            asset_count = 0
+            if source.destination == "material":
+                asset_count = catalog_v1.sync_source_assets(
+                    db, source, revision, v1_payload,
+                    clean_segments=result.get("clean_segments"),
+                )
             job.revision_id = revision.id
             job.result = {"summary": v1_payload.get("summary"), "asset_count": asset_count}
         elif job.kind == "framework_suggest":
             source = db.get(ClipSource, job.source_id)
             revision = db.get(ClipRevision, result["revision_id"])
-            v1_payload = result["v1_result"]
+            v1_payload = visual_dedup.annotate_payload_visual_groups(
+                db, source, revision, result["v1_result"],
+            )
             fw_ver = _next_fw_version(db, source.id, job.created_by)
             db.add(ClipFrameworkRevision(
                 source_id=source.id,
@@ -379,15 +448,36 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             ))
             source.stream_info = dict(source.stream_info or {}, v1_summary=v1_payload.get("summary"))
             db.flush()
-            asset_count = catalog_v1.sync_source_assets(db, source, revision, v1_payload)
+            asset_count = 0
+            if source.destination == "material":
+                asset_count = catalog_v1.sync_source_assets(
+                    db, source, revision, v1_payload,
+                    clean_segments=result.get("clean_segments"),
+                )
             job.result = {"version": fw_ver, "summary": v1_payload.get("summary"), "asset_count": asset_count}
         elif job.kind == "catalog_v1":
             source = db.get(ClipSource, job.source_id)
             revision = db.get(ClipRevision, result["revision_id"])
             payload = catalog_v1.latest_v1_payload(db, source.id, revision.id)
-            if payload:
-                count = catalog_v1.sync_source_assets(db, source, revision, payload)
+            if payload and source.destination == "material":
+                payload = visual_dedup.annotate_payload_visual_groups(db, source, revision, payload)
+                count = catalog_v1.sync_source_assets(
+                    db, source, revision, payload,
+                    clean_segments=result.get("clean_segments"),
+                )
                 job.result = {"asset_count": count}
+                db.execute(
+                    update(ClipLibraryImport)
+                    .where(ClipLibraryImport.source_id == source.id, ClipLibraryImport.revision_id == revision.id)
+                    .values(status="ready", progress=100, count=count, errors=[])
+                )
+            else:
+                job.result = {"asset_count": 0}
+                db.execute(
+                    update(ClipLibraryImport)
+                    .where(ClipLibraryImport.source_id == source.id, ClipLibraryImport.revision_id == revision.id)
+                    .values(status="ready", progress=100, count=0, errors=[])
+                )
         else:
             job.result = result
             if job.kind == "remix" and result.get("studio"):
@@ -424,6 +514,14 @@ def process_one(kinds=SUPPORTED_JOBS) -> bool:
             )
             if failed.rowcount:
                 db.execute(update(ClipOutput).where(ClipOutput.job_id == job_id).values(reservation=None))
+                failed_job = db.get(ClipJob, job_id)
+                if failed_job is not None and failed_job.kind == "catalog_v1":
+                    db.execute(
+                        update(ClipLibraryImport)
+                        .where(ClipLibraryImport.source_id == failed_job.source_id,
+                               ClipLibraryImport.revision_id == failed_job.revision_id)
+                        .values(status="failed", lease_until=None, errors=[message])
+                    )
             db.commit()
     return True
 
@@ -442,7 +540,12 @@ def main() -> None:
         threading.Thread(target=_watch_launcher, args=(sys.stdin.fileno(), stopping), daemon=True).start()
     cleanup_at = 0.0
     max_workers = 3
-    logger.info("启动红脉工坊 v1.1 多模态并发视频处理进程 (workers=%d)", max_workers)
+    health = persona_registry.check_arcface_health()
+    if health["ok"]:
+        logger.info("人脸引擎自检通过：InsightFace ArcFace 512 维 (%s)", health["model_path"])
+    else:
+        logger.error("人脸引擎自检失败：%s（拆片将显式降级为声纹+VLM视觉+别名，不回退低维模型）", health["error"])
+    logger.info("启动红脉工坊 v1.2 多模态并发视频处理进程 (workers=%d)", max_workers)
     active_futures = set()
     with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="clip-v1") as pool:
         while not stopping.is_set():
@@ -498,6 +601,14 @@ def _run_claimed(job_id: int, attempt: int) -> bool:
             )
             if failed.rowcount:
                 db.execute(update(ClipOutput).where(ClipOutput.job_id == job_id).values(reservation=None))
+                failed_job = db.get(ClipJob, job_id)
+                if failed_job is not None and failed_job.kind == "catalog_v1":
+                    db.execute(
+                        update(ClipLibraryImport)
+                        .where(ClipLibraryImport.source_id == failed_job.source_id,
+                               ClipLibraryImport.revision_id == failed_job.revision_id)
+                        .values(status="failed", lease_until=None, errors=[message])
+                    )
             db.commit()
     return True
 

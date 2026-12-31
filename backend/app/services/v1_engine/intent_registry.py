@@ -296,56 +296,102 @@ def find_matching_assets(db, asset: ClipAsset, limit: int = 12) -> dict[str, Any
             "semantic_matches": [],
         }
 
-    stmt = (
-        select(ClipAsset, ClipSource)
-        .join(ClipSource, ClipSource.id == ClipAsset.source_id)
-        .where(
-            ClipAsset.spu_id == asset.spu_id,
-            ClipAsset.kind == asset.kind,
-            ClipAsset.source_id != asset.source_id,
-            ClipAsset.active.is_(True),
-            ClipAsset.deleted_at.is_(None),
-            ClipSource.deleted_at.is_(None),
+    my_sg = prof.get("sg_function")
+    is_viral_hook = asset.kind in ("shot", "group") and my_sg == "SG_HOOK"
+    if is_viral_hook:
+        from app.models import ClipAssetGroup
+        stmt = (
+            select(ClipAsset, ClipSource)
+            .join(ClipSource, ClipSource.id == ClipAsset.source_id)
+            .join(ClipAssetGroup, ClipAssetGroup.asset_id == ClipAsset.id)
+            .where(
+                ClipAssetGroup.group_name == "SG_HOOK",
+                ClipAsset.kind.in_(("shot", "group")),
+                ClipAsset.source_id != asset.source_id,
+                ClipAsset.active.is_(True),
+                ClipAsset.deleted_at.is_(None),
+                ClipSource.deleted_at.is_(None),
+                ClipSource.destination == "material",
+            )
         )
-    )
+    else:
+        stmt = (
+            select(ClipAsset, ClipSource)
+            .join(ClipSource, ClipSource.id == ClipAsset.source_id)
+            .where(
+                ClipAsset.spu_id == asset.spu_id,
+                ClipAsset.kind == asset.kind,
+                ClipAsset.source_id != asset.source_id,
+                ClipAsset.active.is_(True),
+                ClipAsset.deleted_at.is_(None),
+                ClipSource.deleted_at.is_(None),
+            )
+        )
     rows = db.execute(stmt).all()
+    seen_ids: set[int] = set()
 
-    exact: list[tuple[float, ClipAsset, ClipSource, float]] = []
-    semantic: list[tuple[float, ClipAsset, ClipSource, float]] = []
+    exact: list[tuple[int, float, ClipAsset, ClipSource, float]] = []
+    semantic: list[tuple[int, float, ClipAsset, ClipSource, float]] = []
     my_dur = max(1, asset.duration_ms)
     my_fw = prof.get("fw_class")
-    my_sg = prof.get("sg_function")
     my_zone = prof.get("subject_zone")
     my_intent = str(prof.get("canonical_intent") or asset.display_name)
     my_tags = list(prof.get("action_tags") or [])
+    my_vg = str(prof.get("visual_group_id") or "")
+    my_copy_tokens = {
+        str(c.get("token") or "") for c in (prof.get("copies") or [])
+        if isinstance(c, dict) and c.get("token")
+    }
+    seen_vgs: set[str] = set()
 
     for cand, src in rows:
+        if cand.id in seen_ids:
+            continue
+        seen_ids.add(cand.id)
         cp = cand.profile if isinstance(cand.profile, dict) else {}
+        cand_vg = str(cp.get("visual_group_id") or "")
+        cand_copy_tokens = {
+            str(c.get("token") or "") for c in (cp.get("copies") or [])
+            if isinstance(c, dict) and c.get("token")
+        }
+        if (my_vg and cand_vg and my_vg == cand_vg) or (my_copy_tokens and cand_copy_tokens and (my_copy_tokens & cand_copy_tokens)):
+            continue
+        if cand_vg:
+            if cand_vg in seen_vgs:
+                continue
+            seen_vgs.add(cand_vg)
         dur_ratio = max(cand.duration_ms / my_dur, my_dur / max(1, cand.duration_ms))
+        spu_pen = 0 if cand.spu_id == asset.spu_id else 1
 
         if asset.kind == "framework":
             if cp.get("fw_class") == my_fw:
-                exact.append((dur_ratio, cand, src, 1.0))
+                exact.append((spu_pen, dur_ratio, cand, src, 1.0))
             continue
 
         if cp.get("replace_policy") == "LOCKED":
             continue
 
         cand_slot = str(cp.get("slot_key") or "")
-        if slot_key and cand_slot == slot_key:
-            exact.append((dur_ratio, cand, src, 1.0))
+        if is_viral_hook:
+            cand_intent = str(cp.get("canonical_intent") or cand.display_name)
+            if (slot_key and cand_slot == slot_key) or (my_intent and cand_intent == my_intent):
+                exact.append((spu_pen, dur_ratio, cand, src, 1.0))
+            else:
+                semantic.append((spu_pen, dur_ratio, cand, src, 0.7))
+        elif slot_key and cand_slot == slot_key:
+            exact.append((spu_pen, dur_ratio, cand, src, 1.0))
         elif my_sg and cp.get("sg_function") == my_sg and cp.get("subject_zone") == my_zone:
             sim = _similarity(my_intent, my_tags, str(cp.get("canonical_intent") or cand.display_name), list(cp.get("action_tags") or []))
             if sim >= 0.20:
-                semantic.append((-sim, cand, src, sim))
+                semantic.append((spu_pen, -sim, cand, src, sim))
 
-    exact.sort(key=lambda t: t[0])
-    semantic.sort(key=lambda t: t[0])
+    exact.sort(key=lambda t: (t[0], t[1]))
+    semantic.sort(key=lambda t: (t[0], t[1]))
 
     return {
         "slot_key": slot_key,
         "replace_policy": replace_policy,
         "blocked_reason": None,
-        "exact_matches": [(cand, src, score) for _, cand, src, score in exact[:limit]],
-        "semantic_matches": [(cand, src, score) for _, cand, src, score in semantic[:limit]],
+        "exact_matches": [(cand, src, score) for _, _, cand, src, score in exact[:limit]],
+        "semantic_matches": [(cand, src, score) for _, _, cand, src, score in semantic[:limit]],
     }

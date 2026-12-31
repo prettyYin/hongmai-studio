@@ -184,12 +184,38 @@ def fit(raw, rate, available, target, level, temp):
     return voice*min(12., level/rms(voice), .98/np.max(abs(voice)))
 
 
-def tracks(movie):
-    root = media_path(movie.source.work_key)/"script-v1"
-    files = (root/"vocals.m4a", root/"music.m4a")
+_stem_lock = Lock()
+
+
+def ensure_stems(work: Path) -> tuple[Path, Path]:
+    """Ensure local vocals/music stems exist under work/script-v1 via offline Spleeter."""
+    folder = work / "script-v1"
+    files = (folder / "vocals.m4a", folder / "music.m4a")
+    if all(file.is_file() for file in files):
+        return files
+    with _stem_lock:
+        if all(file.is_file() for file in files):
+            return files
+        from app.services import clip_script
+        folder.mkdir(parents=True, exist_ok=True)
+        preview = work / "preview.mp4"
+        if not preview.is_file():
+            raise ValueError("缺少预览视频，无法生成人声与伴奏分轨")
+        separator = clip_script._separator(models())
+        if separator is None:
+            raise ValueError("本地人声分离模型（sherpa-onnx-spleeter-2stems-fp16）缺失，无法分离伴奏与人声")
+        with TemporaryDirectory(dir=folder) as name:
+            tmp = Path(name)
+            clip_script._separate(preview, tmp, separator)
+            for key in ("vocals", "music"):
+                (tmp / f"{key}.m4a").replace(folder / f"{key}.m4a")
     if not all(file.is_file() for file in files):
-        raise ValueError("人声或伴奏分轨缺失，请先复核口播分轨")
+        raise ValueError("人声或伴奏分轨生成失败，请检查音频轨道")
     return files
+
+
+def tracks(movie):
+    return ensure_stems(media_path(movie.source.work_key))
 
 
 def mix_stamp(movie):

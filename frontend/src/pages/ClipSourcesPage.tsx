@@ -1,10 +1,9 @@
-import { Link } from "react-router-dom";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useClipPlayback } from "@/components/clip-lab/useClipPlayback";
 import { ProgressBar, Waiting } from "@/components/clip-lab/ClipProgress";
 import { useCatalogDelete } from "@/components/clip-lab/useCatalogDelete";
 import {
-  Film, Play, Upload, X,
+  Film, Play, Upload, User, X,
 } from "lucide-react";
 import { ClipHeader, clipButton as action, clipField as input, clipGrid, clipSelect, useClipBrands } from "@/components/clip-lab/ClipHeader";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
@@ -17,6 +16,7 @@ import { Modal, ModalActions } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { clipApi, type ClipFilters, type ClipSource } from "@/lib/clipLab";
+import { useClipPlatforms } from "@/lib/clipPlatforms";
 import { PERMS } from "@/lib/permissions";
 import type { PaginatedResponse, UserProfile } from "@/types/api";
 
@@ -24,7 +24,7 @@ const states = {
   queued: ["准备分析", "badge-slate"], processing: ["正在分析视频", "badge-amber"],
   ready: ["已完成", "badge-emerald"], failed: ["分析失败", "badge-rose"],
 };
-const reset = { brand: null as number | null, spu: null as number | null, search: "", status: "", from: "", to: "", batch: "", creator: "", page: 1 };
+const reset = { brand: null as number | null, spu: null as number | null, platform: "", search: "", status: "", from: "", to: "", batch: "", creator: "", page: 1 };
 
 interface SourceCache {
   page?: { filter: typeof reset; pageSize: number; result: PaginatedResponse<ClipSource>; savedAt: number };
@@ -110,6 +110,7 @@ function SourceCard({ source: s, check, preview, retry, quick }: {
   const ready = s.status === "ready";
   const [label, badge] = states[s.status];
   const date = new Date(s.created_at);
+  const shortDate = String(date.getMonth() + 1).padStart(2, "0") + "/" + String(date.getDate()).padStart(2, "0");
   return <article className="relative glass-panel glass-panel-hover rounded-2xl overflow-hidden min-w-0 flex flex-col">
     {check(s, s.original_name)}
     <button type="button" className="group relative w-full aspect-[4/5] grid place-items-center overflow-hidden bg-[var(--surface-inset)]"
@@ -130,26 +131,24 @@ function SourceCard({ source: s, check, preview, retry, quick }: {
     <div className="flex flex-col flex-1 p-2.5 sm:p-4 gap-1.5">
       <button type="button" className="truncate text-left text-sm sm:text-[15px] font-semibold enabled:hover:text-[var(--accent-1)]"
         disabled={!ready} onClick={preview} title={s.original_name}>{s.original_name}</button>
-      <p className="theme-text-muted text-xs flex flex-wrap items-center gap-x-2 gap-y-1" title={[s.brand_name, s.spu_name, s.creator_name, date.toLocaleString("zh-CN"), formatBytes(s.size_bytes)].join(" · ")}>
-        <span>上传：<time dateTime={s.created_at}>{date.toLocaleDateString("zh-CN")}</time></span>
-        {ready && s.v1_summary && (
-          <span className="tabular-nums text-[11px] font-medium text-[var(--text-main)]">
-            {s.v1_summary.framework_count}框架·{s.v1_summary.group_count}组·{s.v1_summary.shot_count}镜
-          </span>
-        )}
-        {ready && s.v1_summary && (
-          <span className={"text-[11px] px-1.5 py-0.5 rounded-full border " + (s.v1_summary.needs_review ? "badge-amber" : "badge-emerald")}>
-            {s.v1_summary.needs_review ? `待复核(${s.v1_summary.review_count})` : "自动通过"}
-          </span>
-        )}
-        {ready && s.framework_enabled && <Link className="ml-auto theme-text-accent hover:underline"
-          state={{ fromSources:true }} to={"/clip-lab/review/" + s.id + "?framework=1"}>框架校对</Link>}
-      </p>
+      <div className="flex items-center gap-1.5 text-xs theme-text-secondary min-w-0" title={s.brand_name + " · " + s.spu_name}>
+        <span className="size-2 rounded-full shrink-0" style={{ backgroundColor: s.brand_color || "var(--accent-1)" }} />
+        <span className="truncate">{s.brand_name}</span>
+        <span className="opacity-50 shrink-0">·</span>
+        <span className="truncate theme-text-muted">{s.spu_name}</span>
+      </div>
+      <div className="flex items-center justify-between gap-2 text-xs theme-text-muted min-w-0"
+        title={[s.creator_name, date.toLocaleString("zh-CN"), formatBytes(s.size_bytes)].join(" · ")}>
+        <span className="inline-flex items-center gap-1 min-w-0 text-[var(--text-main)]/80">
+          <User size={12} className="shrink-0 opacity-75" />
+          <span className="truncate">{s.creator_name}</span>
+        </span>
+        <time className="shrink-0 tabular-nums text-[11px]" dateTime={s.created_at}>{shortDate}</time>
+      </div>
       {s.error && <p role="alert" className="text-xs break-words text-[var(--tone-rose-text)]">{s.error}</p>}
       {ready ? <div className="mt-auto pt-2 flex items-center gap-2">
         <RemixActions source={s.id} quick={quick} />
-        {retry && <button type="button" className="text-xs theme-text-muted hover:text-[var(--accent-1)] shrink-0 px-1.5 py-1" onClick={retry} title="用 v1.0 多模态引擎重新拆片">重拆</button>}
-      </div> : s.status === "failed" && retry && <button className={action + " mt-2"} onClick={retry}>v1.0 开始分析</button>}
+      </div> : s.status === "failed" && retry && <button className={action + " mt-2"} onClick={retry}>重新分析</button>}
     </div>
   </article>;
 }
@@ -173,6 +172,7 @@ export function ClipSourcesPage() {
   const { showToast } = useToast();
   const { batch, busy } = useClipUploads();
   const allowImport = can(PERMS.CLIP_LAB_IMPORT);
+  const platforms = useClipPlatforms();
   const [files, setFiles] = useState<File[] | null>(null);
   const [preview, setPreview] = useState<ClipSource | null>(null);
   const [filter, setFilter] = useState(initial?.filter ?? reset);
@@ -187,7 +187,7 @@ export function ClipSourcesPage() {
   const imported = batch?.items.filter(item => item.state === "done" || item.state === "duplicate").length;
   const update = (change: Partial<typeof reset>) => setFilter(prev => ({ ...prev, page: 1, ...change }));
   const { tree, setTree, scoped } = useClipBrands(filter.brand, filter.spu);
-  const filtered = filter.search || filter.status || filter.batch || filter.from || filter.to || filter.creator || scoped;
+  const filtered = filter.search || filter.status || filter.platform || filter.batch || filter.from || filter.to || filter.creator || scoped;
   const noUpload = busy || !allowImport;
   const deletion = useCatalogDelete("sources", result?.items, filter, count => {
     cache.page = undefined;
@@ -213,6 +213,7 @@ export function ClipSourcesPage() {
       try {
         const response = await clipApi.list({
           page: filter.page, page_size: pageSize, search: filter.search.trim(), status: filter.status,
+          platform_code: filter.platform || undefined,
           brand_id: filter.brand ?? undefined, spu_id: filter.spu ?? undefined, created_by: filter.creator,
           date_from: filter.from, date_to: filter.to, batch_id: filter.batch,
         }, controller.signal);
@@ -260,6 +261,10 @@ export function ClipSourcesPage() {
       brandBar={<BrandSpuFilterBar singleRow brandId={filter.brand} spuId={filter.spu} onTreeLoaded={setTree}
         onChange={(brand, spu) => update({ brand, spu })} />}>
       <div className="text-sm flex flex-wrap items-center gap-2">
+        <select aria-label="来源平台" className={clipSelect} value={filter.platform} onChange={e => update({ platform: e.target.value })}>
+          <option value="">全部平台</option>
+          {platforms.map(p => <option key={p.code} value={p.code}>{p.name}</option>)}
+        </select>
         <select aria-label="处理状态" className={clipSelect} value={filter.status} onChange={e => update({ status: e.target.value })}>
           <option value="">全部状态</option>
           {Object.entries(states).map(([key, [label]]) => <option key={key} value={key}>{label}</option>)}
@@ -272,16 +277,11 @@ export function ClipSourcesPage() {
           <option value="">全部导入人</option>
           {options.creators.map(c => <option key={c.id} value={c.id}>{c.name}{user?.id === c.id ? "（我）" : ""}</option>)}
         </select>
-        <select aria-label="导入批次" className={clipSelect} value={filter.batch} onChange={e => update({ batch: e.target.value })}>
-          <option value="">全部批次</option>
-          {filter.batch && !options.batches.some(b => b.id === filter.batch) && <option value={filter.batch}>{filter.batch.slice(0, 8)}</option>}
-          {options.batches.map(b => <option key={b.id} value={b.id}>{new Date(b.created_at).toLocaleString("zh-CN")} · {b.count} 条 · {b.id.slice(0, 8)}</option>)}
-        </select>
       </div>
     </ClipHeader>
     <ImportProgress onFilter={item => setFilter({ ...reset, batch: item.id })} />
     {filter.batch && <button title={filter.batch} className="badge-sky inline-flex items-center gap-2 px-2 py-1 rounded-lg text-xs" onClick={() => update({ batch: "" })}>
-      批次 {filter.batch.slice(0, 8)}<X size={13} />
+      本次导入<X size={13} />
     </button>}
     <section aria-label="原片库">
       {error ? <div className="text-center p-12 text-sm">{error} <button onClick={refresh} className="theme-text-accent">重新加载</button></div> :

@@ -1,0 +1,216 @@
+"""红脉工坊 v1.2 分层去字幕与静音清洗流水线。
+
+策略（已由运营团队拍板确认）：
+- **整段框架**（KOL/KOC推荐、一镜到底、街头采访、微剧情、福利促销 及 LOCKED 单镜）：保留原声与原字幕，不送云端擦除。
+- **可局部替换镜头组/单镜**（`replace_policy in ("FREE", "GROUP_ONLY")`）：
+  1. 合并相邻连续区间减少云端任务数；
+  2. 调用火山 AI MediaKit `erase-video-subtitle-pro`（保护底部 10% 化妆品备案/免责文字）；
+  3. FFmpeg 剥离音轨（`-an`）并严格按源视频帧率与帧数重对齐；
+  4. 通过 `clip_library_media.verify(..., sound=False)` 强制门禁后落盘至 `CleanV1/{source_id}/v{version}/`。
+- **失败零妥协**：任意可替换区间清洗失败即抛异常中断入库，绝不让带原字幕的可替换镜头流入原料库。
+"""
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from fractions import Fraction
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from app.services import clip_engine, clip_library_media
+from app.services.clip_lab_storage import media_path
+from app.services.v1_engine.mediakit_client import DEFAULT_COMPLIANCE_SAFE_BOX, MediaKitClient, MediaKitError
+from app.services.v1_engine.taxonomy import V1AnalysisResult
+
+logger = logging.getLogger(__name__)
+
+
+def collect_replaceable_ranges(v1_result: V1AnalysisResult) -> list[tuple[int, int]]:
+    """Collect and merge contiguous frame intervals that are locally replaceable."""
+    shot_map = {s.index: s for s in v1_result.shots}
+    raw_spans: list[tuple[int, int]] = []
+    for fw in v1_result.frameworks:
+        for g in fw.groups:
+            if g.replace_policy in ("FREE", "GROUP_ONLY"):
+                if g.start_frame < g.end_frame:
+                    raw_spans.append((int(g.start_frame), int(g.end_frame)))
+            else:
+                for ix in g.shot_indices:
+                    shot = shot_map.get(ix)
+                    if shot and shot.replace_policy in ("FREE", "GROUP_ONLY") and shot.start_frame < shot.end_frame:
+                        raw_spans.append((int(shot.start_frame), int(shot.end_frame)))
+    if not raw_spans:
+        return []
+    raw_spans.sort()
+    merged: list[tuple[int, int]] = [raw_spans[0]]
+    for a, b in raw_spans[1:]:
+        pa, pb = merged[-1]
+        if a <= pb:
+            merged[-1] = (pa, max(pb, b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _expected_frame_times(source_index: dict[str, Any], start_frame: int, end_frame: int) -> list[float]:
+    times = clip_library_media.clock(source_index)
+    return times[start_frame:end_frame + 1]
+
+
+def normalize_clean_silent_segment(
+    erased_mp4: Path,
+    source_index: dict[str, Any],
+    start_frame: int,
+    end_frame: int,
+    out_mp4: Path,
+) -> dict[str, Any]:
+    """Strip audio and align cloud-erased video to exact source frame count & timestamps."""
+    expected_frames = int(end_frame) - int(start_frame)
+    expected_times = _expected_frame_times(source_index, start_frame, end_frame)
+    if expected_frames <= 0 or len(expected_times) != expected_frames + 1:
+        raise ValueError(f"无效的目标帧区间 [{start_frame}, {end_frame})")
+
+    width = int(source_index.get("width") or 0)
+    height = int(source_index.get("height") or 0)
+    erased_info = clip_engine._index(erased_mp4)
+    got_frames = int(erased_info["frame_count"])
+    duration_sec = max(0.001, (expected_times[-1] - expected_times[0]) / 1000.0)
+    exact_fps = Fraction(expected_frames / duration_sec).limit_denominator(100000)
+    if source_index.get("fps"):
+        src_fps = Fraction(float(source_index["fps"])).limit_denominator(100000)
+        # Prefer exact source fps when frame duration matches closely
+        if abs((expected_frames / float(src_fps)) - duration_sec) <= 0.05:
+            exact_fps = src_fps
+
+    # Build deterministic silent H.264 output aligned to [0, duration_sec) with exact frame count
+    vf_parts: list[str] = []
+    if width > 0 and height > 0:
+        if int(erased_info.get("width") or width) != width or int(erased_info.get("height") or height) != height:
+            vf_parts.append(f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2")
+            vf_parts.append(f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2")
+    vf_parts.append(f"fps={exact_fps.numerator}/{exact_fps.denominator}")
+    # Handle slight ±1..3 frame cloud transcode drift deterministically
+    vf_parts.append(f"tpad=stop_mode=clone:stop_duration=0.5")
+    vf_parts.append(f"trim=start_frame=0:end_frame={expected_frames}")
+    vf_parts.append("setpts=PTS-STARTPTS")
+    vf_parts.append("setsar=1")
+    vf_parts.append("format=yuv420p")
+
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        clip_engine._tool("ffmpeg"),
+        "-v", "error",
+        "-nostdin",
+        "-y",
+        "-i", str(erased_mp4),
+        "-an",
+        "-vf", ",".join(vf_parts),
+        "-map_metadata", "-1",
+        "-fps_mode", "passthrough",
+        "-enc_time_base:v", "1/90000",
+        "-c:v", "libx264",
+        "-threads:v", "3",
+        "-preset", "veryfast",
+        "-crf", "17",
+        "-bf", "0",
+        "-movflags", "+faststart",
+        str(out_mp4),
+    ]
+    clip_engine._run(cmd)
+    # Enforce hard gate matching clip_library_media.verify()
+    verified_info = clip_library_media.verify(out_mp4, expected_times, sound=False)
+    logger.info(
+        "CleanV1 normalized [%d,%d) erased_frames=%d -> exact_frames=%d verified=%d has_audio=%s",
+        start_frame, end_frame, got_frames, expected_frames,
+        verified_info["frame_count"], verified_info["has_audio"],
+    )
+    return verified_info
+
+
+def clean_material_replaceable_ranges(
+    source_mp4: Path,
+    source_index: dict[str, Any],
+    source_id: int,
+    version: int,
+    v1_result: V1AnalysisResult,
+    *,
+    progress: Callable[[int], None] | None = None,
+    client: MediaKitClient | None = None,
+) -> list[dict[str, Any]]:
+    """Run blocking cloud subtitle erasure + mute for all replaceable ranges of a material video.
+
+    Returns a list of clean segment metadata records ready for `catalog_v1.sync_source_assets`.
+    Raises MediaKitError / ValueError immediately if any replaceable segment fails.
+    """
+    spans = collect_replaceable_ranges(v1_result)
+    if not spans:
+        logger.info("source=%s 无可局部替换区间，跳过云端去字幕", source_id)
+        return []
+
+    mk = client or MediaKitClient()
+    results: list[dict[str, Any]] = []
+    total = len(spans)
+    dest_dir_rel = f"CleanV1/{source_id}/v{version}"
+    dest_dir = media_path(dest_dir_rel)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    with TemporaryDirectory(dir=dest_dir) as tmp_str:
+        tmp = Path(tmp_str)
+        for idx, (a, b) in enumerate(spans):
+            base_pct = 78 + round((idx / total) * 16)
+            if progress:
+                progress(base_pct)
+            rel_key = f"{dest_dir_rel}/seg_{a}_{b}_clean_silent.mp4"
+            out_mp4 = media_path(rel_key)
+            raw_seg = tmp / f"raw_{a}_{b}.mp4"
+            erased_seg = tmp / f"erased_{a}_{b}.mp4"
+
+            # Reuse already-verified clean file if this exact interval was already erased for this version
+            if out_mp4.is_file() and out_mp4.stat().st_size > 0:
+                try:
+                    expected_times = _expected_frame_times(source_index, a, b)
+                    clip_library_media.verify(out_mp4, expected_times, sound=False)
+                    results.append({
+                        "start_frame": a,
+                        "end_frame": b,
+                        "storage_key": rel_key,
+                        "stamp": clip_library_media.stamp(out_mp4),
+                        "engine": "mediakit-erase-pro-v5",
+                    })
+                    continue
+                except Exception:
+                    out_mp4.unlink(missing_ok=True)
+
+            # 1. Cut exact source segment for cloud erasure
+            clip_engine._encode(source_mp4, source_index, a, b, raw_seg, preview=False)
+
+            def _hb(_status: str, pct: int = base_pct) -> None:
+                if progress:
+                    progress(min(94, pct + 1))
+
+            # 2. Cloud subtitle erasure (protect bottom 10% compliance/filing strip)
+            erase_res = mk.erase_local_video(
+                raw_seg,
+                erased_seg,
+                mode="Subtitle",
+                model_version="v5",
+                output_encode_mode="Quality",
+                erase_ratio_location=DEFAULT_COMPLIANCE_SAFE_BOX,
+                on_heartbeat=_hb,
+            )
+
+            # 3. Strip audio (-an) + align exact frame count & timestamps + hard verify gate
+            normalize_clean_silent_segment(erased_seg, source_index, a, b, out_mp4)
+            results.append({
+                "start_frame": a,
+                "end_frame": b,
+                "storage_key": rel_key,
+                "stamp": clip_library_media.stamp(out_mp4),
+                "engine": erase_res["engine"],
+                "task_id": erase_res["task_id"],
+            })
+
+    if progress:
+        progress(96)
+    return results

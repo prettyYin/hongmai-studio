@@ -347,6 +347,16 @@ def analyze(
     """Write playback assets, full frame index, and high-recall cut candidates."""
     if not source.is_file():
         raise ClipEngineError("源视频文件不存在。")
+    last_pct = 0
+    raw_progress = progress
+
+    def _mono_progress(value: int) -> None:
+        nonlocal last_pct
+        if raw_progress and value > last_pct:
+            last_pct = value
+            raw_progress(value)
+
+    progress = _mono_progress if raw_progress else None
     info = _index(source)
     if progress:
         progress(20)

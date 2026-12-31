@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -11,7 +12,7 @@ import numpy as np
 
 from app.services import clip_voice
 from app.services.clip_engine import _run, _tool
-PRODUCT = "product"
+PRODUCT = re.compile(r"三资堂|造物者|遮瑕|眉笔|睫毛|眼线|染眉|软膜|泥膜|眼膜|气泡|防晒|粉底|口红|腮红")
 
 LOG = logging.getLogger(__name__)
 VERSION = "yamnet-v1"

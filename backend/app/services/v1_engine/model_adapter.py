@@ -84,6 +84,7 @@ class BaseMultimodalAdapter(ABC):
         images: list[tuple[str, bytes]] | None = None,
         max_tokens: int = 8192,
         temperature: float = 0.1,
+        reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -123,6 +124,7 @@ class OpenAICompatibleAdapter(BaseMultimodalAdapter):
         images: list[tuple[str, bytes]] | None = None,
         max_tokens: int = 8192,
         temperature: float = 0.1,
+        reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
         if not self.config.model:
             raise ModelAdapterError("未配置模型 / Endpoint ID")
@@ -151,7 +153,12 @@ class OpenAICompatibleAdapter(BaseMultimodalAdapter):
 
         # Only send response_format / reasoning_effort on first try; gracefully drop if rejected
         use_json_mode = True
-        use_minimal_reasoning = self.config.provider == "ark"
+        desired_reasoning = (
+            reasoning_effort.strip().lower()
+            if isinstance(reasoning_effort, str) and reasoning_effort.strip()
+            else ("minimal" if self.config.provider == "ark" else None)
+        )
+        send_reasoning = bool(desired_reasoning and self.config.provider == "ark")
         total_kb = sum(len(d) for _, d in (images or [])) / 1024.0
         img_count = len(images or [])
         last_error: Exception | None = None
@@ -159,18 +166,18 @@ class OpenAICompatibleAdapter(BaseMultimodalAdapter):
             req_payload = dict(payload)
             if use_json_mode:
                 req_payload["response_format"] = {"type": "json_object"}
-            if use_minimal_reasoning:
-                req_payload["reasoning_effort"] = "minimal"
+            if send_reasoning and desired_reasoning:
+                req_payload["reasoning_effort"] = desired_reasoning
             t0 = time.monotonic()
             try:
                 logger.info("VLM 请求开始: provider=%s model=%s images=%d (%.1f KB) max_tokens=%d reasoning=%s attempt=%d",
                             self.config.provider, self.config.model, img_count, total_kb, max_tokens,
-                            "minimal" if use_minimal_reasoning else "default", attempt + 1)
+                            desired_reasoning if send_reasoning else "default", attempt + 1)
                 with httpx.Client(timeout=self.config.timeout_seconds, trust_env=False) as client:
                     resp = client.post(self._chat_url(), headers=headers, json=req_payload)
                 elapsed_ms = round((time.monotonic() - t0) * 1000)
-                if resp.status_code == 400 and use_minimal_reasoning and "reasoning" in resp.text.lower():
-                    use_minimal_reasoning = False
+                if resp.status_code == 400 and send_reasoning and "reasoning" in resp.text.lower():
+                    send_reasoning = False
                     continue
                 if resp.status_code == 400 and use_json_mode and "response_format" in resp.text:
                     use_json_mode = False
@@ -227,6 +234,7 @@ class GeminiAdapter(BaseMultimodalAdapter):
         images: list[tuple[str, bytes]] | None = None,
         max_tokens: int = 8192,
         temperature: float = 0.1,
+        reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
         if not self.config.api_key:
             raise ModelAdapterError("未配置 Gemini API Key")

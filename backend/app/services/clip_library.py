@@ -48,9 +48,25 @@ def apply_catalog(*_args, **_kwargs):
     return None
 def clean_color_demo(*_args, **_kwargs):
     return None
-WHOLE_NAMES = {"kol": "达人测评", "one_take": "素人一镜到底", "interview": "街头采访", "promo": "机制转化"}
+WHOLE_NAMES = {
+    "narration": "N段式口播",
+    "kol": "KOL/KOC推荐",
+    "one_take": "一镜到底",
+    "interview": "街头采访",
+    "promo": "福利促销",
+    "drama": "微剧情",
+}
+FW_TO_SECTION = {
+    "FW_NARRATION": "narration",
+    "FW_RECOMMEND": "kol",
+    "FW_ONE_TAKE": "one_take",
+    "FW_INTERVIEW": "interview",
+    "FW_PROMO": "promo",
+    "FW_DRAMA": "drama",
+}
+SECTION_TO_FW = {v: k for k, v in FW_TO_SECTION.items()}
 
-UNKNOWN = "未分类"
+UNKNOWN = "常规口播片段"
 KOL = WHOLE_NAMES["kol"]
 TAKE = WHOLE_NAMES["one_take"]
 
@@ -198,12 +214,211 @@ def _apply_editions(items, editions):
                 entry.slices = selected
 
 
+def _v1_timeline_entries(source, revision, bounds):
+    """Build contiguous L1/L2 timeline entries directly from latest v1.2 payload."""
+    from app.database import SessionLocal
+    from app.services.v1_engine import catalog_v1
+    from app.services.v1_engine.taxonomy import (
+        FW_LABELS,
+        SG_LABELS,
+        build_slot_key,
+        clean_action_tags,
+        normalize_fw_code,
+    )
+
+    with SessionLocal() as _db:
+        payload = catalog_v1.latest_v1_payload(_db, source.id, revision.id)
+    if not isinstance(payload, dict) or not (payload.get("frameworks") or []):
+        return None
+
+    n_shots = max(0, len(bounds) - 1)
+    if n_shots == 0:
+        return None
+
+    shot_map: dict[int, dict] = {}
+    for raw_s in payload.get("shots") or []:
+        if isinstance(raw_s, dict) and raw_s.get("index") is not None:
+            try:
+                shot_map[int(raw_s["index"])] = raw_s
+            except (TypeError, ValueError):
+                continue
+
+    def _make_shot_entry(ix: int, fw_info: dict, g_info: dict | None = None) -> Entry:
+        a, b = bounds[ix - 1], bounds[ix]
+        raw_s = shot_map.get(ix) or {}
+        sg_fn = str(raw_s.get("sg_function") or (g_info or {}).get("sg_function") or "SG_DEMO")
+        zone = str(raw_s.get("subject_zone") or (g_info or {}).get("subject_zone") or "ZONE_FACE")
+        intent = str(raw_s.get("canonical_intent") or (g_info or {}).get("canonical_intent") or raw_s.get("visual_summary") or SG_LABELS.get(sg_fn, "画面展示"))
+        sg_label = SG_LABELS.get(sg_fn, sg_fn)
+        policy = str(raw_s.get("replace_policy") or (g_info or {}).get("replace_policy") or "FREE")
+        audio_mode = str(fw_info.get("audio_mode") or "VOICEOVER")
+        slot_key = build_slot_key(sg_fn, zone, intent)
+        tags = clean_action_tags(raw_s.get("action_tags") or (g_info or {}).get("action_tags") or [], intent, sg_label)
+        name = f"{sg_label} · {intent}" if intent else sg_label
+        kind = "fragment" if b - a <= RESIDUAL_FRAMES else "shot"
+        profile = {
+            "v1": True,
+            "level": "shot",
+            "fw_class": fw_info["fw_class"],
+            "fw_subform": fw_info["fw_subform"],
+            "sg_function": sg_fn,
+            "subject_zone": zone,
+            "canonical_intent": intent,
+            "slot_key": slot_key,
+            "replace_policy": policy,
+            "audio_mode": audio_mode,
+            "reusability": fw_info["reusability"],
+            "persona": fw_info["persona"],
+            "persona_role": fw_info["persona_role"],
+            "has_festival_timing": fw_info["has_festival_timing"],
+            "festival_tag": fw_info["festival_tag"],
+            "action_tags": tags,
+            "vo_text": str(raw_s.get("vo_text") or ""),
+            "speech": policy == "LOCKED",
+            "clean_edition": False,
+            "visual_group_id": str(raw_s.get("visual_group_id") or ""),
+            "copies": list(raw_s.get("copies") or []),
+        }
+        return Entry(
+            kind, ix, ix, a, b,
+            {"name": name, "category": [FW_LABELS.get(fw_info["fw_class"], sg_label)], "profile": profile},
+            True, [], [],
+        )
+
+    shot_entries: dict[int, Entry] = {}
+    group_entries: list[Entry] = []
+    for fw in payload.get("frameworks") or []:
+        if not isinstance(fw, dict):
+            continue
+        fw_class, fw_subform = normalize_fw_code(fw.get("fw_class"), fw.get("fw_subform"))
+        fw_info = {
+            "fw_class": fw_class,
+            "fw_subform": fw_subform,
+            "audio_mode": str(fw.get("audio_mode") or "VOICEOVER"),
+            "reusability": str(fw.get("reusability") or "STANDALONE"),
+            "persona": str(fw.get("persona") or ""),
+            "persona_role": str(fw.get("persona_role") or "GENERIC"),
+            "has_festival_timing": bool(fw.get("has_festival_timing") or fw.get("has_price_mechanism")),
+            "festival_tag": str(fw.get("festival_tag") or ""),
+        }
+        for g in fw.get("groups") or []:
+            if not isinstance(g, dict):
+                continue
+            ixs = sorted({
+                int(x) for x in (g.get("shot_indices") or [])
+                if str(x).isdigit() and 1 <= int(x) <= n_shots
+            })
+            if not ixs:
+                continue
+            # Ensure contiguous slice inside group
+            contiguous = ixs == list(range(ixs[0], ixs[-1] + 1))
+            g_children: list[Entry] = []
+            for ix in ixs:
+                if ix not in shot_entries:
+                    shot_entries[ix] = _make_shot_entry(ix, fw_info, g)
+                g_children.append(shot_entries[ix])
+            if contiguous and len(g_children) >= 2:
+                g_sg = str(g.get("sg_function") or "SG_DEMO")
+                g_zone = str(g.get("subject_zone") or "ZONE_FACE")
+                g_intent = str(g.get("canonical_intent") or g.get("title") or SG_LABELS.get(g_sg, "镜头组"))
+                g_sg_label = SG_LABELS.get(g_sg, g_sg)
+                g_policy = str(g.get("replace_policy") or "GROUP_ONLY")
+                g_slot = build_slot_key(g_sg, g_zone, g_intent)
+                g_tags = clean_action_tags(g.get("action_tags") or [], g_intent, g_sg_label)
+                g_vg_id = str(g.get("visual_group_id") or "")
+                g_copies = list(g.get("copies") or [])
+                if not g_copies:
+                    for ch in g_children:
+                        g_copies.extend((ch.data.get("profile") or {}).get("copies") or [])
+                g_profile = {
+                    "v1": True,
+                    "level": "group",
+                    "fw_class": fw_info["fw_class"],
+                    "fw_subform": fw_info["fw_subform"],
+                    "sg_function": g_sg,
+                    "subject_zone": g_zone,
+                    "canonical_intent": g_intent,
+                    "slot_key": g_slot,
+                    "replace_policy": g_policy,
+                    "audio_mode": fw_info["audio_mode"],
+                    "reusability": fw_info["reusability"],
+                    "persona": fw_info["persona"],
+                    "persona_role": fw_info["persona_role"],
+                    "has_festival_timing": fw_info["has_festival_timing"],
+                    "festival_tag": fw_info["festival_tag"],
+                    "action_tags": g_tags,
+                    "speech": g_policy == "LOCKED",
+                    "clean_edition": False,
+                    "visual_group_id": g_vg_id,
+                    "copies": g_copies,
+                }
+                group_entries.append(Entry(
+                    "demo", ixs[0], ixs[-1], g_children[0].start, g_children[-1].end,
+                    {
+                        "name": f"{g_sg_label} · {g_intent}" if g_intent else g_sg_label,
+                        "category": [FW_LABELS.get(fw_info["fw_class"], g_sg_label)],
+                        "profile": g_profile,
+                    },
+                    True, [], g_children,
+                ))
+
+    default_fw = {
+        "fw_class": "FW_NARRATION", "fw_subform": "FAST_PITCH", "audio_mode": "VOICEOVER",
+        "reusability": "STANDALONE", "persona": "", "persona_role": "GENERIC",
+        "has_festival_timing": False, "festival_tag": "",
+    }
+    for ix in range(1, n_shots + 1):
+        if ix not in shot_entries:
+            shot_entries[ix] = _make_shot_entry(ix, default_fw, None)
+    return [*[shot_entries[ix] for ix in range(1, n_shots + 1)], *group_entries]
+
+
 def entries(source, revision, protected, labels, pieces, originals, errors, *, timeline=False, editions=()):
     """The target timeline uses the same units even before their media is published."""
     bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
+    if timeline:
+        v1_items = _v1_timeline_entries(source, revision, bounds)
+        if v1_items is not None:
+            return v1_items
     barriers = {f for item in protected for f in (item.start_frame, item.end_frame)}
     units = actions.material_units(source, revision, barriers)
     by_shot, groups, covered = {}, [], set()
+    # Prefer v1.1 multimodal framework/shot names when available for this revision.
+    v1_fw_ranges = []
+    if timeline:
+        try:
+            from app.database import SessionLocal
+            from app.services.v1_engine import catalog_v1
+            from app.services.v1_engine.taxonomy import FW_LABELS, SG_LABELS
+            with SessionLocal() as _db:
+                _payload = catalog_v1.latest_v1_payload(_db, source.id, revision.id)
+            if isinstance(_payload, dict):
+                v1_fw_ranges = _payload.get("frameworks") or []
+                shot_name_map = {}
+                for _s in (_payload.get("shots") or []):
+                    _sg = SG_LABELS.get(_s.get("sg_function", ""), _s.get("sg_function", ""))
+                    _ci = _s.get("canonical_intent") or _s.get("visual_summary") or ""
+                    _idx = _s.get("index")
+                    if _idx is not None:
+                        shot_name_map[int(_idx)] = f"{_sg} · {_ci}" if _ci else (_sg or UNKNOWN)
+                for _fw in v1_fw_ranges:
+                    _fw_label = FW_LABELS.get(_fw.get("fw_class", ""), _fw.get("fw_class", ""))
+                    _fw_title = _fw.get("title") or _fw.get("persona") or ""
+                    _display = f"{_fw_label} · {_fw_title}" if _fw_title else (_fw_label or UNKNOWN)
+                    for _g in (_fw.get("groups") or []):
+                        _g_sg = SG_LABELS.get(_g.get("sg_function", ""), "")
+                        _g_ci = _g.get("canonical_intent") or _g.get("title") or ""
+                        _g_name = f"{_g_sg} · {_g_ci}" if (_g_sg and _g_ci) else (_g_ci or _display)
+                        for _ix in (_g.get("shot_indices") or []):
+                            _ix_int = int(_ix)
+                            if _ix_int not in by_shot:
+                                by_shot[_ix_int] = {
+                                    "name": shot_name_map.get(_ix_int, _g_name),
+                                    "category": [_fw_label or _g_sg or UNKNOWN],
+                                }
+                            covered.add(_ix_int)
+        except Exception:
+            pass
     for unit in units:
         first, last = unit["first_shot"], unit["last_shot"]
         covered.update(range(first, last + 1))

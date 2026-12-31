@@ -37,6 +37,8 @@ export function AiEngineSettings() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testInfo, setTestInfo] = useState<string>("");
+  const [testingMk, setTestingMk] = useState(false);
+  const [mkInfo, setMkInfo] = useState<string>("");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -100,6 +102,23 @@ export function AiEngineSettings() {
       showToast(msg, "error");
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function testMediaKit() {
+    setTestingMk(true);
+    setMkInfo("");
+    try {
+      const res = await clipApi.testMediaKit();
+      const msg = `AI MediaKit 鉴权通过 · ${res.elapsed_ms}ms`;
+      setMkInfo(msg);
+      showToast(msg, "success");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "AI MediaKit 连通性测试失败";
+      setMkInfo(`测试失败：${msg}`);
+      showToast(msg, "error");
+    } finally {
+      setTestingMk(false);
     }
   }
 
@@ -170,6 +189,33 @@ export function AiEngineSettings() {
           </span>
         )}
       </div>
+
+      {cfg && (
+        <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs space-y-0.5">
+            <div className="font-medium theme-text-main">火山 AI MediaKit（原料库分层无痕去字幕引擎）</div>
+            <div className="theme-text-muted">
+              {cfg.mediakit_configured
+                ? `已配置密钥 ${cfg.mediakit_key_masked} · 来源：${cfg.mediakit_source === "db" ? "系统设置" : cfg.mediakit_source === "env" ? "环境变量" : "本地 ai_mediakit.txt"}`
+                : "未配置 ai_mediakit.txt / MEDIAKIT_API_KEY"}
+              {cfg.mediakit_endpoint ? ` · ${cfg.mediakit_endpoint}` : ""}
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" className="theme-btn-secondary inline-flex items-center gap-1.5 rounded-xl h-8 px-3 text-xs disabled:opacity-50"
+              disabled={testingMk || !cfg.mediakit_configured} onClick={() => void testMediaKit()}>
+              {testingMk ? <LoaderCircle size={13} className="animate-spin" /> : <PlugZap size={13} />}
+              测试去字幕连通
+            </button>
+            {mkInfo && (
+              <span className={"inline-flex items-center gap-1 text-xs " + (mkInfo.startsWith("AI MediaKit 鉴权通过") ? "text-[var(--tone-emerald-text)]" : "text-[var(--tone-rose-text)]")}>
+                {mkInfo.startsWith("AI MediaKit 鉴权通过") && <CheckCircle2 size={13} />}
+                {mkInfo}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
     </GlassCard>
   );
 }

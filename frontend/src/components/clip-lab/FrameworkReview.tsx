@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, ArrowLeft, CheckCircle2, LoaderCircle, Play, Save, Sparkles } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, LoaderCircle, Play, Save, Sparkles, UserPlus } from "lucide-react";
 import { api } from "@/lib/api";
+import { library, type PersonaItem } from "@/lib/clipLibrary";
 import { useToast } from "@/components/Toast";
 import type { ClipDetail } from "@/lib/clipLab";
 import {
@@ -58,6 +59,37 @@ export function FrameworkReview({
   const [suggesting, setSuggesting] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
+  const [roster, setRoster] = useState<PersonaItem[]>([]);
+  const [enrolling, setEnrolling] = useState(false);
+
+  useEffect(() => {
+    void library.personas(source.brand_id).then(setRoster).catch(() => {});
+  }, [source.brand_id]);
+
+  async function enrollCurrentPersona(fw: V1Framework) {
+    const cleanName = fw.persona.trim();
+    if (!cleanName || cleanName === "通用主体") {
+      showToast("请先填写具体人物姓名", "warning");
+      return;
+    }
+    setEnrolling(true);
+    try {
+      const saved = await library.createPersona({
+        brand_id: source.brand_id,
+        name: cleanName,
+        persona_role: fw.persona_role === "GENERIC" ? "KOC" : fw.persona_role,
+        source_id: source.id,
+        start_frame: fw.start_frame,
+        end_frame: fw.end_frame,
+      });
+      showToast(`已录入花名册「${saved.name}」（本次抽取 ${saved.added_samples ?? 0} 张人脸样本，共 ${saved.sample_count}/${saved.max_samples}）`, "success");
+      void library.personas(source.brand_id).then(setRoster).catch(() => {});
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "录入花名册失败", "error");
+    } finally {
+      setEnrolling(false);
+    }
+  }
 
   async function load(silent = false) {
     if (!silent) setLoading(true);
@@ -336,9 +368,26 @@ export function FrameworkReview({
                       </select>
                     </label>
                     <label className="text-xs theme-text-muted space-y-1">
-                      <span>人物/人设名</span>
-                      <input className="theme-input w-full h-9 rounded-xl px-2.5 text-sm" value={activeFw.persona}
-                        onChange={e => updateFw(selectedFw, { persona: e.target.value })} />
+                      <span className="flex items-center justify-between gap-1">
+                        <span>人物/人设名</span>
+                        <button type="button" disabled={enrolling} onClick={() => void enrollCurrentPersona(activeFw)}
+                          className="inline-flex items-center gap-0.5 text-[11px] theme-text-accent hover:underline disabled:opacity-50"
+                          title="从本框架片段自动抽取清晰正脸并录入品牌人物花名册">
+                          {enrolling ? <LoaderCircle size={11} className="animate-spin" /> : <UserPlus size={11} />}
+                          录入花名册
+                        </button>
+                      </span>
+                      <input className="theme-input w-full h-9 rounded-xl px-2.5 text-sm" list="brand-persona-roster" value={activeFw.persona}
+                        onChange={e => {
+                          const val = e.target.value;
+                          const hit = roster.find(r => r.name === val);
+                          updateFw(selectedFw, hit ? { persona: val, persona_role: hit.persona_role as PersonaRole } : { persona: val });
+                        }} />
+                      <datalist id="brand-persona-roster">
+                        {roster.map(r => (
+                          <option key={r.id} value={r.name}>{r.persona_role_label}</option>
+                        ))}
+                      </datalist>
                     </label>
                   </div>
                   <label className="text-xs theme-text-muted space-y-1">
