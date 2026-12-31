@@ -259,3 +259,133 @@ def test_catalog_binds_clean_media_only_to_replaceable_assets():
             else:
                 assert a.profile["clean_edition"] is False
                 assert m.storage_key == source.storage_key
+
+
+def test_upload_local_video_retries_five_times_on_errno_10053_with_fresh_client(tmp_path: Path, monkeypatch):
+    from app.services.v1_engine import mediakit_client as mk_mod
+
+    src = tmp_path / "big.mp4"
+    src.write_bytes(b"x" * 1024)
+
+    created_clients: list[dict] = []
+    attempts = {"count": 0}
+
+    class _FakeUploadClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.headers_seen = None
+            created_clients.append({"kwargs": kwargs, "client": self})
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def request(self, method, url, content=None, headers=None, **kwargs):
+            attempts["count"] += 1
+            self.headers_seen = dict(headers or {})
+            if content is not None and not isinstance(content, (bytes, bytearray)):
+                b"".join(content)
+            if attempts["count"] <= 3:
+                raise OSError(10053, "你的主机中的软件中止了一个已建立的连接。")
+            r = MagicMock()
+            r.status_code = 200
+            r.text = ""
+            return r
+
+    monkeypatch.setattr(mk_mod.httpx, "Client", _FakeUploadClient)
+    monkeypatch.setattr(mk_mod.time, "sleep", lambda _s: None)
+
+    client = MediaKitClient(MediaKitConfig(endpoint="https://mediakit.cn-beijing.volces.com", api_key="test-key"))
+    created_clients.clear()
+    monkeypatch.setattr(
+        client,
+        "request_upload_target",
+        lambda tool_name="erase-video-subtitle-pro": {
+            "file_id": f"mediakit://f-{attempts['count'] + 1}",
+            "upload_url": "https://upload.example/put",
+            "method": "PUT",
+            "headers": {},
+        },
+    )
+    client._custom_session = False
+
+    fid = client.upload_local_video(src)
+    assert fid == "mediakit://f-4"
+    assert attempts["count"] == 4
+    assert len(created_clients) == 4
+    for entry in created_clients:
+        assert entry["kwargs"].get("http2") is False
+        hdrs = entry["client"].headers_seen
+        assert hdrs.get("Content-Length") == "1024"
+        assert hdrs.get("Connection") == "close"
+
+
+def test_clean_material_replaceable_ranges_parallel_and_crf21(tmp_path: Path, monkeypatch):
+    src = tmp_path / "mat.mp4"
+    src.write_bytes(b"mp4")
+    monkeypatch.setattr(clean_v1, "media_path", lambda rel: tmp_path / rel)
+    encode_crfs: list[int | None] = []
+
+    def _fake_encode(_src, _idx, a, b, target, *, preview=False, crf=None):
+        encode_crfs.append(crf)
+        target.write_bytes(f"{a}-{b}".encode())
+
+    monkeypatch.setattr(clean_v1.clip_engine, "_encode", _fake_encode)
+    monkeypatch.setattr(clean_v1, "normalize_clean_silent_segment", lambda _e, _i, _a, _b, out: out.write_bytes(b"ok"))
+    monkeypatch.setattr(clean_v1.clip_library_media, "stamp", lambda _p: "1-1")
+
+    def _fake_erase(_raw, erased, **_kw):
+        erased.write_bytes(b"erased")
+        return {"engine": "mediakit-erase-pro-v5", "task_id": "t"}
+
+    fake_mk = MagicMock()
+    fake_mk.erase_local_video.side_effect = _fake_erase
+
+    two_spans = V1AnalysisResult(
+        brand_name="b", spu_name="p", fps=30.0, frame_count=300, duration_sec=10.0,
+        frameworks=[
+            {
+                "id": "F1", "fw_class": "FW_VOICEOVER", "fw_subform": "SPLIT_TALK", "title": "F1",
+                "start_frame": 0, "end_frame": 300, "start_sec": 0.0, "end_sec": 10.0,
+                "persona": "通用主体", "persona_role": "GENERIC", "audio_mode": "VOICEOVER", "confidence": 0.9,
+                "groups": [
+                    {"id": "G1", "sg_function": "SG_DEMO", "subject_zone": "ZONE_EYE", "canonical_intent": "a", "replace_policy": "FREE", "title": "g1", "start_frame": 0, "end_frame": 60, "start_sec": 0.0, "end_sec": 2.0, "shot_indices": [1], "confidence": 0.9},
+                    {"id": "G2", "sg_function": "SG_TALKING", "subject_zone": "ZONE_TALKING", "canonical_intent": "b", "replace_policy": "LOCKED", "title": "g2", "start_frame": 60, "end_frame": 180, "start_sec": 2.0, "end_sec": 6.0, "shot_indices": [2], "confidence": 0.9},
+                    {"id": "G3", "sg_function": "SG_PROOF", "subject_zone": "ZONE_EYE", "canonical_intent": "c", "replace_policy": "FREE", "title": "g3", "start_frame": 180, "end_frame": 300, "start_sec": 6.0, "end_sec": 10.0, "shot_indices": [3], "confidence": 0.9},
+                ],
+            }
+        ],
+        shots=[
+            {"index": 1, "start_frame": 0, "end_frame": 60, "start_sec": 0.0, "end_sec": 2.0, "sg_function": "SG_DEMO", "subject_zone": "ZONE_EYE", "canonical_intent": "a", "replace_policy": "FREE", "visual_summary": "a"},
+            {"index": 2, "start_frame": 60, "end_frame": 180, "start_sec": 2.0, "end_sec": 6.0, "sg_function": "SG_TALKING", "subject_zone": "ZONE_TALKING", "canonical_intent": "b", "replace_policy": "LOCKED", "visual_summary": "b"},
+            {"index": 3, "start_frame": 180, "end_frame": 300, "start_sec": 6.0, "end_sec": 10.0, "sg_function": "SG_PROOF", "subject_zone": "ZONE_EYE", "canonical_intent": "c", "replace_policy": "FREE", "visual_summary": "c"},
+        ],
+    )
+    pcts: list[int] = []
+    out = clean_v1.clean_material_replaceable_ranges(
+        src, {"frame_count": 300, "fps": 30.0}, 9, 1, two_spans, progress=pcts.append, client=fake_mk,
+    )
+    assert [(r["start_frame"], r["end_frame"]) for r in out] == [(0, 60), (180, 300)]
+    assert encode_crfs == [21, 21]
+    assert pcts == sorted(pcts)
+    assert pcts[-1] == 96
+
+
+def test_resolve_sampling_video_prefers_aligned_preview(tmp_path: Path):
+    from app.services.v1_engine import contact_sheets
+
+    src = tmp_path / "src.mp4"
+    work = tmp_path / "work"
+    work.mkdir()
+    preview = work / "preview.mp4"
+    clip_engine._run([
+        clip_engine._tool("ffmpeg"), "-v", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=black:s=160x280:r=15:d=1",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(preview),
+    ])
+    src.write_bytes(b"placeholder")
+    assert contact_sheets.resolve_sampling_video(src, work, 15) == preview
+    assert contact_sheets.resolve_sampling_video(src, work, 60) == src
+    assert contact_sheets.resolve_sampling_video(src, None, 15) == src

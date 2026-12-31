@@ -19,6 +19,23 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
+def resolve_sampling_video(source_path: Path, work_dir: Path | None, frame_count: int) -> Path:
+    """Prefer frame-aligned preview.mp4 proxy for fast storyboard sampling; fall back to source_path."""
+    if work_dir is not None:
+        preview = work_dir / "preview.mp4"
+        if preview.is_file():
+            cap = cv2.VideoCapture(str(preview))
+            try:
+                if cap.isOpened():
+                    cap_fc = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                    tol = max(2, int(round(max(0, int(frame_count)) * 0.01)))
+                    if cap_fc > 0 and abs(cap_fc - int(frame_count)) <= tol:
+                        return preview
+            finally:
+                cap.release()
+    return source_path
+
+
 def _read_frames_map(video_path: Path, frame_indices: list[int], target_w: int = 220) -> dict[int, np.ndarray]:
     """Read selected zero-based frames sequentially when dense, or targeted seeks when sparse."""
     if not frame_indices:

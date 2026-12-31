@@ -19,6 +19,7 @@ from app.services.v1_engine.contact_sheets import (
     build_overview_storyboards,
     build_shot_storyboards,
     build_timeline_sheets,
+    resolve_sampling_video,
 )
 from app.services.v1_engine.model_adapter import BaseMultimodalAdapter, build_adapter
 from app.services.v1_engine.speech_cues import (
@@ -119,6 +120,7 @@ def run_stage_a_cuts(
     info: dict[str, Any],
     candidates: list[dict[str, Any]],
     *,
+    work_dir: Path | None = None,
     adapter: BaseMultimodalAdapter | None = None,
     progress: Callable[[int], None] | None = None,
     batch_size: int = 22,
@@ -129,6 +131,7 @@ def run_stage_a_cuts(
     client = adapter or build_adapter()
     fps = float(info["fps"])
     frame_count = int(info["frame_count"])
+    sample_video = resolve_sampling_video(source_path, work_dir, frame_count)
     duration_sec = info["duration_ms"] / 1000.0
     score_map = {int(c["frame"]): float(c.get("score", 0.0)) for c in candidates}
     ordered = sorted(candidates, key=lambda c: int(c["frame"]))
@@ -169,7 +172,7 @@ def run_stage_a_cuts(
 
     def _audit_batch(pair: tuple[int, list[dict[str, Any]]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         bi, batch = pair
-        sheets = build_candidate_sheets(source_path, info, batch, rows_per_sheet=8, target_w=220, quality=78)
+        sheets = build_candidate_sheets(sample_video, info, batch, rows_per_sheet=8, target_w=220, quality=78)
         cand_lines = [
             f"- f={int(c['frame'])} (t={int(c['frame']) / fps:.2f}s, score={float(c.get('score', 0.0)):.1f})"
             for c in batch
@@ -191,7 +194,7 @@ def run_stage_a_cuts(
         return batch, data
 
     def _timeline_audit() -> dict[str, Any]:
-        timeline_sheets, _ = build_timeline_sheets(source_path, info, max_frames=48, cols=8, target_w=180, quality=75)
+        timeline_sheets, _ = build_timeline_sheets(sample_video, info, max_frames=48, cols=8, target_w=180, quality=75)
         if not timeline_sheets:
             return {}
         hint_frames = sorted(kept_meta)[:80]
@@ -1458,6 +1461,7 @@ def run_stage_b_structure(
     client = adapter or build_adapter()
     fps = float(info["fps"])
     frame_count = int(info["frame_count"])
+    sample_video = resolve_sampling_video(source_path, work_dir, frame_count)
     n_shots = len(shots_input)
 
     # B-0: Reuse preloaded async MediaKit speaker ASR cues when available
@@ -1517,7 +1521,7 @@ def run_stage_b_structure(
 
     # B-1: Global L3 framework boundaries with 100% overview storyboards + speaker ASR + anonymous FaceCluster
     overview_boards = build_overview_storyboards(
-        source_path, info, shots_input, target_w=180, max_shots_per_sheet=16, quality=75,
+        sample_video, info, shots_input, target_w=180, max_shots_per_sheet=16, quality=75,
     )
     turn_lines = [
         f"- [{t['start']:6.2f}s - {t['end']:6.2f}s] Speaker {t['speaker']} ({len(t['texts'])}句): {' '.join(t['texts'])[:100]}"
@@ -1632,7 +1636,7 @@ def run_stage_b_structure(
     ) -> dict[str, Any]:
         c_start, c_end = int(chunk_shots[0]["index"]), int(chunk_shots[-1]["index"])
         sub_boards = build_shot_storyboards(
-            source_path, info, chunk_shots, max_shots_per_sheet=8, target_w=240, quality=80,
+            sample_video, info, chunk_shots, max_shots_per_sheet=8, target_w=240, quality=80,
         )
         is_voiceover_fw = (
             str(fw.get("audio_mode") or "").upper() in ("VOICEOVER", "BGM_ONLY")
@@ -1833,7 +1837,7 @@ def run_full_pipeline(
             )
     try:
         stage_a = run_stage_a_cuts(
-            source_path, info, candidates, adapter=adapter, progress=progress,
+            source_path, info, candidates, work_dir=work_dir, adapter=adapter, progress=progress,
         )
         if asr_future is not None:
             try:

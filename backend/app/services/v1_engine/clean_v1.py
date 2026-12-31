@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,6 +26,11 @@ from app.services.v1_engine.mediakit_client import DEFAULT_COMPLIANCE_SAFE_BOX, 
 from app.services.v1_engine.taxonomy import V1AnalysisResult
 
 logger = logging.getLogger(__name__)
+
+# Cap concurrent heavy CPU FFmpeg encodes across all clip workers while letting cloud I/O overlap freely
+ENCODE_SEM = threading.Semaphore(2)
+_ENCODE_SEM = ENCODE_SEM
+CLEAN_UPLOAD_CRF = 21
 
 
 def collect_replaceable_ranges(v1_result: V1AnalysisResult) -> list[tuple[int, int]]:
@@ -128,6 +135,65 @@ def normalize_clean_silent_segment(
     return verified_info
 
 
+def _clean_one_span(
+    source_mp4: Path,
+    source_index: dict[str, Any],
+    dest_dir_rel: str,
+    tmp: Path,
+    mk: MediaKitClient,
+    a: int,
+    b: int,
+    *,
+    on_heartbeat: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    rel_key = f"{dest_dir_rel}/seg_{a}_{b}_clean_silent.mp4"
+    out_mp4 = media_path(rel_key)
+    raw_seg = tmp / f"raw_{a}_{b}.mp4"
+    erased_seg = tmp / f"erased_{a}_{b}.mp4"
+
+    # Reuse already-verified clean file if this exact interval was already erased for this version
+    if out_mp4.is_file() and out_mp4.stat().st_size > 0:
+        try:
+            expected_times = _expected_frame_times(source_index, a, b)
+            clip_library_media.verify(out_mp4, expected_times, sound=False)
+            return {
+                "start_frame": a,
+                "end_frame": b,
+                "storage_key": rel_key,
+                "stamp": clip_library_media.stamp(out_mp4),
+                "engine": "mediakit-erase-pro-v5",
+            }
+        except Exception:
+            out_mp4.unlink(missing_ok=True)
+
+    # 1. Cut exact source segment at visually lossless crf=21 (much smaller & faster upload)
+    with _ENCODE_SEM:
+        clip_engine._encode(source_mp4, source_index, a, b, raw_seg, preview=False, crf=CLEAN_UPLOAD_CRF)
+
+    # 2. Cloud subtitle erasure (protect bottom 10% compliance/filing strip)
+    erase_res = mk.erase_local_video(
+        raw_seg,
+        erased_seg,
+        mode="Subtitle",
+        model_version="v5",
+        output_encode_mode="Quality",
+        erase_ratio_location=DEFAULT_COMPLIANCE_SAFE_BOX,
+        on_heartbeat=on_heartbeat,
+    )
+
+    # 3. Strip audio (-an) + align exact frame count & timestamps + hard verify gate
+    with _ENCODE_SEM:
+        normalize_clean_silent_segment(erased_seg, source_index, a, b, out_mp4)
+    return {
+        "start_frame": a,
+        "end_frame": b,
+        "storage_key": rel_key,
+        "stamp": clip_library_media.stamp(out_mp4),
+        "engine": erase_res["engine"],
+        "task_id": erase_res["task_id"],
+    }
+
+
 def clean_material_replaceable_ranges(
     source_mp4: Path,
     source_index: dict[str, Any],
@@ -138,7 +204,7 @@ def clean_material_replaceable_ranges(
     progress: Callable[[int], None] | None = None,
     client: MediaKitClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Run blocking cloud subtitle erasure + mute for all replaceable ranges of a material video.
+    """Run blocking cloud subtitle erasure + mute concurrently across replaceable ranges.
 
     Returns a list of clean segment metadata records ready for `catalog_v1.sync_source_assets`.
     Raises MediaKitError / ValueError immediately if any replaceable segment fails.
@@ -149,67 +215,54 @@ def clean_material_replaceable_ranges(
         return []
 
     mk = client or MediaKitClient()
-    results: list[dict[str, Any]] = []
     total = len(spans)
     dest_dir_rel = f"CleanV1/{source_id}/v{version}"
     dest_dir = media_path(dest_dir_rel)
     dest_dir.mkdir(parents=True, exist_ok=True)
+    prog_lock = threading.Lock()
+    done_count = 0
+    high_water = 78
+
+    if progress:
+        progress(high_water)
+
+    def _emit_pct(pct: int) -> None:
+        nonlocal high_water
+        if not progress:
+            return
+        with prog_lock:
+            if pct > high_water:
+                high_water = pct
+                progress(high_water)
+
+    def _run_span(item: tuple[int, tuple[int, int]]) -> tuple[int, dict[str, Any]]:
+        nonlocal done_count
+        idx, (a, b) = item
+
+        def _hb(_status: str) -> None:
+            with prog_lock:
+                cur_done = done_count
+            pct = min(94, 78 + round((cur_done / total) * 16) + 1)
+            _emit_pct(pct)
+
+        rec = _clean_one_span(
+            source_mp4, source_index, dest_dir_rel, tmp, mk, a, b, on_heartbeat=_hb,
+        )
+        with prog_lock:
+            done_count += 1
+            pct = 78 + round((done_count / total) * 17)
+        _emit_pct(min(95, pct))
+        return idx, rec
 
     with TemporaryDirectory(dir=dest_dir) as tmp_str:
         tmp = Path(tmp_str)
-        for idx, (a, b) in enumerate(spans):
-            base_pct = 78 + round((idx / total) * 16)
-            if progress:
-                progress(base_pct)
-            rel_key = f"{dest_dir_rel}/seg_{a}_{b}_clean_silent.mp4"
-            out_mp4 = media_path(rel_key)
-            raw_seg = tmp / f"raw_{a}_{b}.mp4"
-            erased_seg = tmp / f"erased_{a}_{b}.mp4"
-
-            # Reuse already-verified clean file if this exact interval was already erased for this version
-            if out_mp4.is_file() and out_mp4.stat().st_size > 0:
-                try:
-                    expected_times = _expected_frame_times(source_index, a, b)
-                    clip_library_media.verify(out_mp4, expected_times, sound=False)
-                    results.append({
-                        "start_frame": a,
-                        "end_frame": b,
-                        "storage_key": rel_key,
-                        "stamp": clip_library_media.stamp(out_mp4),
-                        "engine": "mediakit-erase-pro-v5",
-                    })
-                    continue
-                except Exception:
-                    out_mp4.unlink(missing_ok=True)
-
-            # 1. Cut exact source segment for cloud erasure
-            clip_engine._encode(source_mp4, source_index, a, b, raw_seg, preview=False)
-
-            def _hb(_status: str, pct: int = base_pct) -> None:
-                if progress:
-                    progress(min(94, pct + 1))
-
-            # 2. Cloud subtitle erasure (protect bottom 10% compliance/filing strip)
-            erase_res = mk.erase_local_video(
-                raw_seg,
-                erased_seg,
-                mode="Subtitle",
-                model_version="v5",
-                output_encode_mode="Quality",
-                erase_ratio_location=DEFAULT_COMPLIANCE_SAFE_BOX,
-                on_heartbeat=_hb,
-            )
-
-            # 3. Strip audio (-an) + align exact frame count & timestamps + hard verify gate
-            normalize_clean_silent_segment(erased_seg, source_index, a, b, out_mp4)
-            results.append({
-                "start_frame": a,
-                "end_frame": b,
-                "storage_key": rel_key,
-                "stamp": clip_library_media.stamp(out_mp4),
-                "engine": erase_res["engine"],
-                "task_id": erase_res["task_id"],
-            })
+        if total == 1:
+            results = [_run_span((0, spans[0]))[1]]
+        else:
+            with ThreadPoolExecutor(max_workers=min(3, total), thread_name_prefix="clean-v1") as pool:
+                pairs = list(pool.map(_run_span, enumerate(spans)))
+            pairs.sort(key=lambda kv: kv[0])
+            results = [rec for _, rec in pairs]
 
     if progress:
         progress(96)

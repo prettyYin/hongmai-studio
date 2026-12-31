@@ -9,7 +9,7 @@ import { importActive as busy } from "@/lib/clipProgress";
 import { clipApi } from "@/lib/clipLab";
 import { useCatalogDelete } from "@/components/clip-lab/useCatalogDelete";
 import {
-  ChevronRight, Inbox, ListChecks, Play, Trash2, Upload, Users, X,
+  ChevronRight, Copy, Inbox, ListChecks, Play, Trash2, Upload, Users, X,
 } from "lucide-react";
 import { ClipHeader, clipButton as button, clipGrid, useClipBrands } from "@/components/clip-lab/ClipHeader";
 import { PersonaRosterModal } from "@/components/clip-lab/PersonaRosterModal";
@@ -139,6 +139,7 @@ export function ClipLibraryPage() {
   const [panel, setPanel] = useState(!!restored);
   const [importTab, setImportTab] = useState<ImportStatusTab>("");
   const [rosterOpen, setRosterOpen] = useState(false);
+  const [expandedErrKey, setExpandedErrKey] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -340,8 +341,13 @@ export function ClipLibraryPage() {
       </div>
       {!imports.length && <p className="my-6 text-center text-sm theme-text-muted">{refreshing ? <Waiting>正在加载入库记录</Waiting> : error || "当前分类暂无记录"}</p>}
       <div className="divide-y divide-[var(--border-subtle)]">
-        {imports.map(row => (
-          <div key={row.stage + row.id} className="flex items-center gap-3 py-3">
+        {imports.map((row, idx) => {
+          const rowKey = row.stage + row.id;
+          const errText = (row.status === "failed" || row.status === "partial") ? (row.errors[0] || "") : "";
+          const errExpanded = expandedErrKey === rowKey;
+          return (
+          <div key={rowKey} className="py-3 space-y-2">
+          <div className="flex items-center gap-3">
             <div className="min-w-0 flex-1 space-y-1.5">
               <p className="truncate text-sm font-semibold" title={row.original_name}>{row.original_name}</p>
               <div className="flex flex-wrap items-center gap-2 text-xs theme-text-muted">
@@ -350,8 +356,28 @@ export function ClipLibraryPage() {
                   <span className="tabular-nums">已入库 {row.count} 条素材</span>
                 )}
                 {row.status === "pending" && <span>历史迁移视频，点击自动拆解入库</span>}
-                {(row.status === "failed" || row.status === "partial") && row.errors[0] && (
-                  <span className="truncate max-w-[360px]" title={row.errors[0]}>{row.errors[0]}</span>
+                {errText && (
+                  <span className="group/err relative inline-flex max-w-[380px] min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedErrKey(errExpanded ? null : rowKey)}
+                      className="truncate text-left text-amber-200/90 hover:text-amber-100 underline decoration-dotted underline-offset-2 cursor-pointer"
+                    >
+                      {errText}
+                    </button>
+                    <span
+                      role="tooltip"
+                      className={
+                        "pointer-events-none opacity-0 group-hover/err:opacity-100 transition-opacity duration-150 " +
+                        "absolute left-0 z-50 w-[440px] max-w-[78vw] rounded-xl border border-rose-500/40 " +
+                        "bg-[#14151f] p-3 text-xs leading-relaxed text-rose-100 shadow-2xl whitespace-pre-wrap break-all " +
+                        (idx === 0 ? "top-full mt-2" : "bottom-full mb-2")
+                      }
+                    >
+                      {errText}
+                      <span className="block mt-1.5 text-[10px] text-rose-300/75">点击展开完整内容或复制</span>
+                    </span>
+                  </span>
                 )}
                 {row.stage === "analysis" && row.status === "processing" && (
                   <span>{row.progress >= 78 ? "正在执行云端去字幕" : "正在提取画面与口播"}</span>
@@ -393,7 +419,23 @@ export function ClipLibraryPage() {
               )}
             </div>
           </div>
-        ))}
+          {errText && errExpanded && (
+            <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed text-rose-100">
+              <p className="flex-1 min-w-0 whitespace-pre-wrap break-all">{errText}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(errText);
+                  showToast("已复制完整报错", "success");
+                }}
+                className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-rose-400/35 px-2 py-1 text-[11px] text-rose-100 hover:bg-rose-500/20 whitespace-nowrap"
+              >
+                <Copy size={12} /> 复制
+              </button>
+            </div>
+          )}
+          </div>
+        );})}
       </div>
     </Modal>}
   </div>;

@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,19 @@ import httpx
 from app.services.v1_engine.ai_config import MediaKitConfig, get_mediakit_config
 
 logger = logging.getLogger(__name__)
+
+# Limit concurrent large PUT uploads to avoid saturating Windows uplink and triggering Errno 10053
+_UPLOAD_SEM = threading.Semaphore(2)
+_UPLOAD_CHUNK_BYTES = 262_144
+
+
+def _iter_file_chunks(path: Path, chunk_size: int = _UPLOAD_CHUNK_BYTES) -> Iterator[bytes]:
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(chunk_size)
+            if not chunk:
+                break
+            yield chunk
 
 # Protect bottom 10% compliance/filing disclaimer strip (备案|网备|妆特字|仅供参考|效果因人|AI生成)
 DEFAULT_COMPLIANCE_SAFE_BOX: list[dict[str, float]] = [
@@ -92,7 +106,9 @@ class MediaKitClient:
         if not self.config.api_key:
             raise MediaKitError("未配置火山 AI MediaKit 密钥（请检查 ai_mediakit.txt 或环境变量 MEDIAKIT_API_KEY）")
         self.endpoint = self.config.endpoint.rstrip("/")
+        self._custom_session = session is not None
         self.session = session or httpx.Client(trust_env=False, follow_redirects=True, timeout=120.0)
+        self._orig_session_request = self.session.request
 
     def _headers(self, *, json_body: bool = True) -> dict[str, str]:
         headers = {
@@ -193,24 +209,49 @@ class MediaKitClient:
         local_path: Path,
         tool_name: str = "erase-video-subtitle-pro",
         *,
-        max_attempts: int = 3,
+        max_attempts: int = 5,
     ) -> str:
+        file_size = local_path.stat().st_size
         last_exc: Exception | None = None
         for attempt in range(1, max(1, max_attempts) + 1):
             try:
-                target = self.request_upload_target(tool_name=tool_name)
-                headers = dict(target["headers"])
-                if not any(k.lower() == "content-type" for k in headers):
-                    guessed, _ = mimetypes.guess_type(str(local_path))
-                    headers["Content-Type"] = guessed or "video/mp4"
-                with local_path.open("rb") as fh:
-                    resp = self.session.request(
-                        target["method"],
-                        target["upload_url"],
-                        content=fh,
-                        headers=headers,
-                        timeout=600.0,
-                    )
+                with _UPLOAD_SEM:
+                    target = self.request_upload_target(tool_name=tool_name)
+                    headers = dict(target["headers"])
+                    lower_keys = {k.lower() for k in headers}
+                    if "content-type" not in lower_keys:
+                        guessed, _ = mimetypes.guess_type(str(local_path))
+                        headers["Content-Type"] = guessed or "video/mp4"
+                    if "content-length" not in lower_keys:
+                        headers["Content-Length"] = str(file_size)
+                    if "connection" not in lower_keys:
+                        headers["Connection"] = "close"
+
+                    use_session = self._custom_session or (self.session.request != self._orig_session_request)
+                    if use_session:
+                        with local_path.open("rb") as fh:
+                            resp = self.session.request(
+                                target["method"],
+                                target["upload_url"],
+                                content=fh,
+                                headers=headers,
+                                timeout=600.0,
+                            )
+                    else:
+                        # Fresh short-lived HTTP/1.1 client per attempt so broken sockets are never reused
+                        upload_timeout = httpx.Timeout(connect=30.0, read=180.0, write=180.0, pool=30.0)
+                        with httpx.Client(
+                            trust_env=False,
+                            follow_redirects=True,
+                            http2=False,
+                            timeout=upload_timeout,
+                        ) as upload_client:
+                            resp = upload_client.request(
+                                target["method"],
+                                target["upload_url"],
+                                content=_iter_file_chunks(local_path),
+                                headers=headers,
+                            )
                 if resp.status_code >= 500:
                     raise MediaKitError(
                         f"上传视频至 AI MediaKit 服务端异常（HTTP {resp.status_code}）：{resp.text[:300]}"
@@ -224,7 +265,7 @@ class MediaKitClient:
                 last_exc = exc
                 if attempt >= max_attempts:
                     break
-                delay = 1.5 * (2 ** (attempt - 1))
+                delay = min(20.0, 2.0 * (2 ** (attempt - 1)))
                 logger.warning(
                     "AI MediaKit 上传第 %d/%d 次发生网络异常（%s），%.1fs 后重试",
                     attempt, max_attempts, exc, delay,
@@ -234,7 +275,7 @@ class MediaKitClient:
                 if "服务端异常" not in str(exc) or attempt >= max_attempts:
                     raise
                 last_exc = exc
-                delay = 1.5 * (2 ** (attempt - 1))
+                delay = min(20.0, 2.0 * (2 ** (attempt - 1)))
                 logger.warning(
                     "AI MediaKit 上传第 %d/%d 次返回 5xx（%s），%.1fs 后重试",
                     attempt, max_attempts, exc, delay,

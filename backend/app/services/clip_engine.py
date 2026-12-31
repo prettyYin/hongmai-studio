@@ -278,7 +278,16 @@ def _audio_trim(info: dict, first: int, stop: int, input_id: int = 0) -> list[st
     ]
 
 
-def _encode(source: Path, info: dict, start: int, end: int, target: Path, *, preview=False) -> None:
+def _encode(
+    source: Path,
+    info: dict,
+    start: int,
+    end: int,
+    target: Path,
+    *,
+    preview=False,
+    crf: int | None = None,
+) -> None:
     first = info["frame_pts"][start]
     stop = info["end_pts"] if end == info["frame_count"] else info["frame_pts"][end]
     tb = Fraction(*info["time_base"])
@@ -286,10 +295,11 @@ def _encode(source: Path, info: dict, start: int, end: int, target: Path, *, pre
     if preview and max(info["width"], info["height"]) > 960:
         filters.append("scale=960:960:force_original_aspect_ratio=decrease:force_divisible_by=2")
     filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
+    target_crf = str(crf if crf is not None else (23 if preview else 17))
     video = [
         "-vf", ",".join(filters), "-fps_mode", "passthrough", "-enc_time_base:v", str(tb),
         "-c:v", "libx264", "-preset", "veryfast", "-threads:v", "2",
-        "-crf", "23" if preview else "17", "-pix_fmt", "yuv420p", "-bf", "0", "-g", "48",
+        "-crf", target_crf, "-pix_fmt", "yuv420p", "-bf", "0", "-g", "48",
     ]
     audio = _audio_trim(info, first, stop)
     for seek in (True, False):

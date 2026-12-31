@@ -304,8 +304,9 @@ def _execute(job_id: int, attempt: int) -> dict:
     work = media_path(work_key)
     work.mkdir(parents=True, exist_ok=True)
 
-    # Step 1: Frame index + preview.mp4 + cover.jpg + high-recall cut candidates
-    base_info = index_and_preview(media_path(source.storage_key), work, progress=progress)
+    # Step 1: Frame index + preview.mp4 + cover.jpg + high-recall cut candidates (CPU-limited)
+    with clean_v1.ENCODE_SEM:
+        base_info = index_and_preview(media_path(source.storage_key), work, progress=progress)
     full_index = _load_index(work)
     if len(read_times(work_key)) != base_info["frame_count"]:
         raise ValueError("原片帧索引不完整")

@@ -393,9 +393,6 @@ export function ClipOutputsPage() {
       {opened.includes(key) && list(rows)}
     </section>)}
     {preview && <Modal open title={preview.filename || "预览成片"} onClose={() => setPreview(undefined)}>
-      <div className="mb-3 flex justify-end">
-        <Link to={"/clip-lab/precheck?output=" + preview.id} className="theme-btn-primary text-sm rounded-xl px-4 py-2">送去预审</Link>
-      </div>
       <Media id={preview.id} video />
       <p className="mt-3 text-xs theme-text-muted break-all">
         {preview.parent && "迭代自 #" + preview.parent + " · "}原片 {preview.name} · {preview.author} · {preview.time.replace("T"," ").slice(0,16)}
