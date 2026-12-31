@@ -18,6 +18,8 @@ class Pick:
     blocked: bool = False
     slot_ms: float | None = None
     visual_key: str | None = None
+    shot_durations: tuple[tuple[object, int], ...] = ()
+    overlap_ratio: float = 0.0
 
     @property
     def at(self):
@@ -48,8 +50,21 @@ def durations(picks):
     result = Counter()
     for p in picks:
         if not p.pinned:
-            result[p.footage] += round(1000 * (p.slot_ms or output_duration(p.row)))
+            if p.shot_durations:
+                for key, ms in p.shot_durations:
+                    if ms > 0:
+                        result[key] += int(ms)
+            else:
+                result[p.footage] += round(1000 * (p.slot_ms or output_duration(p.row)))
     return result
+
+
+def _pick_usage(p, usage):
+    if p.shot_durations:
+        total_ms = sum(ms for _, ms in p.shot_durations)
+        if total_ms > 0:
+            return sum(usage[k] * ms for k, ms in p.shot_durations) / total_ms
+    return usage[p.footage]
 
 
 def overlap(left, right):
@@ -365,7 +380,7 @@ class Space:
     def generate(self, us, preferred=None, *, usage=None):
         ordered = self.groups
         if usage:
-            ordered = [sorted(g, key=lambda p: usage[p.footage]) for g in ordered]
+            ordered = [sorted(g, key=lambda p: _pick_usage(p, usage)) for g in ordered]
         elif preferred:
             ordered = [sorted(g, key=lambda p: recipe([p]).get(p.at) != preferred.get(p.at)) for g in ordered]
 

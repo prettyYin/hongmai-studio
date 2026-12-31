@@ -557,6 +557,18 @@ def sync_source_assets(
             created_assets += 1
 
         fw_tags = list(dict.fromkeys(fw_all_tags))[:8]
+        fw_shot_vgs = [
+            shot_map[ix].visual_group_id
+            for g in fw.groups
+            for ix in g.shot_indices
+            if shot_map[ix].visual_group_id
+        ]
+        fw_vo_text = "".join(
+            shot_map[ix].vo_text.strip()
+            for g in fw.groups
+            for ix in g.shot_indices
+            if (shot_map[ix].vo_text or "").strip()
+        )
         fw_profile = {
             "v1": True,
             "level": "framework",
@@ -592,6 +604,8 @@ def sync_source_assets(
             "has_original_audio_preview": has_orig_audio,
             "groups": [fw_label, "框架"],
             "visual_group_id": fw.visual_group_id,
+            "shot_vg_sequence": fw_shot_vgs,
+            "vo_text": fw_vo_text,
             "copies": fw.copies,
         }
         fw_key = f"v1:{source.id}:r{revision.version}:fw:{fw.start_frame}:{fw.end_frame}"
@@ -626,6 +640,7 @@ def sync_source_assets(
         )
         for pos, child_asset in enumerate(fw_child_assets):
             db.add(ClipAssetMember(parent_id=fw_asset.id, position=pos, child_id=child_asset.id))
+        dedup_candidates.append(fw_asset)
         created_assets += 1
 
     # Run near-duration (±15%) visual dedup across active material assets

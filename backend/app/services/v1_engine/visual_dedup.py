@@ -16,10 +16,12 @@ collapse into mega-groups.
 from __future__ import annotations
 
 import base64
+import difflib
 import hashlib
 import json
 import logging
 import os
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -56,6 +58,9 @@ SAMPLE_INTERVAL_SEC = 0.35
 MIN_SAMPLES_PER_SHOT = 3
 MAX_SAMPLES_PER_SHOT = 24
 NEAR_DURATION_RATIO = 0.15
+FW_PURE_COPY_DURATION_RATIO = 0.05
+FW_PURE_COPY_TEXT_SIM = 0.95
+_TEXT_STRIP_RE = re.compile(r"[\s,，。！？、;；:：·•\-_/()（）\[\]【】\"'“”‘’]+")
 
 # ZNCC similarity thresholds
 CROSS_FRAME_NORM = 0.90
@@ -485,10 +490,28 @@ def _stamp_payload_hierarchy(payload: dict[str, Any], shot_vg_by_start: dict[int
             new_groups.append(g)
         fw["groups"] = new_groups
         fw["visual_group_id"] = _canonical_fw_vg(fw_vgs)
+        fw["shot_vg_sequence"] = list(fw_vgs)
         fw["copies"] = fw_copies
+        if not str(fw.get("vo_text") or "").strip():
+            fw_vo_parts = [
+                str(shot_info_by_ix[int(ix)].get("vo_text") or "").strip()
+                for g in new_groups if isinstance(g, dict)
+                for ix in (g.get("shot_indices") or [])
+                if _safe_int(ix) in shot_info_by_ix
+                and str(shot_info_by_ix[int(ix)].get("vo_text") or "").strip()
+            ]
+            if fw_vo_parts:
+                fw["vo_text"] = "".join(fw_vo_parts)
         new_fws.append(fw)
     out["frameworks"] = new_fws
     return out
+
+
+def _safe_int(val: Any) -> int | None:
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
 
 
 def _latest_source_payload_row(db, source_id: int, revision_id: int) -> ClipFrameworkRevision | None:
@@ -632,23 +655,136 @@ def _dedup_bucket(assets: list[ClipAsset]) -> list[tuple[ClipAsset, ClipAsset]]:
     return losers
 
 
+def framework_shot_vg_sequence(asset: ClipAsset) -> list[str]:
+    """Return ordered constituent shot visual_group_id sequence for a framework asset."""
+    prof = asset.profile if isinstance(asset.profile, dict) else {}
+    seq = prof.get("shot_vg_sequence")
+    if isinstance(seq, list):
+        cleaned = [str(v) for v in seq if v]
+        if cleaned:
+            return cleaned
+    copies = [c for c in (prof.get("copies") or []) if isinstance(c, dict) and c.get("token")]
+    copies.sort(key=lambda c: (int(c.get("start") or 0), int(c.get("end") or 0)))
+    return [str(c["token"]) for c in copies]
+
+
+def framework_text_similarity(text_a: str, text_b: str) -> float:
+    """Punctuation-insensitive sequence similarity between two framework transcripts."""
+    a = _TEXT_STRIP_RE.sub("", (text_a or "").lower())
+    b = _TEXT_STRIP_RE.sub("", (text_b or "").lower())
+    if not a and not b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    return float(difflib.SequenceMatcher(None, a, b).ratio())
+
+
+def is_pure_framework_copy(
+    a: ClipAsset,
+    b: ClipAsset,
+    *,
+    text_a: str | None = None,
+    text_b: str | None = None,
+) -> bool:
+    """True only for zero-change pure copies: 100% identical shot sequence, ±5% duration, >=95% VO text."""
+    seq_a = framework_shot_vg_sequence(a)
+    seq_b = framework_shot_vg_sequence(b)
+    if not seq_a or not seq_b or seq_a != seq_b:
+        return False
+    dur_a = max(1, int(a.duration_ms or 0))
+    dur_b = max(1, int(b.duration_ms or 0))
+    if abs(dur_a - dur_b) / max(dur_a, dur_b) > FW_PURE_COPY_DURATION_RATIO:
+        return False
+    ta = text_a if text_a is not None else str((a.profile or {}).get("vo_text") or "")
+    tb = text_b if text_b is not None else str((b.profile or {}).get("vo_text") or "")
+    return framework_text_similarity(ta, tb) >= FW_PURE_COPY_TEXT_SIM
+
+
+def _dedup_framework_bucket(
+    assets: list[ClipAsset],
+    text_by_id: dict[int, str] | None = None,
+) -> list[tuple[ClipAsset, ClipAsset]]:
+    """Return (loser, winner) pairs ONLY for zero-change pure framework copies."""
+    if len(assets) < 2:
+        return []
+    ranked = sorted(assets, key=_asset_quality_key, reverse=True)
+    kept: list[ClipAsset] = []
+    losers: list[tuple[ClipAsset, ClipAsset]] = []
+    for cand in ranked:
+        c_text = text_by_id.get(cand.id) if text_by_id is not None else None
+        winner = None
+        for k in kept:
+            k_text = text_by_id.get(k.id) if text_by_id is not None else None
+            if is_pure_framework_copy(cand, k, text_a=c_text, text_b=k_text):
+                winner = k
+                break
+        if winner is not None:
+            losers.append((cand, winner))
+        else:
+            kept.append(cand)
+    return losers
+
+
+def _resolve_framework_vo_texts(db, fw_assets: list[ClipAsset]) -> dict[int, str]:
+    """Resolve VO transcript for framework assets, falling back to child shot assets for legacy rows."""
+    texts: dict[int, str] = {}
+    missing: list[ClipAsset] = []
+    for asset in fw_assets:
+        prof = asset.profile if isinstance(asset.profile, dict) else {}
+        vo = str(prof.get("vo_text") or "").strip()
+        if vo:
+            texts[asset.id] = vo
+        else:
+            missing.append(asset)
+    if not missing or db is None:
+        return texts
+    src_rev_pairs = {(a.source_id, a.revision_id) for a in missing}
+    shots_by_sr: dict[tuple[int, int], list[ClipAsset]] = defaultdict(list)
+    for sid, rid in src_rev_pairs:
+        rows = db.scalars(
+            select(ClipAsset)
+            .where(
+                ClipAsset.source_id == sid,
+                ClipAsset.revision_id == rid,
+                ClipAsset.kind == "shot",
+                ClipAsset.deleted_at.is_(None),
+            )
+            .order_by(ClipAsset.start_frame)
+        ).all()
+        shots_by_sr[(sid, rid)] = list(rows)
+    for asset in missing:
+        parts = []
+        for s in shots_by_sr.get((asset.source_id, asset.revision_id), ()):
+            if s.start_frame >= asset.start_frame and s.end_frame <= asset.end_frame:
+                s_vo = str((s.profile or {}).get("vo_text") or "").strip()
+                if s_vo:
+                    parts.append(s_vo)
+        texts[asset.id] = "".join(parts)
+    return texts
+
+
 def apply_near_duration_dedup(db, source: ClipSource, created_assets: list[ClipAsset]) -> int:
-    """Keep 1 best active asset within ±15% duration per (scope, kind, visual_group_id)."""
+    """Keep 1 best active shot/group within ±15% duration, and fold only zero-change pure framework copies."""
     if source.destination != "material" or not created_assets:
         return 0
 
     targets: set[tuple[str, str, bool]] = set()
+    fw_targets: set[tuple[str, str]] = set()
     for asset in created_assets:
-        if asset.kind not in ("shot", "group") or not asset.active or asset.deleted_at is not None:
+        if not asset.active or asset.deleted_at is not None:
             continue
         prof = asset.profile if isinstance(asset.profile, dict) else {}
         vg_id = str(prof.get("visual_group_id") or "")
         if not vg_id:
             continue
-        is_hook = prof.get("sg_function") == "SG_HOOK"
-        targets.add((asset.kind, vg_id, is_hook))
+        if asset.kind in ("shot", "group"):
+            is_hook = prof.get("sg_function") == "SG_HOOK"
+            targets.add((asset.kind, vg_id, is_hook))
+        elif asset.kind == "framework":
+            fw_class = str(prof.get("fw_class") or "")
+            fw_targets.add((fw_class, vg_id))
 
-    if not targets:
+    if not targets and not fw_targets:
         return 0
 
     deactivated = 0
@@ -678,6 +814,40 @@ def apply_near_duration_dedup(db, source: ClipSource, created_assets: list[ClipA
             new_prof["visual_canonical_asset_id"] = winner.id
             loser.profile = new_prof
             deactivated += 1
+
+    if fw_targets:
+        fw_stmt = (
+            select(ClipAsset)
+            .join(ClipSource, ClipSource.id == ClipAsset.source_id)
+            .where(
+                ClipAsset.kind == "framework",
+                ClipAsset.active.is_(True),
+                ClipAsset.deleted_at.is_(None),
+                ClipSource.deleted_at.is_(None),
+                ClipSource.destination == "material",
+                ClipSource.brand_id == source.brand_id,
+                ClipAsset.spu_id == source.spu_id,
+            )
+        )
+        all_fws = list(db.scalars(fw_stmt).all())
+        for fw_class, vg_id in fw_targets:
+            peers = [
+                a for a in all_fws
+                if a.active
+                and isinstance(a.profile, dict)
+                and str(a.profile.get("fw_class") or "") == fw_class
+                and str(a.profile.get("visual_group_id") or "") == vg_id
+            ]
+            if len(peers) < 2:
+                continue
+            vo_texts = _resolve_framework_vo_texts(db, peers)
+            for loser, winner in _dedup_framework_bucket(peers, vo_texts):
+                loser.active = False
+                new_prof = dict(loser.profile)
+                new_prof["visual_dedup_hidden"] = True
+                new_prof["visual_canonical_asset_id"] = winner.id
+                loser.profile = new_prof
+                deactivated += 1
 
     if deactivated:
         db.flush()
@@ -727,6 +897,7 @@ def backfill_all_visual_groups(db) -> dict[str, Any]:
     unique_vgs: set[str] = set()
     vg_to_sources: dict[str, set[int]] = defaultdict(set)
     near_dup_deactivated = 0
+    fw_pure_copy_deactivated = 0
     rev_updated = 0
     assets_updated = 0
     mirrored_matches = 0
@@ -801,7 +972,7 @@ def backfill_all_visual_groups(db) -> dict[str, Any]:
 
             shot_meta: dict[tuple[int, int], tuple[str, list[dict[str, Any]]]] = {}
             group_meta: dict[tuple[int, int], tuple[str, list[dict[str, Any]]]] = {}
-            fw_meta: dict[tuple[int, int], tuple[str, list[dict[str, Any]]]] = {}
+            fw_meta: dict[tuple[int, int], tuple[str, list[dict[str, Any]], list[str], str]] = {}
             for s in new_payload.get("shots") or []:
                 if isinstance(s, dict):
                     shot_meta[(int(s.get("start_frame") or 0), int(s.get("end_frame") or 0))] = (
@@ -814,6 +985,8 @@ def backfill_all_visual_groups(db) -> dict[str, Any]:
                 fw_meta[(int(fw.get("start_frame") or 0), int(fw.get("end_frame") or 0))] = (
                     str(fw.get("visual_group_id") or ""),
                     list(fw.get("copies") or []),
+                    list(fw.get("shot_vg_sequence") or []),
+                    str(fw.get("vo_text") or ""),
                 )
                 for g in fw.get("groups") or []:
                     if isinstance(g, dict):
@@ -832,15 +1005,24 @@ def backfill_all_visual_groups(db) -> dict[str, Any]:
             for asset in src_assets:
                 prof = dict(asset.profile) if isinstance(asset.profile, dict) else {}
                 span = (int(asset.start_frame), int(asset.end_frame))
-                meta = (
-                    shot_meta.get(span) if asset.kind == "shot"
-                    else group_meta.get(span) if asset.kind == "group"
-                    else fw_meta.get(span) if asset.kind == "framework"
-                    else None
-                )
-                if meta:
-                    prof["visual_group_id"] = meta[0]
-                    prof["copies"] = meta[1]
+                if asset.kind == "framework":
+                    fmeta = fw_meta.get(span)
+                    if fmeta:
+                        prof["visual_group_id"] = fmeta[0]
+                        prof["copies"] = fmeta[1]
+                        if fmeta[2]:
+                            prof["shot_vg_sequence"] = fmeta[2]
+                        if fmeta[3]:
+                            prof["vo_text"] = fmeta[3]
+                else:
+                    meta = (
+                        shot_meta.get(span) if asset.kind == "shot"
+                        else group_meta.get(span) if asset.kind == "group"
+                        else None
+                    )
+                    if meta:
+                        prof["visual_group_id"] = meta[0]
+                        prof["copies"] = meta[1]
                 if prof.pop("visual_dedup_hidden", None):
                     prof.pop("visual_canonical_asset_id", None)
                     asset.active = True
@@ -879,6 +1061,39 @@ def backfill_all_visual_groups(db) -> dict[str, Any]:
                 loser.profile = new_prof
                 near_dup_deactivated += 1
 
+        # Zero-change pure-copy dedup for active material framework assets of this brand
+        fw_mat_assets = db.scalars(
+            select(ClipAsset)
+            .join(ClipSource, ClipSource.id == ClipAsset.source_id)
+            .where(
+                ClipSource.brand_id == brand_id,
+                ClipSource.deleted_at.is_(None),
+                ClipSource.destination == "material",
+                ClipAsset.active.is_(True),
+                ClipAsset.deleted_at.is_(None),
+                ClipAsset.kind == "framework",
+            )
+        ).all()
+        fw_buckets: dict[tuple[int, str, str], list[ClipAsset]] = defaultdict(list)
+        for asset in fw_mat_assets:
+            prof = asset.profile if isinstance(asset.profile, dict) else {}
+            vg_id = str(prof.get("visual_group_id") or "")
+            if not vg_id:
+                continue
+            fw_buckets[(int(asset.spu_id), str(prof.get("fw_class") or ""), vg_id)].append(asset)
+        for peers in fw_buckets.values():
+            if len(peers) < 2:
+                continue
+            vo_texts = _resolve_framework_vo_texts(db, peers)
+            for loser, winner in _dedup_framework_bucket(peers, vo_texts):
+                loser.active = False
+                new_prof = dict(loser.profile)
+                new_prof["visual_dedup_hidden"] = True
+                new_prof["visual_canonical_asset_id"] = winner.id
+                loser.profile = new_prof
+                near_dup_deactivated += 1
+                fw_pure_copy_deactivated += 1
+
     active_mat = db.scalars(
         select(ClipAsset)
         .join(ClipSource, ClipSource.id == ClipAsset.source_id)
@@ -910,5 +1125,6 @@ def backfill_all_visual_groups(db) -> dict[str, Any]:
         "revisions_updated": rev_updated,
         "assets_updated": assets_updated,
         "near_dup_deactivated": near_dup_deactivated,
+        "fw_pure_copy_deactivated": fw_pure_copy_deactivated,
         "multi_duration_kept_groups": multi_duration_kept,
     }

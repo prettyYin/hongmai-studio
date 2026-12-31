@@ -119,17 +119,25 @@ def repeated(v, movie, original, copies, length):
         return length
     spans = []
     for item in v.profile.get("copies", []):
-        delta = item["offset"] - item["start"]
-        for a, b in copies.get(item["token"], []):
-            x, y = max(v.start, item["start"], a-delta), min(v.end, item["end"], b-delta)
-            if x < y:
-                spans.append((x, y))
+        tok = item.get("token")
+        if isinstance(tok, str) and tok.startswith("vg_"):
+            if copies.get(tok):
+                x, y = max(v.start, int(item["start"])), min(v.end, int(item["end"]))
+                if x < y:
+                    spans.append((x, y))
+        else:
+            delta = item["offset"] - item["start"]
+            for a, b in copies.get(tok, []):
+                x, y = max(v.start, item["start"], a-delta), min(v.end, item["end"], b-delta)
+                if x < y:
+                    spans.append((x, y))
     last, ms = v.start, 0
     for x, y in sorted(spans):
         if y > last:
             ms += movie.times[y] - movie.times[max(last, x)]
             last = y
-    return round(length * ms / (movie.times[v.end]-movie.times[v.start]))
+    denom = max(1, movie.times[v.end] - movie.times[v.start])
+    return round(length * ms / denom)
 
 
 def bounds(main, e):
@@ -242,6 +250,11 @@ class Studio:
         for e in walk(self.entries):
             for t, a, b in match.View(remix._target(self.main, e)).copies():
                 self.copies[t].append((a, b))
+        for a in inputs.assets.values():
+            if a.source_id == self.main.source.id and a.kind in ("shot", "group", "framework"):
+                for t, x, y in match.View(a).copies():
+                    if (x, y) not in self.copies[t]:
+                        self.copies[t].append((x, y))
         self.footage.copies = self.copies
         self.pool = match.Pool(inputs.assets.values())
         self.evidence = defaultdict(list)

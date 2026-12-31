@@ -14,6 +14,7 @@ from app.services import clip_candidates as match, clip_remix as remix
 # Current rule: swap strictly within the same framework class (A->A1, B->B1).
 # Set to "cross_class" in the future to allow flexible recomposition (A2+C+E+F).
 FW_COMPAT_MODE = "same_class"
+WHOLE_OVERLAP_REJECT_RATIO = 0.50
 _GENERIC_PERSONAS = {"", "通用主体", "未命名", "未知", "通用"}
 
 
@@ -253,8 +254,69 @@ def visual_id(entry, key):
     return remix.digest([entry.end, "whole", key])
 
 
+def framework_overlap_stats(whole_view, movie, main, copies) -> tuple[float, float, tuple[tuple[object, int], ...]]:
+    """Compute (overlap_ratio, overlap_ms, shot_durations) for a whole-framework candidate against the entire original."""
+    total_ms = max(1.0, float(movie.times[whole_view.end] - movie.times[whole_view.start]))
+    raw_items = [c for c in (whole_view.profile.get("copies") or []) if isinstance(c, dict)]
+
+    # Build deduplicated per-shot visual durations for batch diversity drill-down
+    vg_spans: list[tuple[int, int, str]] = []
+    for item in raw_items:
+        tok = item.get("token")
+        if isinstance(tok, str) and tok.startswith("vg_"):
+            x = max(whole_view.start, int(item.get("start") or 0))
+            y = min(whole_view.end, int(item.get("end") or 0))
+            if x < y:
+                vg_spans.append((x, y, tok))
+    vg_spans.sort()
+    dur_by_key: dict[object, float] = {}
+    last_cov = whole_view.start
+    covered_ms = 0.0
+    for x, y, tok in vg_spans:
+        if y > last_cov:
+            seg_ms = float(movie.times[y] - movie.times[max(last_cov, x)])
+            if seg_ms > 0:
+                key = ("vg", tok)
+                dur_by_key[key] = dur_by_key.get(key, 0.0) + seg_ms
+                covered_ms += seg_ms
+            last_cov = y
+    uncovered_ms = total_ms - covered_ms
+    if uncovered_ms > 50.0:
+        fallback_key = (movie.source.id, whole_view.start, whole_view.end)
+        dur_by_key[fallback_key] = dur_by_key.get(fallback_key, 0.0) + uncovered_ms
+    shot_durations = tuple((k, round(ms)) for k, ms in dur_by_key.items() if round(ms) > 0)
+
+    if movie.source.id == main.source.id:
+        return 1.0, total_ms, shot_durations
+
+    overlap_spans: list[tuple[int, int]] = []
+    for item in raw_items:
+        tok = item.get("token")
+        if isinstance(tok, str) and tok.startswith("vg_"):
+            if copies.get(tok):
+                x = max(whole_view.start, int(item.get("start") or 0))
+                y = min(whole_view.end, int(item.get("end") or 0))
+                if x < y:
+                    overlap_spans.append((x, y))
+        else:
+            delta = int(item.get("offset") or 0) - int(item.get("start") or 0)
+            for a, b in copies.get(tok, ()):
+                x = max(whole_view.start, int(item.get("start") or 0), a - delta)
+                y = min(whole_view.end, int(item.get("end") or 0), b - delta)
+                if x < y:
+                    overlap_spans.append((x, y))
+    last = whole_view.start
+    overlap_ms = 0.0
+    for x, y in sorted(overlap_spans):
+        if y > last:
+            overlap_ms += float(movie.times[y] - movie.times[max(last, x)])
+            last = y
+    overlap_ratio = min(1.0, overlap_ms / total_ms)
+    return overlap_ratio, overlap_ms, shot_durations
+
+
 def make_pick(studio, entry, candidate, pinned=False):
-    from app.services.clip_studio import origins, repeated
+    from app.services.clip_studio import origins
     a = candidate.asset
     v = match.View(a)
     movie, main = candidate.movie, studio.main
@@ -271,14 +333,20 @@ def make_pick(studio, entry, candidate, pinned=False):
     whole = match.View(proxy)
     keys = set(origins(whole, movie)) | candidate.identities | {"whole/" + str(candidate.duplicate_of or candidate.key)}
     length = round(row.replacement.duration_ms*studio.scale/1000)
-    overlap = repeated(whole, movie, main, studio.copies, length)
+    overlap_ratio, _overlap_ms, shot_durations = framework_overlap_stats(whole, movie, main, studio.copies)
+    overlap = round(length * overlap_ratio)
     visual = visual_id(entry, candidate.key)
     if candidate.duplicate_of:
         visual = studio.footage.aliases.get((str(entry.start), visual), visual)
         if not visual:
             overlap = length
+            overlap_ratio = 1.0
     vg_key = str((a.profile or {}).get("visual_group_id") or "") or None
-    return Pick(row, visual, frozenset(keys), overlap, pinned, whole=True, visual_key=vg_key)
+    return Pick(
+        row, visual, frozenset(keys), overlap, pinned,
+        whole=True, visual_key=vg_key,
+        shot_durations=shot_durations, overlap_ratio=overlap_ratio,
+    )
 
 
 def integrate(studio):
@@ -323,12 +391,16 @@ def integrate(studio):
             try:
                 files = studio.inputs.resolve(match.View(c.asset))
                 if compatible(studio.main, entry, c, files):
+                    pick = make_pick(studio, entry, c)
+                    # Hard gate: reject whole-framework candidates with >= 50% visual overlap against the entire original
+                    if pick.overlap_ratio >= WHOLE_OVERLAP_REJECT_RATIO:
+                        continue
                     # Another publication can still be usable when the first
                     # copy of this recording has no audio or incompatible speech.
-                    options[recording] = make_pick(studio, entry, c)
+                    options[recording] = pick
             except (OSError, ValueError, clip_engine.ClipEngineError):
                 continue
         length = studio.main.times[entry.end] - studio.main.times[entry.start]
         group[:0] = sorted(options.values(), key=lambda p: (
-            p.repeat, abs(length-p.row.replacement.duration_ms),
+            p.repeat, p.overlap_ratio, abs(length-p.row.replacement.duration_ms),
             studio.inputs.assets[p.row.replacement.asset_id].usage_count))
