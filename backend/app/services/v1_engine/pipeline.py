@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -264,7 +265,7 @@ def run_stage_a_cuts(
                         ct = "HARD_CUT"
                     kept_meta[f] = {
                         "cut_type": ct,
-                        "confidence": max(0.0, min(1.0, float(item.get("confidence", 0.85) or 0.85))),
+                        "confidence": _safe_float(item.get("confidence"), 0.85, lo=0.0, hi=1.0),
                         "reason": str(item.get("reason") or "")[:200],
                     }
             for item in data.get("missed_cuts") or []:
@@ -272,12 +273,15 @@ def run_stage_a_cuts(
                     continue
                 raw_f = item.get("frame")
                 if raw_f is None and item.get("time_sec") is not None:
-                    raw_f = round(float(item["time_sec"]) * fps)
+                    t_sec = _safe_float(item["time_sec"], -1.0)
+                    if t_sec < 0:
+                        continue
+                    raw_f = round(t_sec * fps)
                 f = _clamp_frame(raw_f, frame_count)
                 if 0 < f < frame_count and all(abs(f - k) > 8 for k in kept_meta):
                     kept_meta[f] = {
                         "cut_type": "MISSED_RECOVERED",
-                        "confidence": max(0.0, min(1.0, float(item.get("confidence", 0.8) or 0.8))),
+                        "confidence": _safe_float(item.get("confidence"), 0.8, lo=0.0, hi=1.0),
                         "reason": str(item.get("reason") or "补漏硬切")[:200],
                     }
             for fc in data.get("filtered_cuts") or []:
@@ -306,12 +310,15 @@ def run_stage_a_cuts(
             continue
         raw_f = item.get("frame")
         if raw_f is None and item.get("time_sec") is not None:
-            raw_f = round(float(item["time_sec"]) * fps)
+            t_sec = _safe_float(item["time_sec"], -1.0)
+            if t_sec < 0:
+                continue
+            raw_f = round(t_sec * fps)
         f = _clamp_frame(raw_f, frame_count)
         if 0 < f < frame_count and all(abs(f - k) > 8 for k in kept_meta):
             kept_meta[f] = {
                 "cut_type": "MISSED_RECOVERED",
-                "confidence": max(0.0, min(1.0, float(item.get("confidence", 0.8) or 0.8))),
+                "confidence": _safe_float(item.get("confidence"), 0.8, lo=0.0, hi=1.0),
                 "reason": str(item.get("reason") or "时间轴补漏")[:200],
             }
     for mk in (tl_data or {}).get("long_take_markers") or []:
@@ -341,7 +348,9 @@ def run_stage_a_cuts(
 
     for mk in markers_raw:
         try:
-            t_sec = float(mk.get("time_sec", 0))
+            t_sec = _safe_float(mk.get("time_sec"), -1.0)
+            if t_sec < 0:
+                continue
             fr = _clamp_frame(round(t_sec * fps), max(0, frame_count - 1))
             ff = str(mk.get("from_func") or "SG_DEMO")
             tf = str(mk.get("to_func") or "SG_COMPARE")
@@ -467,6 +476,37 @@ def _strip_face_cluster_leak(text: str) -> str:
     return s
 
 
+def _safe_float(
+    value: Any,
+    default: float = 0.85,
+    *,
+    lo: float | None = None,
+    hi: float | None = None,
+) -> float:
+    num: float | None = None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        num = float(value)
+    elif value is not None:
+        raw = str(value).strip()
+        if raw:
+            try:
+                num = float(raw)
+            except (TypeError, ValueError):
+                m = re.search(r"-?\d+(?:\.\d+)?", raw)
+                if m:
+                    try:
+                        num = float(m.group(0))
+                    except ValueError:
+                        num = None
+    if num is None or not math.isfinite(num):
+        num = default
+    if lo is not None:
+        num = max(lo, num)
+    if hi is not None:
+        num = min(hi, num)
+    return num
+
+
 def _normalize_stage_b_payload(
     raw: dict[str, Any],
     *,
@@ -547,7 +587,7 @@ def _normalize_stage_b_payload(
             g_intent = normalize_canonical_intent(rg.get("canonical_intent"), g_title, sg_code)
             g_policy = normalize_replace_policy(rg.get("replace_policy"), fw_code, sg_code)
             g_slot = build_slot_key(sg_code, g_zone, g_intent)
-            g_conf = max(0.0, min(1.0, float(rg.get("confidence", rfw.get("confidence", 0.85)) or 0.85)))
+            g_conf = _safe_float(rg.get("confidence", rfw.get("confidence")), 0.85, lo=0.0, hi=1.0)
             g_doubts = [str(d).strip()[:160] for d in (rg.get("doubts") or []) if str(d).strip()]
             g_reasons = [str(r).strip()[:160] for r in (rg.get("reasons") or []) if str(r).strip()]
             trimmable = str(rg.get("trimmable") or "CORE").upper()
@@ -621,18 +661,16 @@ def _normalize_stage_b_payload(
         festival_tag = str(rfw.get("festival_tag") or "").strip()[:40]
         has_festival = bool(rfw.get("has_festival_timing", False) or festival_tag)
         context_dep = bool(rfw.get("context_dependent", rfw.get("reusability") == "CONTEXT_BOUND"))
-        fw_conf = max(0.0, min(1.0, float(rfw.get("confidence", 0.85) or 0.85)))
+        fw_conf = _safe_float(rfw.get("confidence"), 0.85, lo=0.0, hi=1.0)
         fw_doubts = [str(d).strip()[:180] for d in (rfw.get("doubts") or []) if str(d).strip()]
         fw_reasons = [str(r).strip()[:180] for r in (rfw.get("reasons") or []) if str(r).strip()]
 
         raw_sub_style = rfw.get("subtitle_style") if isinstance(rfw.get("subtitle_style"), dict) else {}
         sub_style: dict[str, Any] = {}
         if raw_sub_style:
-            try:
-                py = float(raw_sub_style.get("position_y_ratio", 0.76))
+            py = _safe_float(raw_sub_style.get("position_y_ratio"), -1.0)
+            if py >= 0:
                 sub_style["position_y_ratio"] = round(max(0.25, min(0.90, py)), 3)
-            except (TypeError, ValueError):
-                pass
             lvl = str(raw_sub_style.get("font_size_level") or "medium").lower()
             if lvl in ("small", "medium", "large"):
                 sub_style["font_size_level"] = lvl
@@ -737,7 +775,7 @@ def _normalize_stage_b_payload(
             semantic_markers=s.get("semantic_markers") or [],
             visual_summary=summary or f"{SG_LABELS[sg]} · {intent}",
             vo_text=str(sd.get("vo_text") or "").strip()[:480],
-            confidence=max(0.0, min(1.0, float(sd.get("confidence", s.get("confidence", 0.85)) or 0.85))),
+            confidence=_safe_float(sd.get("confidence", s.get("confidence")), 0.85, lo=0.0, hi=1.0),
             scene_score=float(s.get("scene_score", 0.0) or 0.0),
         ))
 
@@ -1148,7 +1186,7 @@ def _split_opening_or_ending_one_take(
                         "is_aigc": bool(fw.get("is_aigc")),
                         "context_dependent": False,
                         "boundary_reason": f"规则切分：开场独立长镜 S{st_s:02d}（{first_dur:.1f}s ≥ {min_sec:.0f}s）拆为「一镜到底」",
-                        "confidence": max(0.85, float(fw.get("confidence", 0.85) or 0.85)),
+                        "confidence": max(0.85, _safe_float(fw.get("confidence"), 0.85, lo=0.0, hi=1.0)),
                         "reasons": [f"规则切分：开场独立长镜 ≥{min_sec:.0f}s 拆为「一镜到底」（{first_dur:.1f}s）"],
                         "doubts": [],
                     }
@@ -1183,7 +1221,7 @@ def _split_opening_or_ending_one_take(
                         "is_aigc": bool(fw.get("is_aigc")),
                         "context_dependent": False,
                         "boundary_reason": f"规则切分：收尾独立长镜 S{ed_s:02d}（{last_dur:.1f}s ≥ {min_sec:.0f}s）拆为「一镜到底」",
-                        "confidence": max(0.85, float(fw.get("confidence", 0.85) or 0.85)),
+                        "confidence": max(0.85, _safe_float(fw.get("confidence"), 0.85, lo=0.0, hi=1.0)),
                         "reasons": [f"规则切分：收尾独立长镜 ≥{min_sec:.0f}s 拆为「一镜到底」（{last_dur:.1f}s）"],
                         "doubts": [],
                     }
@@ -1384,7 +1422,7 @@ def _apply_roster_authority(
             role_zh = PERSONA_ROLE_LABELS.get(v_role, v_role)
             item["persona"] = v_name
             item["persona_role"] = v_role
-            item["confidence"] = max(float(item.get("confidence", 0.85) or 0.85), 0.94)
+            item["confidence"] = max(_safe_float(item.get("confidence"), 0.85, lo=0.0, hi=1.0), 0.94)
             if fw_cls not in protected_classes:
                 item["fw_class"] = "FW_RECOMMEND"
                 item["fw_subform"] = normalize_subform("FW_RECOMMEND", str(item.get("fw_subform") or "ENDORSE"))
@@ -1419,7 +1457,7 @@ def _apply_roster_authority(
             if enough_presence and (h["source"] in ("face", "face+speaker", "voiceprint") or best_sc >= 0.85):
                 item["persona"] = best_name
                 item["persona_role"] = h["persona_role"]
-                item["confidence"] = max(float(item.get("confidence", 0.85) or 0.85), 0.92 if best_sc >= 0.42 else 0.86)
+                item["confidence"] = max(_safe_float(item.get("confidence"), 0.85, lo=0.0, hi=1.0), 0.92 if best_sc >= 0.42 else 0.86)
                 src_label = {"face": "花名册人脸比对", "face+cluster": "花名册整簇联动", "face+speaker": "花名册人脸+声纹联动", "asr_name": "花名册口播姓名", "voiceprint": "花名册声纹"}.get(h["source"], "花名册")
                 reasons.append(f"{src_label}锁定：{best_name}({PERSONA_ROLE_LABELS.get(h['persona_role'], h['persona_role'])}, 相似度 {best_sc:.2f})")
                 if h.get("status") == "expired":

@@ -166,32 +166,39 @@ def _clean_one_span(
         except Exception:
             out_mp4.unlink(missing_ok=True)
 
-    # 1. Cut exact source segment at visually lossless crf=21 (much smaller & faster upload)
-    with _ENCODE_SEM:
-        clip_engine._encode(source_mp4, source_index, a, b, raw_seg, preview=False, crf=CLEAN_UPLOAD_CRF)
+    try:
+        # 1. Cut exact source segment at visually lossless crf=21 (much smaller & faster upload)
+        with _ENCODE_SEM:
+            clip_engine._encode(source_mp4, source_index, a, b, raw_seg, preview=False, crf=CLEAN_UPLOAD_CRF)
 
-    # 2. Cloud subtitle erasure (protect bottom 10% compliance/filing strip)
-    erase_res = mk.erase_local_video(
-        raw_seg,
-        erased_seg,
-        mode="Subtitle",
-        model_version="v5",
-        output_encode_mode="Quality",
-        erase_ratio_location=DEFAULT_COMPLIANCE_SAFE_BOX,
-        on_heartbeat=on_heartbeat,
-    )
+        # 2. Cloud subtitle erasure (protect bottom 10% compliance/filing strip)
+        erase_res = mk.erase_local_video(
+            raw_seg,
+            erased_seg,
+            mode="Subtitle",
+            model_version="v5",
+            output_encode_mode="Quality",
+            erase_ratio_location=DEFAULT_COMPLIANCE_SAFE_BOX,
+            on_heartbeat=on_heartbeat,
+        )
 
-    # 3. Strip audio (-an) + align exact frame count & timestamps + hard verify gate
-    with _ENCODE_SEM:
-        normalize_clean_silent_segment(erased_seg, source_index, a, b, out_mp4)
-    return {
-        "start_frame": a,
-        "end_frame": b,
-        "storage_key": rel_key,
-        "stamp": clip_library_media.stamp(out_mp4),
-        "engine": erase_res["engine"],
-        "task_id": erase_res["task_id"],
-    }
+        # 3. Strip audio (-an) + align exact frame count & timestamps + hard verify gate
+        with _ENCODE_SEM:
+            normalize_clean_silent_segment(erased_seg, source_index, a, b, out_mp4)
+        return {
+            "start_frame": a,
+            "end_frame": b,
+            "storage_key": rel_key,
+            "stamp": clip_library_media.stamp(out_mp4),
+            "engine": erase_res["engine"],
+            "task_id": erase_res["task_id"],
+        }
+    finally:
+        for p in (raw_seg, erased_seg):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def clean_material_replaceable_ranges(
@@ -254,7 +261,7 @@ def clean_material_replaceable_ranges(
         _emit_pct(min(95, pct))
         return idx, rec
 
-    with TemporaryDirectory(dir=dest_dir) as tmp_str:
+    with TemporaryDirectory(dir=dest_dir, ignore_cleanup_errors=True) as tmp_str:
         tmp = Path(tmp_str)
         if total == 1:
             results = [_run_span((0, spans[0]))[1]]

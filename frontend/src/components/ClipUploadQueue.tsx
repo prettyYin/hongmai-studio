@@ -10,6 +10,9 @@ interface Item {
   uploaded: number;
   error?: string;
   uploadId?: number;
+  existingName?: string | null;
+  existingCreator?: string | null;
+  existingCreatedAt?: string | null;
 }
 
 export interface Batch {
@@ -90,6 +93,11 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
           if (active.current !== value) return;
           const result = await clipApi.complete(upload.upload_id);
           item.state = result.duplicate ? "duplicate" : "done";
+          if (result.duplicate) {
+            item.existingName = result.existing_name ?? null;
+            item.existingCreator = result.existing_creator_name ?? null;
+            item.existingCreatedAt = result.existing_created_at ?? null;
+          }
         } catch (error) {
           if (error instanceof ApiError && [404, 410].includes(error.status)) item.uploadId = undefined;
           item.error = error instanceof Error ? error.message : "上传失败";
@@ -105,7 +113,7 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
           const page = value.destination === "material" ? "/clip-lab/library" : "/clip-lab/sources";
           if (window.location.pathname === page) return;
         }
-        showToast(result.message, result.type);
+        showToast(result.message, result.type, result.durationMs);
       }
     } finally {
       active.current = null;

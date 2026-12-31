@@ -261,7 +261,7 @@ def test_upload_lifecycle_dedup_and_destination_isolation(tmp_path, monkeypatch)
         assert ctx.db.get(ClipSource, first["source_id"]).removed_at is not None
 
         _, restored = _upload_bytes(ctx.client, ctx.h_szt_dy, ctx.b_szt.id, ctx.spu_szt.id, "demo_restore.mp4", payload, destination="benchmark")
-        assert restored["duplicate"] is True and restored["source_id"] == first["source_id"]
+        assert restored["duplicate"] is False and restored["restored"] is True and restored["source_id"] == first["source_id"]
         ctx.db.expire_all()
         assert ctx.db.get(ClipSource, first["source_id"]).removed_at is None
     finally:

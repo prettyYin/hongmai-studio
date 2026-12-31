@@ -162,16 +162,19 @@ class OpenAICompatibleAdapter(BaseMultimodalAdapter):
         total_kb = sum(len(d) for _, d in (images or [])) / 1024.0
         img_count = len(images or [])
         last_error: Exception | None = None
+        cur_max_tokens = int(max_tokens)
         for attempt in range(3):
             req_payload = dict(payload)
+            req_payload["max_tokens"] = cur_max_tokens
             if use_json_mode:
                 req_payload["response_format"] = {"type": "json_object"}
             if send_reasoning and desired_reasoning:
                 req_payload["reasoning_effort"] = desired_reasoning
             t0 = time.monotonic()
+            last_finish_reason = None
             try:
                 logger.info("VLM 请求开始: provider=%s model=%s images=%d (%.1f KB) max_tokens=%d reasoning=%s attempt=%d",
-                            self.config.provider, self.config.model, img_count, total_kb, max_tokens,
+                            self.config.provider, self.config.model, img_count, total_kb, cur_max_tokens,
                             desired_reasoning if send_reasoning else "default", attempt + 1)
                 with httpx.Client(timeout=self.config.timeout_seconds, trust_env=False) as client:
                     resp = client.post(self._chat_url(), headers=headers, json=req_payload)
@@ -188,6 +191,7 @@ class OpenAICompatibleAdapter(BaseMultimodalAdapter):
                 body = resp.json()
                 choice = (body.get("choices") or [{}])[0]
                 finish_reason = choice.get("finish_reason")
+                last_finish_reason = finish_reason
                 message = choice.get("message") or {}
                 content = message.get("content")
                 if isinstance(content, list):
@@ -211,6 +215,10 @@ class OpenAICompatibleAdapter(BaseMultimodalAdapter):
                     continue
             except ModelAdapterError as exc:
                 last_error = exc
+                if last_finish_reason == "length" and attempt < 2:
+                    cur_max_tokens = min(16384, max(cur_max_tokens * 2, 8192))
+                    logger.warning("VLM 输出被截断 (finish=length)，提升 max_tokens=%d 后重试", cur_max_tokens)
+                    continue
                 if attempt == 0:
                     use_json_mode = False
                     continue

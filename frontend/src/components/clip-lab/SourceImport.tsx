@@ -71,7 +71,11 @@ function BatchProgress({ batch, uploading, onFilter }: { batch: Batch; uploading
       <div key={i} className="flex gap-3 py-2 text-xs items-center border-t border-[var(--border-subtle)]">
         <span className="truncate flex-1" title={item.file.name}>{item.file.name}</span>
         <span className="theme-text-muted max-w-[50%] break-words">
-          {item.state === "error" ? item.error : captions[item.state]}
+          {item.state === "error"
+            ? item.error
+            : item.state === "duplicate" && item.existingName
+              ? `与已上传《${item.existingName}》${item.existingCreator ? `（${item.existingCreator}）` : ""}内容一致，已跳过`
+              : captions[item.state]}
           {item.state === "running" && " " + uploadPercent([item]) + "%"}
         </span>
         {item.state === "error" && <button className="theme-text-accent disabled:opacity-50" disabled={busy && !uploading}

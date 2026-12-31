@@ -29,13 +29,12 @@ _UPLOAD_SEM = threading.Semaphore(2)
 _UPLOAD_CHUNK_BYTES = 262_144
 
 
-def _iter_file_chunks(path: Path, chunk_size: int = _UPLOAD_CHUNK_BYTES) -> Iterator[bytes]:
-    with path.open("rb") as fh:
-        while True:
-            chunk = fh.read(chunk_size)
-            if not chunk:
-                break
-            yield chunk
+def _iter_fh_chunks(fh: Any, chunk_size: int = _UPLOAD_CHUNK_BYTES) -> Iterator[bytes]:
+    while True:
+        chunk = fh.read(chunk_size)
+        if not chunk:
+            break
+        yield chunk
 
 # Protect bottom 10% compliance/filing disclaimer strip (备案|网备|妆特字|仅供参考|效果因人|AI生成)
 DEFAULT_COMPLIANCE_SAFE_BOX: list[dict[str, float]] = [
@@ -109,8 +108,15 @@ class MediaKitClient:
         self._custom_session = session is not None
         self.session = session or httpx.Client(trust_env=False, follow_redirects=True, timeout=120.0)
         self._orig_session_request = self.session.request
+        self._orig_session_stream = getattr(self.session, "stream", None)
 
-    def _headers(self, *, json_body: bool = True) -> dict[str, str]:
+    def _use_custom_request(self) -> bool:
+        return self._custom_session or (self.session.request != self._orig_session_request)
+
+    def _use_custom_stream(self) -> bool:
+        return self._custom_session or (getattr(self.session, "stream", None) != self._orig_session_stream)
+
+    def _headers(self, *, json_body: bool = True, close_connection: bool = False) -> dict[str, str]:
         headers = {
             "Authorization": f"Bearer {self.config.api_key}",
             "Accept": "application/json",
@@ -120,22 +126,63 @@ class MediaKitClient:
         }
         if json_body:
             headers["Content-Type"] = "application/json"
+        if close_connection:
+            headers["Connection"] = "close"
         return headers
 
-    def _request_json(self, method: str, path: str, *, json_payload: dict[str, Any] | None = None, timeout: int = 60) -> tuple[int, dict[str, Any]]:
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_payload: dict[str, Any] | None = None,
+        timeout: int = 60,
+        max_attempts: int = 4,
+    ) -> tuple[int, dict[str, Any]]:
         url = f"{self.endpoint}/{path.lstrip('/')}"
-        resp = self.session.request(
-            method,
-            url,
-            headers=self._headers(json_body=json_payload is not None),
-            json=json_payload,
-            timeout=timeout,
-        )
-        try:
-            body = resp.json() if resp.content else {}
-        except ValueError:
-            body = {"message": resp.text[:300]}
-        return resp.status_code, _unwrap_payload(body)
+        use_custom = self._use_custom_request()
+        headers = self._headers(json_body=json_payload is not None, close_connection=not use_custom)
+        last_err_msg = ""
+        for attempt in range(1, max(1, max_attempts) + 1):
+            try:
+                if use_custom:
+                    resp = self.session.request(
+                        method,
+                        url,
+                        headers=headers,
+                        json=json_payload,
+                        timeout=timeout,
+                    )
+                else:
+                    req_timeout = httpx.Timeout(connect=30.0, read=float(timeout), write=float(timeout), pool=30.0)
+                    with httpx.Client(
+                        trust_env=False,
+                        follow_redirects=True,
+                        http2=False,
+                        timeout=req_timeout,
+                    ) as client:
+                        resp = client.request(
+                            method,
+                            url,
+                            headers=headers,
+                            json=json_payload,
+                        )
+                try:
+                    body = resp.json() if resp.content else {}
+                except ValueError:
+                    body = {"message": resp.text[:300]}
+                return resp.status_code, _unwrap_payload(body)
+            except (httpx.TransportError, httpx.TimeoutException, OSError) as exc:
+                last_err_msg = f"{type(exc).__name__}: {exc}"
+                if attempt >= max_attempts:
+                    break
+                delay = min(12.0, 1.0 * (2 ** (attempt - 1)))
+                logger.warning(
+                    "AI MediaKit 接口 %s %s 第 %d/%d 次发生网络异常（%s），%.1fs 后重试",
+                    method, path, attempt, max_attempts, last_err_msg, delay,
+                )
+                time.sleep(delay)
+        raise MediaKitError(f"请求 AI MediaKit 接口网络异常（{method} {path}）：{last_err_msg}")
 
     def test_connection(self) -> dict[str, Any]:
         """Verify auth via non-destructive task lookup (404=auth OK, 401/403=bad key)."""
@@ -212,7 +259,7 @@ class MediaKitClient:
         max_attempts: int = 5,
     ) -> str:
         file_size = local_path.stat().st_size
-        last_exc: Exception | None = None
+        last_err_msg = ""
         for attempt in range(1, max(1, max_attempts) + 1):
             try:
                 with _UPLOAD_SEM:
@@ -227,9 +274,9 @@ class MediaKitClient:
                     if "connection" not in lower_keys:
                         headers["Connection"] = "close"
 
-                    use_session = self._custom_session or (self.session.request != self._orig_session_request)
-                    if use_session:
-                        with local_path.open("rb") as fh:
+                    use_session = self._use_custom_request()
+                    with local_path.open("rb") as fh:
+                        if use_session:
                             resp = self.session.request(
                                 target["method"],
                                 target["upload_url"],
@@ -237,21 +284,21 @@ class MediaKitClient:
                                 headers=headers,
                                 timeout=600.0,
                             )
-                    else:
-                        # Fresh short-lived HTTP/1.1 client per attempt so broken sockets are never reused
-                        upload_timeout = httpx.Timeout(connect=30.0, read=180.0, write=180.0, pool=30.0)
-                        with httpx.Client(
-                            trust_env=False,
-                            follow_redirects=True,
-                            http2=False,
-                            timeout=upload_timeout,
-                        ) as upload_client:
-                            resp = upload_client.request(
-                                target["method"],
-                                target["upload_url"],
-                                content=_iter_file_chunks(local_path),
-                                headers=headers,
-                            )
+                        else:
+                            # Fresh short-lived HTTP/1.1 client per attempt so broken sockets are never reused
+                            upload_timeout = httpx.Timeout(connect=30.0, read=180.0, write=180.0, pool=30.0)
+                            with httpx.Client(
+                                trust_env=False,
+                                follow_redirects=True,
+                                http2=False,
+                                timeout=upload_timeout,
+                            ) as upload_client:
+                                resp = upload_client.request(
+                                    target["method"],
+                                    target["upload_url"],
+                                    content=_iter_fh_chunks(fh),
+                                    headers=headers,
+                                )
                 if resp.status_code >= 500:
                     raise MediaKitError(
                         f"上传视频至 AI MediaKit 服务端异常（HTTP {resp.status_code}）：{resp.text[:300]}"
@@ -262,26 +309,28 @@ class MediaKitClient:
                     )
                 return str(target["file_id"])
             except (httpx.TransportError, httpx.TimeoutException, OSError) as exc:
-                last_exc = exc
+                last_err_msg = f"{type(exc).__name__}: {exc}"
                 if attempt >= max_attempts:
                     break
                 delay = min(20.0, 2.0 * (2 ** (attempt - 1)))
                 logger.warning(
                     "AI MediaKit 上传第 %d/%d 次发生网络异常（%s），%.1fs 后重试",
-                    attempt, max_attempts, exc, delay,
+                    attempt, max_attempts, last_err_msg, delay,
                 )
                 time.sleep(delay)
             except MediaKitError as exc:
-                if "服务端异常" not in str(exc) or attempt >= max_attempts:
+                err_text = str(exc)
+                is_retryable = ("服务端异常" in err_text) or ("网络异常" in err_text)
+                if not is_retryable or attempt >= max_attempts:
                     raise
-                last_exc = exc
+                last_err_msg = err_text
                 delay = min(20.0, 2.0 * (2 ** (attempt - 1)))
                 logger.warning(
-                    "AI MediaKit 上传第 %d/%d 次返回 5xx（%s），%.1fs 后重试",
-                    attempt, max_attempts, exc, delay,
+                    "AI MediaKit 上传第 %d/%d 次发生可重试异常（%s），%.1fs 后重试",
+                    attempt, max_attempts, last_err_msg, delay,
                 )
                 time.sleep(delay)
-        raise MediaKitError(f"上传视频至 AI MediaKit 多次重试仍失败：{last_exc}") from last_exc
+        raise MediaKitError(f"上传视频至 AI MediaKit 多次重试仍失败：{last_err_msg}")
 
     def submit_erase_subtitle(
         self,
@@ -482,26 +531,48 @@ class MediaKitClient:
         cues.sort(key=lambda c: (c["start_sec"], c["end_sec"]))
         return cues
 
-    def download_result(self, video_url: str, dest_path: Path) -> Path:
+    def download_result(self, video_url: str, dest_path: Path, *, max_attempts: int = 4) -> Path:
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        last_err: Exception | None = None
-        for attempt in range(3):
+        use_custom = self._use_custom_stream()
+        last_err_msg = ""
+        for attempt in range(max(1, max_attempts)):
             try:
-                with self.session.stream("GET", video_url, timeout=600.0) as resp:
-                    if resp.status_code >= 400:
-                        raise MediaKitError(f"下载去字幕成品失败（HTTP {resp.status_code}）")
-                    with dest_path.open("wb") as out:
-                        for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
-                            if chunk:
-                                out.write(chunk)
+                if use_custom:
+                    with self.session.stream("GET", video_url, timeout=600.0) as resp:
+                        if resp.status_code >= 400:
+                            raise MediaKitError(f"下载去字幕成品失败（HTTP {resp.status_code}）")
+                        with dest_path.open("wb") as out:
+                            for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
+                                if chunk:
+                                    out.write(chunk)
+                else:
+                    dl_timeout = httpx.Timeout(connect=30.0, read=300.0, write=60.0, pool=30.0)
+                    with httpx.Client(
+                        trust_env=False,
+                        follow_redirects=True,
+                        http2=False,
+                        timeout=dl_timeout,
+                    ) as client:
+                        with client.stream("GET", video_url, headers={"Connection": "close"}) as resp:
+                            if resp.status_code >= 400:
+                                raise MediaKitError(f"下载去字幕成品失败（HTTP {resp.status_code}）")
+                            with dest_path.open("wb") as out:
+                                for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
+                                    if chunk:
+                                        out.write(chunk)
                 if dest_path.is_file() and dest_path.stat().st_size > 0:
                     return dest_path
                 raise MediaKitError("下载的去字幕文件为空")
-            except Exception as exc:
-                last_err = exc
-                if attempt < 2:
-                    time.sleep(2.0 * (attempt + 1))
-        raise MediaKitError(f"下载去字幕成品失败：{last_err}") from last_err
+            except (httpx.TransportError, httpx.TimeoutException, OSError, MediaKitError) as exc:
+                last_err_msg = str(exc) if isinstance(exc, MediaKitError) else f"{type(exc).__name__}: {exc}"
+                if attempt < max_attempts - 1:
+                    delay = 2.0 * (attempt + 1)
+                    logger.warning(
+                        "AI MediaKit 下载第 %d/%d 次失败（%s），%.1fs 后重试",
+                        attempt + 1, max_attempts, last_err_msg, delay,
+                    )
+                    time.sleep(delay)
+        raise MediaKitError(f"下载去字幕成品失败：{last_err_msg}")
 
     def erase_local_video(
         self,

@@ -16,7 +16,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import ClipJob, ClipSource, ClipUpload, utcnow_naive
+from app.models import (
+    ClipJob,
+    ClipLibraryImport,
+    ClipRevision,
+    ClipSource,
+    ClipUpload,
+    User,
+    utcnow_naive,
+)
 from app.schemas.clip_lab import ClipUploaded, ClipUploadOut
 
 CHUNK_SIZE = 4 * 1024 * 1024
@@ -123,9 +131,39 @@ def _merge(upload: ClipUpload, target: Path) -> str:
     return digest.hexdigest()
 
 
+def _creator_display_name(db: Session, user_id: int | None) -> str:
+    if user_id is None:
+        return "系统"
+    user = db.get(User, user_id)
+    if user is None:
+        return "未知用户"
+    return (user.display_name or user.username or "未知用户").strip()
+
+
+def _build_uploaded(
+    db: Session,
+    source: ClipSource | None,
+    *,
+    source_id: int,
+    duplicate: bool,
+    restored: bool = False,
+) -> ClipUploaded:
+    if duplicate and source is not None:
+        return ClipUploaded(
+            source_id=source.id,
+            duplicate=True,
+            existing_name=source.original_name,
+            existing_creator_name=_creator_display_name(db, source.created_by),
+            existing_created_at=source.created_at,
+            restored=False,
+        )
+    return ClipUploaded(source_id=source_id, duplicate=duplicate, restored=restored)
+
+
 def finish_upload(db: Session, upload: ClipUpload) -> ClipUploaded:
     if upload.source_id is not None:
-        return ClipUploaded(source_id=upload.source_id, duplicate=upload.duplicate)
+        existing_src = db.get(ClipSource, upload.source_id)
+        return _build_uploaded(db, existing_src, source_id=upload.source_id, duplicate=upload.duplicate)
     # Only a complete, checked file can move from upload cache into Originals.
     key = f"Originals/{upload.brand_id}/{upload.spu_id}/{uuid4().hex}.video"
     target = media_path(key)
@@ -133,11 +171,22 @@ def finish_upload(db: Session, upload: ClipUpload) -> ClipUploaded:
     db.commit()  # No database locks while streaming potentially large files.
     try:
         sha = _merge(upload, staged)
-        existing = select(ClipSource).where(ClipSource.spu_id == upload.spu_id,
-            ClipSource.content_sha256 == sha, ClipSource.destination.in_(
-                ("benchmark", "legacy") if upload.destination == "benchmark" else ("material",)))
+        existing = (
+            select(ClipSource)
+            .where(
+                ClipSource.spu_id == upload.spu_id,
+                ClipSource.content_sha256 == sha,
+                ClipSource.destination.in_(
+                    ("benchmark", "legacy") if upload.destination == "benchmark" else ("material",)
+                ),
+            )
+            .execution_options(include_deleted=True)
+        )
         source = db.scalar(existing)
-        duplicate = source is not None
+        duplicate = False
+        restored = False
+        needs_file_write = False
+        write_target = target
         if not source:
             source = ClipSource(
                 destination=upload.destination,
@@ -161,9 +210,131 @@ def finish_upload(db: Session, upload: ClipUpload) -> ClipUploaded:
                 duplicate = True
             else:
                 db.add(ClipJob(source_id=source.id, kind="analyze", created_by=upload.created_by))
-
-        if duplicate and source.removed_at is not None:
+                needs_file_write = True
+                write_target = target
+        elif source.deleted_at is not None:
+            # Case A: Soft-deleted source -> restore and queue fresh analysis if not already running.
+            source.deleted_at = None
+            source.deleted_by = None
             source.removed_at = None
+            source.original_name = upload.original_name
+            source.created_by = upload.created_by
+            source.created_at = utcnow_naive()
+            source.size_bytes = upload.size_bytes
+            active_analyze = db.scalar(
+                select(ClipJob.id).where(
+                    ClipJob.source_id == source.id,
+                    ClipJob.kind == "analyze",
+                    ClipJob.status.in_(("queued", "processing")),
+                ).limit(1)
+            )
+            if active_analyze is None:
+                db.add(ClipJob(
+                    source_id=source.id,
+                    kind="analyze",
+                    status="queued",
+                    created_by=upload.created_by,
+                ))
+            restored = True
+            write_target = media_path(source.storage_key)
+            needs_file_write = not write_target.is_file()
+        elif source.removed_at is not None:
+            # Case B: Removed/hidden source -> restore and requeue if never analyzed or cancelled.
+            source.removed_at = None
+            source.original_name = upload.original_name
+            source.created_by = upload.created_by
+            source.created_at = utcnow_naive()
+            latest_job = db.scalar(
+                select(ClipJob)
+                .where(ClipJob.source_id == source.id, ClipJob.kind == "analyze")
+                .order_by(ClipJob.id.desc())
+                .limit(1)
+            )
+            if latest_job is None:
+                db.add(ClipJob(
+                    source_id=source.id,
+                    kind="analyze",
+                    status="queued",
+                    created_by=upload.created_by,
+                ))
+            elif latest_job.status == "cancelled":
+                latest_job.status = "queued"
+                latest_job.lease_until = None
+                latest_job.progress = 0
+                latest_job.error = None
+                latest_job.created_by = upload.created_by
+            restored = True
+            write_target = media_path(source.storage_key)
+            needs_file_write = not write_target.is_file()
+        else:
+            # Case C: Visible source -> auto-recover only if its latest stage was cancelled.
+            latest_rev = db.scalar(
+                select(ClipRevision)
+                .where(ClipRevision.source_id == source.id, ClipRevision.version == source.version)
+                .limit(1)
+            )
+            imp = (
+                db.scalar(
+                    select(ClipLibraryImport)
+                    .where(
+                        ClipLibraryImport.source_id == source.id,
+                        ClipLibraryImport.revision_id == latest_rev.id,
+                    )
+                    .limit(1)
+                )
+                if latest_rev is not None
+                else None
+            )
+            if imp is not None and imp.status == "cancelled":
+                imp.status = "queued"
+                imp.lease_until = None
+                imp.progress = 0
+                imp.errors = []
+                active_cat = db.scalar(
+                    select(ClipJob.id).where(
+                        ClipJob.source_id == source.id,
+                        ClipJob.revision_id == imp.revision_id,
+                        ClipJob.kind == "catalog_v1",
+                        ClipJob.status.in_(("queued", "processing")),
+                    ).limit(1)
+                )
+                if active_cat is None:
+                    db.add(ClipJob(
+                        source_id=source.id,
+                        revision_id=imp.revision_id,
+                        kind="catalog_v1",
+                        status="queued",
+                        progress=0,
+                        created_by=upload.created_by,
+                    ))
+                source.original_name = upload.original_name
+                source.created_by = upload.created_by
+                source.created_at = utcnow_naive()
+                restored = True
+                write_target = media_path(source.storage_key)
+                needs_file_write = not write_target.is_file()
+            else:
+                latest_job = db.scalar(
+                    select(ClipJob)
+                    .where(ClipJob.source_id == source.id, ClipJob.kind == "analyze")
+                    .order_by(ClipJob.id.desc())
+                    .limit(1)
+                )
+                if latest_job is not None and latest_job.status == "cancelled":
+                    latest_job.status = "queued"
+                    latest_job.lease_until = None
+                    latest_job.progress = 0
+                    latest_job.error = None
+                    latest_job.created_by = upload.created_by
+                    source.original_name = upload.original_name
+                    source.created_by = upload.created_by
+                    source.created_at = utcnow_naive()
+                    restored = True
+                    write_target = media_path(source.storage_key)
+                    needs_file_write = not write_target.is_file()
+                else:
+                    duplicate = True
+
         updated = db.execute(
             update(ClipUpload)
             .where(ClipUpload.id == upload.id, ClipUpload.source_id.is_(None))
@@ -174,15 +345,20 @@ def finish_upload(db: Session, upload: ClipUpload) -> ClipUploaded:
             db.refresh(upload)
             if upload.source_id is None:
                 raise HTTPException(409, "上传状态已变更，请重新查询")
-            return ClipUploaded(source_id=upload.source_id, duplicate=upload.duplicate)
-        if duplicate:
-            staged.unlink()
+            return _build_uploaded(
+                db,
+                db.get(ClipSource, upload.source_id),
+                source_id=upload.source_id,
+                duplicate=upload.duplicate,
+            )
+        if needs_file_write:
+            write_target.parent.mkdir(parents=True, exist_ok=True)
+            staged.replace(write_target)
         else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            staged.rename(target)
+            staged.unlink(missing_ok=True)
         db.commit()
         clear_parts(upload)
-        return ClipUploaded(source_id=source.id, duplicate=duplicate)
+        return _build_uploaded(db, source, source_id=source.id, duplicate=duplicate, restored=restored)
     except OSError as exc:
         raise HTTPException(507, "原片归档失败，请检查媒体存储路径和可用空间") from exc
     finally:

@@ -35,6 +35,10 @@ class ClipUploadOut(BaseModel):
 class ClipUploaded(BaseModel):
     source_id: int
     duplicate: bool
+    existing_name: str | None = None
+    existing_creator_name: str | None = None
+    existing_created_at: datetime | None = None
+    restored: bool = False
 
 
 class ClipDelete(BaseModel):

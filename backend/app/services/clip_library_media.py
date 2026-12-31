@@ -226,25 +226,65 @@ def _preview_source_for_original(orig_path: Path, work_key: str | None) -> Path:
     return orig_path
 
 
-def _fast_preview_encode(
+def _preview_source_and_index(orig_path: Path, orig_info: dict, work_key: str | None) -> tuple[Path, dict]:
+    cand = _preview_source_for_original(orig_path, work_key)
+    if cand != orig_path:
+        try:
+            cand_info = _published_index(cand, stamp(cand))
+            if cand_info.get("frame_count") == orig_info.get("frame_count"):
+                return cand, cand_info
+        except (OSError, ValueError, engine.ClipEngineError):
+            pass
+    return orig_path, orig_info
+
+
+def _fast_exact_preview_encode(
     src_path: Path,
-    start_sec: float,
-    duration_sec: float,
+    src_info: dict,
+    start: int,
+    end: int,
     target: Path,
     *,
     sound: bool,
 ) -> None:
-    start_sec = max(0.0, float(start_sec))
-    duration_sec = max(0.1, float(duration_sec))
-    audio_args = ["-c:a", "aac", "-b:a", "128k", "-ac", "2"] if sound else ["-an"]
-    engine._run([
-        engine._tool("ffmpeg"), "-v", "error", "-nostdin", "-y",
-        "-ss", f"{start_sec:.3f}", "-i", str(src_path), "-t", f"{duration_sec:.3f}",
-        "-vf", "scale=720:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=ceil(iw/2)*2:ceil(ih/2)*2",
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-threads:v", "4",
-        "-pix_fmt", "yuv420p", "-bf", "0", "-g", "48",
-        *audio_args, "-map_metadata", "-1", "-movflags", "+faststart", str(target),
-    ])
+    expected = int(end) - int(start)
+    if expected <= 0:
+        raise ValueError("预览帧区间无效")
+    first = src_info["frame_pts"][start]
+    stop = src_info["end_pts"] if end == src_info["frame_count"] else src_info["frame_pts"][end]
+    tb = Fraction(*src_info["time_base"])
+    vf = (
+        f"trim=start_pts={first}:end_pts={stop},setpts=PTS-STARTPTS,"
+        "scale=720:720:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+        "pad=ceil(iw/2)*2:ceil(ih/2)*2"
+    )
+    audio_args = engine._audio_trim(src_info, first, stop) if (sound and src_info.get("has_audio")) else ["-an"]
+    video_args = [
+        "-vf", vf,
+        "-fps_mode", "passthrough",
+        "-enc_time_base:v", str(tb),
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-crf", "25",
+        "-threads:v", "4",
+        "-pix_fmt", "yuv420p",
+        "-bf", "0",
+        "-g", "48",
+    ]
+    for seek in (True, False):
+        engine._run([
+            *engine._input(src_path, src_info, start, seek),
+            *video_args,
+            *audio_args,
+            "-map_metadata", "-1",
+            "-movflags", "+faststart",
+            str(target),
+        ])
+        streams = engine._streams(target)
+        count = next((s.get("nb_frames") for s in streams if s["codec_type"] == "video"), None)
+        if int(count or 0) == expected:
+            return
+    raise ValueError(f"预览帧数与原片区间不符（期望 {expected} 帧）")
 
 
 def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str = "default") -> Path:
@@ -262,7 +302,7 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str 
         a, b = int(asset.start_frame), int(asset.end_frame)
         if not (0 <= a < b):
             raise ValueError("素材区间异常")
-        tag = "orig-fast-v2" if mode == "preview" else "orig"
+        tag = "orig-fast-v3" if mode == "preview" else "orig"
         token = hashlib.sha256(json.dumps([tag, asset.revision_id, orig_stamp, a, b]).encode()).hexdigest()[:24]
         ext = "jpg" if mode == "cover" else "mp4"
         dest = media_path(f"Cache/library/{asset.id}/{token}-{mode}-orig.{ext}")
@@ -293,12 +333,9 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str 
                 else:
                     output.write_bytes(raw_jpg)
             elif mode == "preview":
-                times = clock(info)
-                src_for_preview = _preview_source_for_original(orig_path, work)
-                start_sec = times[a] / 1000.0
-                dur_sec = max(0.1, (times[b] - times[a]) / 1000.0)
+                src_for_preview, src_info = _preview_source_and_index(orig_path, info, work)
                 try:
-                    _fast_preview_encode(src_for_preview, start_sec, dur_sec, output, sound=has_audio)
+                    _fast_exact_preview_encode(src_for_preview, src_info, a, b, output, sound=has_audio)
                     if not output.is_file() or not output.stat().st_size:
                         raise ValueError("empty fast preview")
                 except (OSError, ValueError, engine.ClipEngineError):
@@ -331,7 +368,7 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str 
         mid, a, b = asset.slices[0]
         if (a, b) == (files[mid].start_frame, files[mid].end_frame):
             return inputs[0][0]
-    version = 2 if mode == "cover" else (3 if mode == "preview" else 1)
+    version = 2 if mode == "cover" else (4 if mode == "preview" else 1)
     token = hashlib.sha256(json.dumps([version, asset.revision_id, identity]).encode()).hexdigest()[:24]
     ext = "jpg" if mode == "cover" else "mp4"
     dest = media_path(f"Cache/library/{asset.id}/{token}-{mode}.{ext}")
@@ -375,11 +412,9 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str 
         elif mode == "preview":
             if len(inputs) == 1 and asset_is_original:
                 path, start, end = inputs[0]
-                src_for_preview = _preview_source_for_original(path, work)
-                start_sec = times[start] / 1000.0
-                dur_sec = max(0.1, (times[end] - times[start]) / 1000.0)
+                src_for_preview, src_info = _preview_source_and_index(path, info, work)
                 try:
-                    _fast_preview_encode(src_for_preview, start_sec, dur_sec, output, sound=has_orig_audio)
+                    _fast_exact_preview_encode(src_for_preview, src_info, start, end, output, sound=has_orig_audio)
                     if not output.is_file() or not output.stat().st_size:
                         raise ValueError("empty fast preview")
                 except (OSError, ValueError, engine.ClipEngineError):
@@ -387,14 +422,19 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str, *, edition: str 
             elif len(inputs) == 1:
                 path, start, end = inputs[0]
                 seg_info = _published_index(path, identity[0][1])
-                seg_times = clock(seg_info)
-                _fast_preview_encode(
-                    path,
-                    seg_times[start] / 1000.0,
-                    max(0.1, (seg_times[end] - seg_times[start]) / 1000.0),
-                    output,
-                    sound=bool(seg_info.get("has_audio")),
-                )
+                try:
+                    _fast_exact_preview_encode(
+                        path,
+                        seg_info,
+                        start,
+                        end,
+                        output,
+                        sound=bool(seg_info.get("has_audio")),
+                    )
+                    if not output.is_file() or not output.stat().st_size:
+                        raise ValueError("empty fast preview")
+                except (OSError, ValueError, engine.ClipEngineError):
+                    engine._encode(path, seg_info, start, end, output, preview=True)
             else:
                 tracks = {_published_index(path, stamp(path))["has_audio"] for path, _, _ in inputs}
                 if len(tracks) != 1:

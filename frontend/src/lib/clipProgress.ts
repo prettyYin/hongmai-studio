@@ -77,18 +77,58 @@ export function uploadPercent(items: { file: { size: number }; uploaded: number;
   return complete ? 100 : Math.min(99, Math.floor(uploaded * 100 / total));
 }
 
-export function uploadResult(destination: "benchmark" | "material", items: { state: string }[]) {
+type UploadResultItem = {
+  state: string;
+  file?: { name: string };
+  existingName?: string | null;
+  existingCreator?: string | null;
+};
+
+function duplicateLine(item: UploadResultItem): string {
+  const uploaded = item.file?.name || "";
+  const existing = item.existingName || uploaded || "已有视频";
+  const who = item.existingCreator ? `（${item.existingCreator}上传）` : "";
+  if (uploaded && item.existingName && uploaded !== item.existingName) {
+    return `《${uploaded}》→ 与已上传《${existing}》${who}内容一致`;
+  }
+  return `《${existing}》${who}已存在`;
+}
+
+export function uploadResult(destination: "benchmark" | "material", items: UploadResultItem[]) {
   const added = items.filter(item => item.state === "done").length;
-  const duplicates = items.filter(item => item.state === "duplicate").length;
+  const dupItems = items.filter(item => item.state === "duplicate");
+  const duplicates = dupItems.length;
   const failed = items.filter(item => item.state === "error").length;
+
+  if (duplicates === 1 && !added && !failed) {
+    const item = dupItems[0];
+    const uploaded = item.file?.name || "";
+    const existing = item.existingName || uploaded || "已有视频";
+    const who = item.existingCreator ? `（${item.existingCreator}上传）` : "";
+    const message = uploaded && item.existingName && uploaded !== item.existingName
+      ? `《${uploaded}》与已上传《${existing}》${who}内容一致，已跳过`
+      : `《${existing}》${who}已存在，无需重复导入`;
+    return { message, type: "warning", failed, durationMs: 8000 } as const;
+  }
+
   const parts: string[] = [];
   if (added) {
     if (destination === "material") parts.push(`已上传 ${added} 条视频`);
     else parts.push(`已导入 ${added} 条` + (duplicates || failed ? "" : "原片"));
   }
-  if (duplicates) parts.push(added || failed ? `跳过 ${duplicates} 条重复视频` : "视频已存在，无需重复导入");
+  if (duplicates) {
+    parts.push(added || failed ? `跳过 ${duplicates} 条重复视频` : `跳过 ${duplicates} 条重复视频，无需重复导入`);
+  }
   if (failed) parts.push(`${failed} 条上传失败`);
   if (destination === "material" && added && !failed) parts.push("正在处理");
-  const type = failed ? "warning" : added ? "success" : "info";
-  return { message: parts.join("，") || "已取消上传", type, failed } as const;
+
+  let message = parts.join("，") || "已取消上传";
+  if (duplicates > 0) {
+    const detailLines = dupItems.slice(0, 3).map(item => `• ${duplicateLine(item)}`);
+    if (duplicates > 3) detailLines.push(`• …等共 ${duplicates} 条重复`);
+    message = `${message}\n${detailLines.join("\n")}`;
+  }
+  const type = failed || duplicates ? "warning" : added ? "success" : "info";
+  const durationMs = duplicates ? 8000 : undefined;
+  return { message, type, failed, durationMs } as const;
 }

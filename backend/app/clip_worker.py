@@ -504,7 +504,12 @@ def process_one(kinds=SUPPORTED_JOBS) -> bool:
         if isinstance(exc, FileNotFoundError):
             message = "找不到原始媒体或处理程序，请检查媒体目录和 FFmpeg 配置"
         elif isinstance(exc, OSError):
-            message = "媒体文件读写失败，请检查权限和可用空间"
+            detail = str(exc).strip()
+            message = (
+                f"媒体文件读写失败（{type(exc).__name__}：{detail}）"[:480]
+                if detail
+                else f"媒体文件读写失败（{type(exc).__name__}）"
+            )
         elif isinstance(exc, (RuntimeError, ValueError)):
             message = str(exc)[:480]
         else:
@@ -591,7 +596,12 @@ def _run_claimed(job_id: int, attempt: int) -> bool:
         if isinstance(exc, FileNotFoundError):
             message = "找不到原始媒体或处理程序，请检查媒体目录和 FFmpeg 配置"
         elif isinstance(exc, OSError):
-            message = "媒体文件读写失败，请检查权限和可用空间"
+            detail = str(exc).strip()
+            message = (
+                f"媒体文件读写失败（{type(exc).__name__}：{detail}）"[:480]
+                if detail
+                else f"媒体文件读写失败（{type(exc).__name__}）"
+            )
         elif isinstance(exc, (RuntimeError, ValueError)):
             message = str(exc)[:480]
         else:

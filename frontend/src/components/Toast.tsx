@@ -8,10 +8,11 @@ interface ToastItem {
   id: string;
   type: ToastType;
   message: string;
+  durationMs?: number;
 }
 
 interface ToastContextValue {
-  showToast: (message: string, type?: ToastType) => void;
+  showToast: (message: string, type?: ToastType, durationMs?: number) => void;
 }
 
 const TOAST_DURATION_MS = 4000;
@@ -46,8 +47,9 @@ function ToastCard({
   toast: ToastItem;
   onClose: (id: string) => void;
 }) {
+  const duration = toast.durationMs ?? TOAST_DURATION_MS;
   const [paused, setPaused] = useState(false);
-  const remainingRef = useRef<number>(TOAST_DURATION_MS);
+  const remainingRef = useRef<number>(duration);
   const startedAtRef = useRef<number>(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -96,7 +98,7 @@ function ToastCard({
       className={`pointer-events-auto relative overflow-hidden flex items-center gap-3 px-4 py-3 rounded-xl border backdrop-blur-xl shadow-2xl bg-[var(--toast-bg)] text-[var(--toast-text)] ${BORDER_MAP[toast.type]}`}
     >
       {ICON_MAP[toast.type]}
-      <span className="text-sm text-[var(--toast-text)] flex-1 break-words">{toast.message}</span>
+      <span className="text-sm text-[var(--toast-text)] flex-1 break-words whitespace-pre-line">{toast.message}</span>
       <button
         type="button"
         onClick={() => onClose(toast.id)}
@@ -109,7 +111,7 @@ function ToastCard({
         aria-hidden="true"
         className={`absolute bottom-0 left-0 right-0 h-[2px] origin-left opacity-70 ${PROGRESS_MAP[toast.type]}`}
         style={{
-          animation: `toastCountdown ${TOAST_DURATION_MS}ms linear forwards`,
+          animation: `toastCountdown ${duration}ms linear forwards`,
           animationPlayState: paused ? "paused" : "running",
         }}
       />
@@ -124,16 +126,16 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const showToast = useCallback((message: string, type: ToastType = "info") => {
+  const showToast = useCallback((message: string, type: ToastType = "info", durationMs?: number) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setToasts((prev) => [...prev.slice(-4), { id, type, message }]);
+    setToasts((prev) => [...prev.slice(-4), { id, type, message, durationMs }]);
   }, []);
 
   return (
     <ToastContext.Provider value={{ showToast }}>
       <style>{`@keyframes toastCountdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }`}</style>
       {children}
-      <div className="fixed top-4 right-4 z-[9999] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0">
+      <div className="fixed top-4 right-4 z-[9999] flex flex-col gap-2 max-w-md w-full pointer-events-none px-4 sm:px-0">
         <AnimatePresence>
           {toasts.map((t) => (
             <ToastCard key={t.id} toast={t} onClose={remove} />

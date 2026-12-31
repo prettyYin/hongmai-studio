@@ -181,6 +181,10 @@ export interface UploadProgress {
 export interface ImportResult {
   source_id: number;
   duplicate: boolean;
+  existing_name?: string | null;
+  existing_creator_name?: string | null;
+  existing_created_at?: string | null;
+  restored?: boolean;
 }
 
 export interface ClipFilters {
