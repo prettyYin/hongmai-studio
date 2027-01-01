@@ -44,23 +44,23 @@ test("successful uploads distinguish originals from materials still being proces
   assert.equal(uploadResult("benchmark", [added]).message, "已导入 1 条原片");
   assert.equal(uploadResult("benchmark", Array(12).fill(added)).message, "已导入 12 条原片");
   const material = uploadResult("material", [added, added, { state: "cancelled" }]);
-  assert.deepEqual(material, { type: "success", failed: 0, message: "已上传 2 条视频，正在处理" });
+  assert.deepEqual(material, { type: "success", failed: 0, durationMs: undefined, message: "已上传 2 条视频，正在处理" });
 });
 
 test("duplicates and cancellations do not count as uploads or failures", () => {
   const duplicate = { state: "duplicate" };
   const added = { state: "done" };
   for (const destination of ["benchmark", "material"]) {
-    assert.deepEqual(uploadResult(destination, [duplicate]), { type: "info", failed: 0, message: "视频已存在，无需重复导入" });
+    assert.deepEqual(uploadResult(destination, [duplicate]), { type: "warning", failed: 0, durationMs: 8000, message: "《已有视频》已存在，无需重复导入" });
     assert.equal(uploadResult(destination, [{ state: "cancelled" }]).message, "已取消上传");
   }
-  assert.equal(uploadResult("benchmark", [added, duplicate, duplicate]).message, "已导入 1 条，跳过 2 条重复视频");
-  assert.equal(uploadResult("material", [added, duplicate]).message, "已上传 1 条视频，跳过 1 条重复视频，正在处理");
+  assert.equal(uploadResult("benchmark", [added, duplicate, duplicate]).message, "已导入 1 条，跳过 2 条重复视频\n• 《已有视频》已存在\n• 《已有视频》已存在");
+  assert.equal(uploadResult("material", [added, duplicate]).message, "已上传 1 条视频，跳过 1 条重复视频，正在处理\n• 《已有视频》已存在");
 });
 
 test("upload failures stay actionable until successful retry", () => {
   const items = [{ state: "done" }, { state: "error" }, { state: "cancelled" }];
-  assert.deepEqual(uploadResult("benchmark", items), { type: "warning", failed: 1, message: "已导入 1 条，1 条上传失败" });
+  assert.deepEqual(uploadResult("benchmark", items), { type: "warning", failed: 1, durationMs: undefined, message: "已导入 1 条，1 条上传失败" });
   assert.equal(uploadResult("material", items).message, "已上传 1 条视频，1 条上传失败");
   assert.equal(uploadResult("material", [items[1]]).message, "1 条上传失败");
   items[1].state = "done";

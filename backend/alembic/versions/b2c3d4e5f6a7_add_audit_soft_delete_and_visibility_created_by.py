@@ -286,9 +286,12 @@ def downgrade() -> None:
             for idx_name in (f"ix_{tbl}_updated_by", f"ix_{tbl}_deleted_by"):
                 if idx_name in idxs:
                     batch_op.drop_index(idx_name)
-            if tbl != "users" and f"ix_{tbl}_deleted_at" in idxs:
+            if f"ix_{tbl}_deleted_at" in idxs:
                 batch_op.drop_index(f"ix_{tbl}_deleted_at")
             for col_name in ("updated_by", "deleted_by"):
+                # external_credentials.updated_by already existed in the initial schema.
+                if tbl == "external_credentials" and col_name == "updated_by":
+                    continue
                 if col_name in cols:
                     batch_op.drop_column(col_name)
             if tbl != "users" and "deleted_at" in cols:

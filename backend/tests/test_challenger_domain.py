@@ -1310,4 +1310,4 @@ def test_visibility_batch_update_upsert_partial_and_account_failure(
     af_body = auth_fail_resp.json()
     assert af_body["success_count"] == 0
     assert af_body["failed_count"] == 1
-    assert af_body["results"][0]["error_message"] == "HTTP 401"
+    assert af_body["results"][0]["error_message"] == "[登录已过期] 快手创作者账号登录态已过期，请重新扫码"

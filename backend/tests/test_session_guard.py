@@ -222,7 +222,8 @@ def test_alert_debounce_recovery_and_creator_confirm(
 
     sent_feishu: list[tuple[int | None, str, str]] = []
 
-    def fake_send_group(db, group_id, *, title, lines, event_type="auto_packaging", http_client=None):
+    def fake_send_group(db, group_id, *, title, lines, event_type="auto_packaging",
+                        template=None, event_time=None, http_client=None):
         sent_feishu.append((group_id, title, event_type))
         return [(1, True, "ok")]
 

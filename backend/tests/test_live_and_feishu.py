@@ -482,8 +482,10 @@ def test_dsp_talents_401000_skip_dedup_already_monitored_and_brand_isolation(
 
     _patch_live_monitor_httpx_client(monkeypatch, handler)
 
-    # Viewer has live:read -> allowed for their bound brand
-    resp = client.get(f"/api/v1/live/dsp-talents?brand_id={b1.id}", headers=viewer_headers)
+    # Pure viewers see demo data only. The operator can read their assigned brand.
+    url = f"/api/v1/live/dsp-talents?brand_id={b1.id}"
+    assert client.get(url, headers=viewer_headers).status_code == 403
+    resp = client.get(url, headers=operator_headers)
     assert resp.status_code == 200, resp.text
     rows = resp.json()
     assert [r["user_id"] for r in rows] == ["u_shared", "u_new_off", "u_monitored"]
@@ -1124,11 +1126,11 @@ def test_feishu_group_logs_rbac_brand_isolation_sorting_limit_and_masking(
         == 404
     )
 
-    # Accessible to viewer (live:read), feishu:write-only, and operator (both)
+    # Business logs are hidden from demo viewers.
     viewer_resp = client.get(
         f"/api/v1/feishu/groups/{grp_b1.id}/logs?limit=3", headers=viewer_headers
     )
-    assert viewer_resp.status_code == 200, viewer_resp.text
+    assert viewer_resp.status_code == 403, viewer_resp.text
     fw_resp = client.get(
         f"/api/v1/feishu/groups/{grp_b1.id}/logs?limit=3", headers=fw_headers
     )

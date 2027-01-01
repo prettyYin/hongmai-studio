@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Sequence, Union
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 
@@ -21,11 +21,11 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     bind = op.get_bind()
-    inspector = sa.inspect(bind)
+    inspector = None if context.is_offline_mode() else sa.inspect(bind)
     dialect = bind.dialect.name
 
-    if inspector.has_table("auto_packaging_rules"):
-        cols = {c["name"] for c in inspector.get_columns("auto_packaging_rules")}
+    if inspector is None or inspector.has_table("auto_packaging_rules"):
+        cols = set() if inspector is None else {c["name"] for c in inspector.get_columns("auto_packaging_rules")}
         with op.batch_alter_table("auto_packaging_rules") as batch_op:
             if "metric_date_mode" not in cols:
                 batch_op.add_column(
@@ -62,8 +62,8 @@ def upgrade() -> None:
                 )
             )
 
-    if inspector.has_table("materials"):
-        cols = {c["name"] for c in inspector.get_columns("materials")}
+    if inspector is None or inspector.has_table("materials"):
+        cols = set() if inspector is None else {c["name"] for c in inspector.get_columns("materials")}
         with op.batch_alter_table("materials") as batch_op:
             if "metrics_snapshot" not in cols:
                 batch_op.add_column(

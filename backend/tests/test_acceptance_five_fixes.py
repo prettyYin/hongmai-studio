@@ -8,7 +8,6 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.audit import resolve_audit_action_label
@@ -295,6 +294,7 @@ def test_r1_single_group_flow_and_preserved_terminology(
 
 def test_r2_group_name_uniqueness_scoped_by_package_type(
     client: TestClient,
+    operator_headers: dict[str, str],
     super_admin_headers: dict[str, str],
     db_session: Session,
 ) -> None:
@@ -380,21 +380,11 @@ def test_r2_group_name_uniqueness_scoped_by_package_type(
     )
     assert r_patch_refined_dup.status_code == 409
 
-    # 6. DB-level UniqueConstraint check
-    db_session.add(
-        CommentGroup(name="DB约束测试", package_type="crude", brand_id=brand_a.id)
-    )
-    db_session.add(
-        CommentGroup(name="DB约束测试", package_type="refined", brand_id=brand_a.id)
-    )
-    db_session.commit()
-
-    db_session.add(
-        CommentGroup(name="DB约束测试", package_type="crude", brand_id=brand_a.id)
-    )
-    with pytest.raises(IntegrityError):
-        db_session.commit()
-    db_session.rollback()
+    # An independently owned group may reuse the name. The same owner still gets 409.
+    data = {"name": "双类型共享组", "package_type": "crude", "brand_id": brand_a.id}
+    another = client.post("/api/v1/comments/groups", headers=operator_headers, json=data)
+    assert another.status_code == 201, another.text
+    assert client.post("/api/v1/comments/groups", headers=operator_headers, json=data).status_code == 409
 
 
 # ---------------------------------------------------------------------------

@@ -1,31 +1,9 @@
 import type { PaginatedResponse } from "@/types/api";
 
-const TOKEN_KEY = "ks_ops_token";
-
 export const API_BASE = (import.meta.env.VITE_API_BASE || "").replace(/\/$/, "");
 
-export function getStoredToken(): string | null {
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function setStoredToken(token: string | null): void {
-  try {
-    if (token) {
-      localStorage.setItem(TOKEN_KEY, token);
-    } else {
-      localStorage.removeItem(TOKEN_KEY);
-      void fetch(API_BASE + "/api/v1/clip-lab/playback/session", {
-        method: "DELETE", keepalive: true, credentials: "include",
-      }).catch(() => {});
-    }
-  } catch {
-    // ignore storage errors
-  }
-}
+// Discard credentials written by older versions. New sessions live in HttpOnly cookies.
+try { localStorage.removeItem("ks_ops_token"); } catch { /* storage disabled */ }
 
 export class ApiError extends Error {
   status: number;
@@ -69,21 +47,15 @@ export async function apiRequest<T>(
     onHeaders?: (headers: Headers) => void;
   } = {}
 ): Promise<T> {
-  const token = getStoredToken();
-  const headers: Record<string, string> = {
-    ...(options.headers || {}),
-  };
-
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
+  const headers = new Headers(options.headers);
+  headers.set("X-HongMai-Web", "1");
 
   let body: BodyInit | undefined;
   if (options.body !== undefined) {
     if (options.body instanceof FormData) {
       body = options.body;
     } else {
-      headers["Content-Type"] = "application/json";
+      headers.set("Content-Type", "application/json");
       body = JSON.stringify(options.body);
     }
   }
@@ -94,16 +66,10 @@ export async function apiRequest<T>(
     body,
     signal: options.signal,
     keepalive: options.keepalive,
-    credentials: options.credentials,
+    credentials: options.credentials ?? "include",
   });
 
-  const refreshedToken = res.headers.get("X-Refreshed-Token");
-  if (refreshedToken) {
-    setStoredToken(refreshedToken);
-  }
-
-  if (res.status === 401) {
-    setStoredToken(null);
+  if (res.status === 401 && path !== "/api/v1/auth/session") {
     window.dispatchEvent(new CustomEvent("auth:unauthorized"));
   }
 
@@ -171,13 +137,6 @@ export function unwrapList<T>(
 
 export async function fetchAuthenticatedImageUrl(filenameOrPath: string): Promise<string> {
   const cleanName = filenameOrPath.split("/").pop()?.split("\\").pop() || filenameOrPath;
-  const token = getStoredToken();
-  const res = await fetch(`${API_BASE}/api/v1/comments/images/${encodeURIComponent(cleanName)}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
-  if (!res.ok) {
-    throw new Error(`Image load failed (${res.status})`);
-  }
-  const blob = await res.blob();
+  const blob = await apiRequest<Blob>(`/api/v1/comments/images/${encodeURIComponent(cleanName)}`, { binary: true });
   return URL.createObjectURL(blob);
 }

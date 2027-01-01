@@ -902,16 +902,24 @@ def align_cues_to_shots(
                 dn = dom_speakers.get(int(sp_next["index"]))
                 spk_switch = bool(dp and dn and dp != dn)
 
-        # Allow `words=[]` glued cues crossing a hard cut (both sides >= 0.25s) into LLM semantic split
-        # even when shorter than 14 chars ONLY when backed by an acoustic valley or speaker switch
-        # (so ordinary short single clauses without audio evidence remain whole with 0 LLM calls).
+        # For short unpunctuated cues require an acoustic, speaker or product boundary.
+        # Ordinary single clauses remain intact without a model call.
         has_internal_punct = any(ch in _CLAUSE_BREAK_CHARS for ch in text[:-1])
         is_glued_no_words = (
             (not words)
             and (has_deep_valley or spk_switch)
             and any((ct - cs) >= glued_min_side_sec and (ce - ct) >= glued_min_side_sec for ct in valid_cuts)
         )
-        if not has_internal_punct and n_chars < 14 and not is_glued_no_words:
+        # A complete brand + product followed by a new phrase is also a reliable
+        # boundary when the visual cut agrees with its estimated speech position.
+        product = _norm_chars((brand_name or "") + (spu_name or ""))
+        product_boundary = (
+            bool(brand_name and spu_name and adapter and not words and len(valid_cuts) == 1)
+            and _norm_chars(text).startswith(product)
+            and n_chars - len(product) >= min_side_chars
+            and abs((valid_cuts[0] - cs) / dur - len(product) / n_chars) <= 0.15
+        )
+        if not has_internal_punct and n_chars < 14 and not is_glued_no_words and not product_boundary:
             final_cues[idx] = cue
             continue
 

@@ -1184,7 +1184,10 @@ def test_pool_item(
                 )
         elif active_flag is False:
             err_msg = str(probe_res.get("error") or f"{AUTH_EXPIRED_TAG} 登录态已过期")
-            mark_pool_item_status(db, item, status="error", error=err_msg)
+            mark_pool_item_status(
+                db, item, status="error", error=err_msg,
+                meta_updates={"has_esp_tag_cookie": False, "esp_tag_message": err_msg},
+            )
             if notify_on_change and probe_res.get("auth_expired") and item.is_active:
                 handle_account_expired(
                     db,

@@ -469,9 +469,11 @@ def test_pick_preview_and_mappings_boundary_cases(
     b1, b2, b1_token = _setup_two_brands(db_session, login_user)
     b1_headers = {"Authorization": f"Bearer {b1_token}"}
 
-    grp_zero = CommentGroup(name="零可用组", package_type="crude", brand_id=b1.id)
-    grp_two = CommentGroup(name="两条组", package_type="crude", brand_id=b1.id)
-    grp_other = CommentGroup(name="跨品牌组", package_type="crude", brand_id=b2.id)
+    owner_id = db_session.scalar(select(User.id).where(User.username == "op_b1_chal_v2"))
+    assert owner_id is not None
+    grp_zero = CommentGroup(created_by=owner_id, name="零可用组", package_type="crude", brand_id=b1.id)
+    grp_two = CommentGroup(created_by=owner_id, name="两条组", package_type="crude", brand_id=b1.id)
+    grp_other = CommentGroup(created_by=owner_id, name="跨品牌组", package_type="crude", brand_id=b2.id)
     db_session.add_all([grp_zero, grp_two, grp_other])
     db_session.flush()
     db_session.add(

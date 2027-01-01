@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Sequence, Union
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 
@@ -53,11 +53,11 @@ def _extract_group_ids(raw_modes: object) -> list[int]:
 
 def upgrade() -> None:
     bind = op.get_bind()
-    inspector = sa.inspect(bind)
+    inspector = None if context.is_offline_mode() else sa.inspect(bind)
     dialect = bind.dialect.name
 
-    if inspector.has_table("auto_packaging_rules"):
-        cols = {c["name"] for c in inspector.get_columns("auto_packaging_rules")}
+    if inspector is None or inspector.has_table("auto_packaging_rules"):
+        cols = set() if inspector is None else {c["name"] for c in inspector.get_columns("auto_packaging_rules")}
         if "spu_id" not in cols:
             with op.batch_alter_table("auto_packaging_rules") as batch_op:
                 batch_op.add_column(sa.Column("spu_id", BIGINT_TYPE, nullable=True))
@@ -72,7 +72,27 @@ def upgrade() -> None:
                     )
 
         # Backfill spu_id on existing rules when referenced comment groups point to one SPU
-        if inspector.has_table("comment_groups"):
+        if inspector is None and dialect == "mysql":
+            # Offline scripts cannot fetch rows into Python. Expand both JSON shapes in SQL.
+            op.execute(sa.text("""
+                UPDATE auto_packaging_rules AS r
+                JOIN (
+                    SELECT a.id, MIN(g.spu_id) AS inferred
+                    FROM auto_packaging_rules AS a
+                    JOIN JSON_TABLE(a.modes_config, '$[*]' COLUMNS (
+                        direct_id BIGINT PATH '$.group_id' NULL ON ERROR,
+                        NESTED PATH '$.group_allocations[*]' COLUMNS (
+                            allocated_id BIGINT PATH '$.group_id' NULL ON ERROR
+                        )
+                    )) AS refs ON TRUE
+                    JOIN comment_groups AS g ON g.id IN (refs.direct_id, refs.allocated_id)
+                    WHERE g.spu_id IS NOT NULL
+                      AND (a.brand_id IS NULL OR g.brand_id IS NULL OR a.brand_id = g.brand_id)
+                    GROUP BY a.id HAVING COUNT(DISTINCT g.spu_id) = 1
+                ) AS matched ON r.id = matched.id
+                SET r.spu_id = matched.inferred WHERE r.spu_id IS NULL
+            """))
+        if inspector is not None and inspector.has_table("comment_groups"):
             rows = bind.execute(
                 sa.text(
                     "SELECT id, brand_id, modes_config FROM auto_packaging_rules WHERE spu_id IS NULL"

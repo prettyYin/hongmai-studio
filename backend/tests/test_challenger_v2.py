@@ -165,13 +165,20 @@ def test_alembic_upgrade_from_c1bc438d4d25_backfill_and_unique_constraints(
         )
         conn.commit()
 
-        # Duplicate (brand_id, package_type, name) in same brand must fail
-        with pytest.raises(sqlite3.IntegrityError):
-            cur.execute(
-                "INSERT INTO comment_groups (name, package_type, brand_id, created_at) VALUES ('共用分组名', 'crude', ?, ?)",
-                (first_brand_id, now),
-            )
-            conn.commit()
+        # The audit migration replaced the global unique constraint with an
+        # owner-scoped lookup index. API tests enforce active-name uniqueness.
+        idx = "ix_comment_groups_brand_type_creator_name"
+        columns = cur.execute(f"PRAGMA index_info({idx})").fetchall()
+        assert [row[2] for row in columns] == ["brand_id", "package_type", "created_by", "name"]
+        cur.execute(
+            "INSERT INTO comment_groups (name, package_type, brand_id, created_by, created_at) "
+            "VALUES ('共用分组名', 'crude', ?, 1234, ?)",
+            (first_brand_id, now),
+        )
+        assert cur.execute(
+            "SELECT COUNT(*) FROM comment_groups WHERE brand_id = ? AND name = '共用分组名' AND package_type = 'crude'",
+            (first_brand_id,),
+        ).fetchone()[0] == 2
         conn.rollback()
 
         with pytest.raises(sqlite3.IntegrityError):
@@ -284,6 +291,7 @@ def test_empty_brand_user_and_cross_brand_spu_live_image_probes(
         == 403
     )
     assert client.post("/api/v1/packaging/orders/sync", headers=op_none).json() == {
+        "background_queued": False,
         "polled": 0,
         "completed": 0,
         "updated": 0,

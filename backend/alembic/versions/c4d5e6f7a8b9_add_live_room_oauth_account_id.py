@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Sequence, Union
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 
@@ -25,18 +25,18 @@ def _bigint_type() -> sa.TypeEngine:
 
 def upgrade() -> None:
     bind = op.get_bind()
-    inspector = sa.inspect(bind)
-    if not inspector.has_table("live_rooms"):
+    inspector = None if context.is_offline_mode() else sa.inspect(bind)
+    if inspector is not None and not inspector.has_table("live_rooms"):
         return
 
-    cols = {c["name"] for c in inspector.get_columns("live_rooms")}
+    cols = set() if inspector is None else {c["name"] for c in inspector.get_columns("live_rooms")}
     if "oauth_account_id" not in cols:
         op.add_column(
             "live_rooms",
             sa.Column("oauth_account_id", _bigint_type(), nullable=True),
         )
 
-    indexes = {idx["name"] for idx in inspector.get_indexes("live_rooms")}
+    indexes = set() if inspector is None else {idx["name"] for idx in inspector.get_indexes("live_rooms")}
     if "ix_live_rooms_oauth_account_id" not in indexes:
         op.create_index(
             "ix_live_rooms_oauth_account_id",

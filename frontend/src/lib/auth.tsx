@@ -1,14 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { api, getStoredToken, setStoredToken } from "@/lib/api";
+import { api, apiRequest } from "@/lib/api";
 import { hasPermission, type PermCode } from "@/lib/permissions";
-import type { LoginResponse, UserProfile } from "@/types/api";
+import type { UserProfile } from "@/types/api";
 
 interface AuthContextValue {
   user: UserProfile | null;
   loading: boolean;
   isPureViewer: boolean;
   login: (username: string, password: string) => Promise<UserProfile>;
-  logout: () => void;
+  logout: () => Promise<void>;
   refreshMe: () => Promise<void>;
   refreshUser: () => Promise<void>;
   changePassword: (newPassword: string, oldPassword?: string) => Promise<UserProfile>;
@@ -26,17 +26,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
 
   const refreshMe = useCallback(async () => {
-    const token = getStoredToken();
-    if (!token) {
-      setUser(null);
-      setLoading(false);
-      return;
-    }
     try {
-      const me = await api.get<UserProfile>("/api/v1/auth/me");
+      const me = await api.get<UserProfile | null>("/api/v1/auth/session");
       setUser(me);
     } catch {
-      setStoredToken(null);
       setUser(null);
     } finally {
       setLoading(false);
@@ -57,19 +50,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const login = useCallback(async (username: string, password: string) => {
-    const res = await api.post<LoginResponse>("/api/v1/auth/login", { username, password });
-    setStoredToken(res.access_token);
-    if (res.user) {
-      setUser(res.user);
-      return res.user;
-    }
-    const me = await api.get<UserProfile>("/api/v1/auth/me");
+    const me = await api.post<UserProfile>("/api/v1/auth/session", { username, password });
     setUser(me);
     return me;
   }, []);
 
-  const logout = useCallback(() => {
-    setStoredToken(null);
+  const logout = useCallback(async () => {
+    await apiRequest<void>("/api/v1/auth/session", { method: "DELETE", keepalive: true });
     setUser(null);
   }, []);
 

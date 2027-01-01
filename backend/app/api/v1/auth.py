@@ -3,12 +3,13 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import (
+    _load_active_user_from_token,
     assert_not_pure_viewer,
     get_current_user,
     get_current_user_with_query_token,
@@ -17,6 +18,7 @@ from app.api.deps import (
     is_pure_viewer,
 )
 from app.config import settings
+from app.core.browser import clear_playback, cookie_name, set_session
 from app.core.rbac import (
     DEMO_BRAND_CODE,
     get_user_inherited_permissions,
@@ -158,6 +160,28 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
         expires_at=expires_at,
         user=build_user_profile(user),
     )
+
+
+@router.post("/session", response_model=UserProfile)
+def start_browser_session(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    result = login(payload, db)
+    set_session(response, request, result.access_token)
+    clear_playback(response, request)
+    return result.user
+
+
+@router.get("/session", response_model=UserProfile | None)
+def restore_browser_session(request: Request, db: Session = Depends(get_db)):
+    token = request.cookies.get(cookie_name())
+    if not token:
+        return None
+    return build_user_profile(_load_active_user_from_token(token, db))
+
+
+@router.delete("/session", status_code=204)
+def end_browser_session(request: Request, response: Response):
+    set_session(response, request, None)
+    clear_playback(response, request)
 
 
 @router.post("/change-password", response_model=UserProfile)

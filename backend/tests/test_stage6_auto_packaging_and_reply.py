@@ -683,25 +683,31 @@ def test_five_ux_fixes_spu_scoping_swap_concurrency_and_pending_rename(
     )
     db_session.add_all([mapping_comment, mapping_like])
 
+    owner_id = db_session.scalar(select(User.id).where(User.username == "operator_test"))
+    assert owner_id is not None
     grp_spu_a = CommentGroup(
+        created_by=owner_id,
         name="SPU-A分组",
         package_type="crude",
         brand_id=default_brand_id,
         spu_id=spu_a.id,
     )
     grp_spu_b = CommentGroup(
+        created_by=owner_id,
         name="SPU-B分组",
         package_type="crude",
         brand_id=default_brand_id,
         spu_id=spu_b.id,
     )
     grp_brand_gen = CommentGroup(
+        created_by=owner_id,
         name="品牌通用分组",
         package_type="crude",
         brand_id=default_brand_id,
         spu_id=None,
     )
     grp_global_gen = CommentGroup(
+        created_by=owner_id,
         name="全品牌通用分组",
         package_type="crude",
         brand_id=None,
@@ -2631,7 +2637,10 @@ def test_auto_packaging_rule_spu_binding_validation_and_material_backfill(
     grp_spu2 = CommentGroup(
         name="杠铃专属分组", package_type="crude", brand_id=default_brand_id, spu_id=spu2.id
     )
+    owner_id = db_session.scalar(select(User.id).where(User.username == "operator_test"))
+    assert owner_id is not None
     grp_brand = CommentGroup(
+        created_by=owner_id,
         name="品牌通用分组", package_type="crude", brand_id=default_brand_id, spu_id=None
     )
     goods_comment = YunyekaGoodsMapping(

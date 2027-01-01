@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { API_BASE, getStoredToken } from "@/lib/api";
+import { apiRequest } from "@/lib/api";
 
 export type AvatarSize = "xs" | "sm" | "md" | "lg" | "xl";
 
@@ -58,28 +58,31 @@ export function UserAvatar({
   size = "sm",
   className = "",
 }: UserAvatarProps) {
-  const [imgFailed, setImgFailed] = useState(false);
-
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   useEffect(() => {
-    setImgFailed(false);
+    setResolvedUrl(null);
+    if (!avatarUrl) return;
+    if (/^https:\/\//.test(avatarUrl)) {
+      setResolvedUrl(avatarUrl);
+      return;
+    }
+    if (!avatarUrl.startsWith("/api/v1/auth/avatars/")) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    void apiRequest<Blob>(avatarUrl, { binary: true, signal: controller.signal }).then(blob => {
+      if (controller.signal.aborted) return;
+      url = URL.createObjectURL(blob);
+      setResolvedUrl(url);
+    }).catch(() => {});
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
   }, [avatarUrl]);
 
   const avatarText = extractAvatarText(name);
   const paletteClass = pickAvatarPalette(name);
   const sizeClass = SIZE_CLASSES[size];
-
-  let resolvedUrl: string | null = null;
-  if (avatarUrl && !imgFailed) {
-    const token = getStoredToken();
-    const full = avatarUrl.startsWith("http")
-      ? avatarUrl
-      : `${API_BASE}${avatarUrl.startsWith("/") ? avatarUrl : `/${avatarUrl}`}`;
-    if (token) {
-      resolvedUrl = `${full}${full.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
-    } else {
-      resolvedUrl = full;
-    }
-  }
 
   return (
     <div
@@ -90,7 +93,7 @@ export function UserAvatar({
           src={resolvedUrl}
           alt={name || "用户头像"}
           className="w-full h-full object-cover"
-          onError={() => setImgFailed(true)}
+          onError={() => setResolvedUrl(null)}
         />
       ) : (
         <span>{avatarText}</span>

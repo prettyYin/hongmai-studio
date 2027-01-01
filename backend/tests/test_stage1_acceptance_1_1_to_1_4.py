@@ -928,6 +928,10 @@ def test_alembic_mysql8_offline_sql_v3_migration() -> None:
     assert "CENSTO" in sql_out and "CREATOR" in sql_out
     assert "UPDATE roles" in sql_out
     assert "operation_specialist" in sql_out
+    assert "fk_live_rooms_oauth_account_id" in sql_out
+    assert "fk_auto_packaging_rules_spu_id" in sql_out
+    assert "allowed_permissions = JSON_ARRAY()" in sql_out
+    assert "metric_filters = JSON_OBJECT()" in sql_out
 
 
 def test_concurrent_colliding_auto_pinyin_brand_creation(

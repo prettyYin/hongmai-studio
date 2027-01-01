@@ -50,8 +50,10 @@ def resolve_audit_action_label(
 
     mod = sub[0]
     if mod == "auth":
-        if sub == ["auth", "login"] and m == "POST":
+        if sub in (["auth", "login"], ["auth", "session"]) and m == "POST":
             return "登录系统"
+        if sub == ["auth", "session"] and m == "DELETE":
+            return "退出登录"
         if sub == ["auth", "change-password"] and m == "POST":
             return "修改登录密码"
         if sub == ["auth", "me"] and m == "PATCH":
@@ -553,7 +555,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
                 username = claims.get("username")
             except Exception:
                 pass
-        elif request.url.path == "/api/v1/auth/login" and isinstance(
+        elif request.url.path in ("/api/v1/auth/login", "/api/v1/auth/session") and isinstance(
             request_summary.get("body"), dict
         ):
             u = request_summary["body"].get("username")

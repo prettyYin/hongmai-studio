@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Sequence, Union
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 
@@ -25,8 +25,8 @@ def _bigint_type() -> sa.TypeEngine:
 
 def upgrade() -> None:
     bind = op.get_bind()
-    inspector = sa.inspect(bind)
-    if inspector.has_table("in_app_notification_reads"):
+    inspector = None if context.is_offline_mode() else sa.inspect(bind)
+    if inspector is not None and inspector.has_table("in_app_notification_reads"):
         return
 
     op.create_table(

@@ -505,8 +505,9 @@ def test_live_and_feishu_api_endpoints(
     assert check_resp.status_code == 200
     assert check_resp.json()["current_status"] == "live"
 
-    logs_resp = client.get(f"/api/v1/live/rooms/{room_id}/logs", headers=viewer_headers)
-    assert logs_resp.status_code == 200
+    logs_url = f"/api/v1/live/rooms/{room_id}/logs"
+    assert client.get(logs_url, headers=viewer_headers).status_code == 403
+    assert client.get(logs_url, headers=operator_headers).status_code == 200
 
 
 def test_feishu_card_contract_direct() -> None:

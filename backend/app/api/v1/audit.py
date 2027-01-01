@@ -43,7 +43,7 @@ def _resolve_operator_role_name(user: User | None) -> str:
 def _build_action_filter(raw_action: str):
     act = raw_action.strip()
     if act == "login":
-        return AuditLog.path == "/api/v1/auth/login"
+        return (AuditLog.method == "POST") & AuditLog.path.in_(("/api/v1/auth/login", "/api/v1/auth/session"))
     if act == "change_password":
         return AuditLog.path == "/api/v1/auth/change-password"
     if act == "create":
@@ -205,7 +205,7 @@ def list_audit_logs(
             actor_label = display_name
         else:
             actor_label = f"{operator_role}{actor_name}"
-        if row.path in ("/api/v1/auth/login", "/api/v1/auth/change-password"):
+        if row.path in ("/api/v1/auth/login", "/api/v1/auth/session", "/api/v1/auth/change-password"):
             target_name = None
         else:
             target_name = extract_audit_target_name(row.request_summary, row.response_summary)

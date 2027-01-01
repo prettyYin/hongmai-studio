@@ -123,10 +123,14 @@ export function UserProfileMenu({ compact = false }: { compact?: boolean }) {
     setPwdOpen(true);
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     setMenuOpen(false);
-    logout();
-    navigate("/login", { replace: true });
+    try {
+      await logout();
+      navigate("/login", { replace: true });
+    } catch {
+      showToast("退出未完成，请检查网络后重试", "error");
+    }
   };
 
   const handleSaveDisplayName = async (e: React.FormEvent) => {

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.crypto import encrypt_json
+from app.database import get_active
 from app.models.auth import Brand
 from app.models.base import utcnow_naive
 from app.models.packaging import CommentGroup, CommentItem, Material, YunyekaGoodsMapping
@@ -84,7 +85,10 @@ def test_sandbase_pool_failover_and_clear(
     del_r = client.delete(f"/api/v1/system/credential-pool/{id1}", headers=super_admin_headers)
     assert del_r.status_code == 200
     db_session.expire_all()
-    assert db_session.get(CredentialPoolItem, id1) is None
+    deleted_row = db_session.get(CredentialPoolItem, id1)
+    assert deleted_row is not None and deleted_row.deleted_at is not None
+    assert deleted_row.deleted_by is not None
+    assert get_active(db_session, CredentialPoolItem, id1) is None
 
 
 def test_haichuang_pool_balance_failover_and_order_binding(
@@ -334,7 +338,10 @@ def test_kuaishou_multi_account_oauth_approval_sync_and_auto_refresh(
     )
     assert del_acc_r.status_code == 200
     db_session.expire_all()
-    assert db_session.get(KuaishouOAuthAccount, acc_id) is None
+    deleted_row = db_session.get(KuaishouOAuthAccount, acc_id)
+    assert deleted_row is not None and deleted_row.deleted_at is not None
+    assert deleted_row.deleted_by is not None
+    assert get_active(db_session, KuaishouOAuthAccount, acc_id) is None
 
 
 def test_web_pool_auto_detect_username_on_test(

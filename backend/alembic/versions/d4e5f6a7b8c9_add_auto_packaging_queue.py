@@ -7,7 +7,7 @@ Create Date: 2026-12-17 02:35:00.000000
 
 from typing import Sequence, Union
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 
@@ -21,8 +21,8 @@ BIGINT_TYPE = sa.BigInteger().with_variant(sa.Integer(), "sqlite")
 
 def upgrade() -> None:
     bind = op.get_bind()
-    inspector = sa.inspect(bind)
-    if not inspector.has_table("auto_packaging_queue_items"):
+    inspector = None if context.is_offline_mode() else sa.inspect(bind)
+    if inspector is None or not inspector.has_table("auto_packaging_queue_items"):
         op.create_table(
             "auto_packaging_queue_items",
             sa.Column("id", BIGINT_TYPE, autoincrement=True, nullable=False),

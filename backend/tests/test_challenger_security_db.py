@@ -403,6 +403,9 @@ def test_config_dev_persistence_and_prod_env_file_guard(
     assert s2.JWT_SECRET_KEY == s1.JWT_SECRET_KEY
 
     # Production mode specified in .env without FERNET_KEY must raise RuntimeError
+    # A production URL must pass the database-format check before secret validation.
+    # Settings validation never opens a connection.
+    monkeypatch.setenv("DATABASE_URL", "mysql+pymysql://qa@offline.invalid/qa_only")
     prod_repo = tmp_path / "prod_repo"
     prod_backend = prod_repo / "backend"
     prod_backend.mkdir(parents=True)

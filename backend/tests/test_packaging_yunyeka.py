@@ -206,7 +206,9 @@ def test_comment_library_crude_import_and_refined_image_upload(
     assert filename and filename.endswith(".png")
 
     # Serve uploaded image safely
-    img_resp = client.get(f"/api/v1/comments/images/{filename}", headers=viewer_headers)
+    image_url = f"/api/v1/comments/images/{filename}"
+    assert client.get(image_url, headers=viewer_headers).status_code == 403
+    img_resp = client.get(image_url, headers=operator_headers)
     assert img_resp.status_code == 200
     assert img_resp.content == png_bytes
 

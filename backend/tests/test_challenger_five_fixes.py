@@ -92,7 +92,7 @@ def test_alembic_c9d0_to_e1f2_downgrade_and_reupgrade_fresh_db(
     run_alembic("upgrade", "head")
     run_alembic("check")
     out_head = run_alembic("current")
-    assert "f8a9b0c1d2e3" in out_head
+    assert "(head)" in out_head
 
 
 def test_alembic_upgrade_from_d0e1_like_db_cleans_comment_style_and_preserves_data(
@@ -185,14 +185,20 @@ def test_alembic_upgrade_from_d0e1_like_db_cleans_comment_style_and_preserves_da
         )
         conn.commit()
 
-        # Duplicate (brand_id, package_type, name) fails
-        with pytest.raises(sqlite3.IntegrityError):
-            cur.execute(
-                "INSERT INTO comment_groups (name, package_type, brand_id, created_at) "
-                "VALUES ('留存组', 'crude', ?, ?)",
-                (brand_id, now),
-            )
-            conn.commit()
+        # The audit migration replaced the global unique constraint with an
+        # owner-scoped lookup index. API tests enforce active-name uniqueness.
+        idx = "ix_comment_groups_brand_type_creator_name"
+        columns = cur.execute(f"PRAGMA index_info({idx})").fetchall()
+        assert [row[2] for row in columns] == ["brand_id", "package_type", "created_by", "name"]
+        cur.execute(
+            "INSERT INTO comment_groups (name, package_type, brand_id, created_by, created_at) "
+            "VALUES ('留存组', 'crude', ?, 1234, ?)",
+            (brand_id, now),
+        )
+        assert cur.execute(
+            "SELECT COUNT(*) FROM comment_groups WHERE brand_id = ? AND name = '留存组' AND package_type = 'crude'",
+            (brand_id,),
+        ).fetchone()[0] == 2
         conn.rollback()
     finally:
         conn.close()

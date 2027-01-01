@@ -491,6 +491,13 @@ def test_preview_and_batch_sync_and_delete_full_flow(
         params={"creator_account_id": acc.id, "result_status": "success"},
     )
     assert logs_resp.status_code == 200
+    assert logs_resp.json()["total"] == 0
+    assert logs_resp.json()["items"] == []
+    logs_resp = client.get(
+        "/api/v1/visibility/logs", headers=operator_headers,
+        params={"creator_account_id": acc.id, "result_status": "success"},
+    )
+    assert logs_resp.status_code == 200
     assert logs_resp.json()["total"] == 2
     actions = {item["action"] for item in logs_resp.json()["items"]}
     assert actions == {"sync_and_delete", "delete_only"}

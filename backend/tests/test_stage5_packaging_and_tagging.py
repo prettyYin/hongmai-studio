@@ -39,6 +39,7 @@ def test_extract_cookie_value_and_pool_item_esp_check(db_session: Session) -> No
             "cookies": [
                 {"name": "kuaishou.ad.dsp_st", "value": "dsp1"},
                 {"name": "kuaishou.ad.esp_ph", "value": "esp_ph_ok"},
+                {"name": "kuaishou.ad.esp_st", "value": "esp_st_ok"},
             ]
         },
     )
@@ -60,14 +61,9 @@ def test_extract_cookie_value_and_pool_item_esp_check(db_session: Session) -> No
     assert tested_ok.last_error is None
 
     assert tested_missing.meta.get("has_esp_tag_cookie") is False
-    assert (
-        tested_missing.meta.get("esp_tag_message")
-        == "缺少磁力金牛(niu.e.kuaishou.com)登录态，请重新扫码以启用自动打标"
-    )
-    assert (
-        tested_missing.last_error
-        == "缺少磁力金牛(niu.e.kuaishou.com)登录态，请重新扫码以启用自动打标"
-    )
+    assert tested_missing.status == "error"
+    assert "缺少磁力金牛" in tested_missing.last_error
+    assert tested_missing.meta["esp_tag_message"] == tested_missing.last_error
 
 
 def test_esp_web_add_tag_success_and_tag_merge(db_session: Session, default_brand_id: int) -> None:
@@ -274,7 +270,10 @@ def test_r1_comment_style_removed_and_single_group_ordering(
     )
 
     # 3. Single-group import, pick-preview, and order creation without comment_style
+    owner_id = db_session.scalar(select(User.id).where(User.username == "operator_test"))
+    assert owner_id is not None
     grp = CommentGroup(
+        created_by=owner_id,
         name="单组文评测试",
         package_type="crude",
         brand_id=default_brand_id,
@@ -360,11 +359,11 @@ def test_r1_comment_style_removed_and_single_group_ordering(
 def test_r2_comment_group_name_uniqueness_by_package_type(
     client: TestClient,
     db_session: Session,
+    operator_headers: dict[str, str],
     super_admin_headers: dict[str, str],
     default_brand_id: int,
 ) -> None:
     from sqlalchemy import select
-    from sqlalchemy.exc import IntegrityError
     from app.models.auth import Brand, User
 
     other_brand = db_session.scalar(select(Brand).where(Brand.id != default_brand_id))
@@ -444,13 +443,11 @@ def test_r2_comment_group_name_uniqueness_by_package_type(
     assert p_dup.status_code == 409
     assert p_dup.json()["detail"] == "该品牌下同类型评论分组名称已存在"
 
-    # 5. DB-level unique constraint check
-    db_session.add(
-        CommentGroup(name="同名测试组", package_type="crude", brand_id=default_brand_id)
-    )
-    with pytest.raises(IntegrityError):
-        db_session.commit()
-    db_session.rollback()
+    # An independently owned group may reuse the name. The same owner still gets 409.
+    data = {"name": "同名测试组", "package_type": "crude", "brand_id": default_brand_id}
+    another = client.post("/api/v1/comments/groups", headers=operator_headers, json=data)
+    assert another.status_code == 201, another.text
+    assert client.post("/api/v1/comments/groups", headers=operator_headers, json=data).status_code == 409
 
 
 # ---------------------------------------------------------------------------
@@ -612,7 +609,7 @@ def test_v2_alembic_e1f2_to_f2a3_backfill_downgrade_reupgrade_and_check(
 
     run_alembic("upgrade", "head")
     run_alembic("check")
-    assert "f8a9b0c1d2e3" in run_alembic("current")
+    assert "(head)" in run_alembic("current")
 
 
 def test_v2_yunyeka_mappings_display_name_kinds_requires_comments_edit_and_delete(
@@ -842,8 +839,10 @@ def test_v2_multi_group_pick_preview_shortages_replace_and_active_counts(
     operator_headers: dict[str, str],
     default_brand_id: int,
 ) -> None:
-    grp_a = CommentGroup(name="好评种草组", package_type="crude", brand_id=default_brand_id)
-    grp_b = CommentGroup(name="功效问答组", package_type="crude", brand_id=default_brand_id)
+    owner_id = db_session.scalar(select(User.id).where(User.username == "operator_test"))
+    assert owner_id is not None
+    grp_a = CommentGroup(created_by=owner_id, name="好评种草组", package_type="crude", brand_id=default_brand_id)
+    grp_b = CommentGroup(created_by=owner_id, name="功效问答组", package_type="crude", brand_id=default_brand_id)
     mat = Material(
         photo_id="p_multi_pick_01",
         photo_name="多组抽评测试素材",
@@ -1233,7 +1232,7 @@ def test_v2_quantity_only_combo_batch_and_sync_tagging(
         return httpx.Response(404)
 
     with httpx.Client(transport=httpx.MockTransport(esp_tag_handler)) as hc:
-        sync_res = sync_yunyeka_orders(db_session, http_client=hc, force=True)
+        sync_res = sync_yunyeka_orders(db_session, order_ids=[like_row.id], http_client=hc, force=True)
 
     assert sync_res["completed"] == 1
     db_session.expire_all()
@@ -1574,8 +1573,10 @@ def test_v2_reply_content_crud_and_immutable_comments_snapshot(
 ) -> None:
     from app.models.packaging import YunyekaGoodsMapping
 
-    grp_crude = CommentGroup(name="原始文评组", package_type="crude", brand_id=default_brand_id)
-    grp_refined = CommentGroup(name="原始图评组", package_type="refined", brand_id=default_brand_id)
+    owner_id = db_session.scalar(select(User.id).where(User.username == "operator_test"))
+    assert owner_id is not None
+    grp_crude = CommentGroup(created_by=owner_id, name="原始文评组", package_type="crude", brand_id=default_brand_id)
+    grp_refined = CommentGroup(created_by=owner_id, name="原始图评组", package_type="refined", brand_id=default_brand_id)
     mat = Material(
         photo_id="p_reply_snap_01",
         photo_name="回复快照测试素材",
@@ -2102,8 +2103,10 @@ def test_batch_pick_preview_and_per_material_selected_order_submit(
 ) -> None:
     from app.models.packaging import YunyekaGoodsMapping
 
-    grp1 = CommentGroup(name="批量抽评组A", package_type="crude", brand_id=default_brand_id)
-    grp2 = CommentGroup(name="批量抽评组B", package_type="crude", brand_id=default_brand_id)
+    owner_id = db_session.scalar(select(User.id).where(User.username == "operator_test"))
+    assert owner_id is not None
+    grp1 = CommentGroup(created_by=owner_id, name="批量抽评组A", package_type="crude", brand_id=default_brand_id)
+    grp2 = CommentGroup(created_by=owner_id, name="批量抽评组B", package_type="crude", brand_id=default_brand_id)
     mat1 = Material(
         photo_id="p_batch_prev_1",
         photo_name="批量抽评素材1",

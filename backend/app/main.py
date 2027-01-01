@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
@@ -11,6 +12,7 @@ from app.api.deps import get_db
 from app.api.v1 import api_v1_router
 from app.config import settings
 from app.core.audit import AuditMiddleware
+from app.core.browser import SESSION_PATH, clear_playback, cookie_name, protect_response, set_session, trusted_browser
 from app.core.scheduler import get_scheduler_status, scheduler, shutdown_scheduler, start_scheduler
 from app.core.security import maybe_refresh_access_token
 from app.database import engine
@@ -124,23 +126,40 @@ app.add_middleware(AuditMiddleware)
 
 @app.middleware("http")
 async def sliding_jwt_refresh_middleware(request: Request, call_next):
-    response = await call_next(request)
-    path = request.url.path or ""
-    if path.startswith("/api/v1/") and "cache-control" not in response.headers:
+    path = request.url.path
+    is_api = path.startswith("/api/v1/")
+    session_endpoint = path.rstrip("/") == SESSION_PATH
+    web = is_api and request.headers.get("x-hongmai-web") == "1"
+    if (web or session_endpoint) and request.method != "OPTIONS" and not trusted_browser(request):
+        response = JSONResponse({"detail": "Untrusted browser request"}, status_code=403)
         response.headers["Cache-Control"] = "no-store"
-    if (
-        response.status_code < 400
-        and path.startswith("/api/v1/")
-        and not path.startswith("/api/v1/auth/login")
-    ):
-        auth = request.headers.get("authorization") or ""
-        if auth.lower().startswith("bearer "):
-            raw_token = auth[7:].strip()
-            if raw_token:
-                refreshed = maybe_refresh_access_token(raw_token)
-                if refreshed:
-                    response.headers["X-Refreshed-Token"] = refreshed
+        protect_response(response, path)
+        return response
+
+    # Make the same authenticated identity visible to the existing audit and auth layers.
+    auth = request.headers.get("authorization", "")
+    browser_token = request.cookies.get(cookie_name()) if web and not auth else None
+    if browser_token and not (session_endpoint and request.method == "POST"):
+        auth = f"Bearer {browser_token}"
+        request.scope["headers"] = [*request.scope["headers"], (b"authorization", auth.encode("latin-1"))]
+    response = await call_next(request)
+    protect_response(response, path)
+    if is_api:
+        response.headers.setdefault("Cache-Control", "no-store")
+    if session_endpoint and request.method == "GET" and browser_token and response.status_code == 401:
+        set_session(response, request, None)
+        clear_playback(response, request)
+    if session_endpoint and request.method != "GET":
+        return response
+    if response.status_code < 400 and is_api and path != "/api/v1/auth/login" and auth.lower().startswith("bearer "):
+        refreshed = maybe_refresh_access_token(auth[7:].strip())
+        if refreshed:
+            if browser_token:
+                set_session(response, request, refreshed)
+            else:
+                response.headers["X-Refreshed-Token"] = refreshed
     return response
+
 
 app.include_router(api_v1_router)
 
