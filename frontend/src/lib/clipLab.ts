@@ -1,4 +1,4 @@
-import { api, apiRequest } from "@/lib/api";
+import { api, API_BASE, ApiError, apiRequest } from "@/lib/api";
 import type { V1Summary } from "@/lib/clipFramework";
 import type { PaginatedResponse } from "@/types/api";
 
@@ -268,10 +268,92 @@ export const clipApi = {
       filename: file.name, size_bytes: file.size,
     }),
   progress: (id: number) => api.get<UploadProgress>(`${path}/uploads/${id}`),
-  uploadPart(id: number, n: number, blob: Blob) {
-    const body = new FormData();
-    body.append("file", blob, "part");
-    return apiRequest(`${path}/uploads/${id}/parts/${n}`, { method: "PUT", body, isFormData: true });
+  uploadPart(
+    id: number,
+    n: number,
+    blob: Blob,
+    onProgress?: (loaded: number) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      const xhr = new XMLHttpRequest();
+      const url = `${API_BASE}${path}/uploads/${id}/parts/${n}`;
+      xhr.open("PUT", url, true);
+      xhr.withCredentials = true;
+      xhr.timeout = 120_000;
+      xhr.setRequestHeader("X-HongMai-Web", "1");
+
+      const cleanup = () => {
+        if (signal) signal.removeEventListener("abort", handleAbort);
+      };
+      const handleAbort = () => {
+        xhr.abort();
+      };
+      if (signal) signal.addEventListener("abort", handleAbort, { once: true });
+
+      xhr.upload.onprogress = (e) => {
+        if (onProgress && e.loaded > 0) {
+          onProgress(Math.min(e.loaded, blob.size));
+        }
+      };
+      xhr.onload = () => {
+        cleanup();
+        if (xhr.status === 401) {
+          window.dispatchEvent(new CustomEvent("auth:unauthorized"));
+        }
+        const contentType = xhr.getResponseHeader("content-type") || "";
+        let data: unknown = null;
+        if (contentType.includes("application/json")) {
+          try {
+            data = JSON.parse(xhr.responseText || "null");
+          } catch {
+            data = null;
+          }
+        } else if (xhr.responseText) {
+          data = { detail: xhr.responseText };
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve();
+          return;
+        }
+        const errObj = data as { detail?: unknown; message?: string } | null;
+        let msg = `请求失败 (${xhr.status})`;
+        if (errObj) {
+          if (typeof errObj.detail === "string") {
+            msg = errObj.detail;
+          } else if (Array.isArray(errObj.detail)) {
+            msg = errObj.detail
+              .map((d: unknown) =>
+                typeof d === "object" && d && "msg" in d ? String((d as { msg: string }).msg) : JSON.stringify(d)
+              )
+              .join("; ");
+          } else if (typeof errObj.message === "string") {
+            msg = errObj.message;
+          }
+        }
+        reject(new ApiError(xhr.status, msg, data));
+      };
+      xhr.onerror = () => {
+        cleanup();
+        reject(new Error("网络连接中断，分片上传失败"));
+      };
+      xhr.ontimeout = () => {
+        cleanup();
+        reject(new Error("分片上传超时，请重试"));
+      };
+      xhr.onabort = () => {
+        cleanup();
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+
+      const body = new FormData();
+      body.append("file", blob, "part");
+      xhr.send(body);
+    });
   },
   complete: (id: number) => api.post<ImportResult>(`${path}/uploads/${id}/complete`),
 };

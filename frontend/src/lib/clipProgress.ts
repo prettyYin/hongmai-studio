@@ -132,3 +132,52 @@ export function uploadResult(destination: "benchmark" | "material", items: Uploa
   const durationMs = duplicates ? 8000 : undefined;
   return { message, type, failed, durationMs } as const;
 }
+
+export function formatUploadSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "";
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  if (bytesPerSec < 1024 ** 2) return `${Math.round(bytesPerSec / 1024)} KB/s`;
+  return `${(bytesPerSec / 1024 ** 2).toFixed(1)} MB/s`;
+}
+
+export function isRetryableUploadError(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === "AbortError") return false;
+  if (error && typeof error === "object" && "status" in error && typeof (error as { status: unknown }).status === "number") {
+    const status = (error as { status: number }).status;
+    return status === 408 || status === 429 || status >= 500;
+  }
+  return true;
+}
+
+export async function runChunkPool(
+  indices: number[],
+  concurrency: number,
+  worker: (index: number) => Promise<void>,
+  isCancelled?: () => boolean,
+): Promise<void> {
+  if (!indices.length) return;
+  const limit = Math.max(1, Math.min(concurrency, indices.length));
+  let cursor = 0;
+  let firstError: unknown;
+  let failed = false;
+
+  async function runOne() {
+    while (true) {
+      if (failed || isCancelled?.()) return;
+      const pos = cursor++;
+      if (pos >= indices.length) return;
+      try {
+        await worker(indices[pos]);
+      } catch (err) {
+        if (!failed) {
+          failed = true;
+          firstError = err;
+        }
+        return;
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runOne()));
+  if (failed) throw firstError;
+}

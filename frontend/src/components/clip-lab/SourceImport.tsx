@@ -5,7 +5,7 @@ import { Modal, ModalActions, ModalButton } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
 import { useClipUploads, type Batch } from "@/components/ClipUploadQueue";
 import type { BrandTreeItem } from "@/types/api";
-import { uploadPercent, uploadResult } from "@/lib/clipProgress";
+import { formatUploadSpeed, uploadPercent, uploadResult } from "@/lib/clipProgress";
 import { ProgressBar } from "./ClipProgress";
 
 export function formatBytes(bytes: number) {
@@ -47,6 +47,7 @@ function BatchProgress({ batch, uploading, onFilter }: { batch: Batch; uploading
   const errors = batch.items.filter(item => item.state === "error").length;
   const visible = expanded ?? errors > 0;
   const percent = uploadPercent(batch.items);
+  const speed = uploading && batch.speedBytesPerSec ? formatUploadSpeed(batch.speedBytesPerSec) : "";
   const total = batch.items.filter(item => item.state !== "cancelled").length;
   return <section className="glass-panel rounded-2xl overflow-hidden">
     <div className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
@@ -54,6 +55,7 @@ function BatchProgress({ batch, uploading, onFilter }: { batch: Batch; uploading
         <FolderUp size={17} className="theme-text-accent" />
         {batch.product} {uploading ? <>
           上传中 <span className="theme-text-accent tabular-nums">{percent}%</span>
+          {speed && <span className="theme-text-muted tabular-nums">{speed}</span>}
           <span className="theme-text-muted tabular-nums">{resolved.length} / {total} 条</span>
           {errors > 0 && <span className="text-[var(--badge-rose-text)]">{errors} 条失败</span>}
         </> : <span role="status" className="text-[var(--tone-rose-text)]">{uploadResult(batch.destination, batch.items).message}</span>}

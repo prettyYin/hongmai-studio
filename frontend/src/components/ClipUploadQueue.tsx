@@ -1,8 +1,13 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { clipApi } from "@/lib/clipLab";
-import { uploadResult } from "@/lib/clipProgress";
+import { isRetryableUploadError, runChunkPool, uploadResult } from "@/lib/clipProgress";
 import { ApiError } from "@/lib/api";
 import { useToast } from "@/components/Toast";
+
+const UPLOAD_CONCURRENCY = 3;
+const RETRY_DELAYS_MS = [500, 1500, 3000];
+const PROGRESS_THROTTLE_MS = 150;
+const SPEED_WINDOW_MS = 3000;
 
 interface Item {
   file: File;
@@ -22,6 +27,7 @@ export interface Batch {
   product: string;
   spuId: number;
   brandId: number;
+  speedBytesPerSec?: number;
   items: Item[];
 }
 
@@ -42,15 +48,39 @@ export function useClipUploads() {
   return queue;
 }
 
+function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 // Keep the queue mounted across navigation to the frame review page.
 export function ClipUploadQueue({ children }: { children: ReactNode }) {
   const [batch, setBatch] = useState<Batch | null>(null);
   const [failures, setFailures] = useState<Batch[]>([]);
   const busy = !!batch;
   const active = useRef<Batch | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const { showToast } = useToast();
 
-  useEffect(() => () => { active.current = null; }, []);
+  useEffect(() => () => {
+    active.current = null;
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
   useEffect(() => {
     if (!busy) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -70,7 +100,10 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
         const item = value.items.find(x => x.state === "pending");
         if (!item) break;
         item.state = "running";
+        value.speedBytesPerSec = undefined;
         render(value);
+        const controller = new AbortController();
+        abortRef.current = controller;
         try {
           const upload = item.uploadId
             ? await clipApi.progress(item.uploadId)
@@ -79,18 +112,82 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
           const received = new Set(upload.received);
           const count = Math.ceil(item.file.size / upload.chunk_size);
           const partSize = (n: number) => Math.min(upload.chunk_size, item.file.size - n * upload.chunk_size);
-          item.uploaded = [...received].reduce((total, n) => total + partSize(n), 0);
+          let completedBytes = [...received].reduce((total, n) => total + partSize(n), 0);
+          item.uploaded = completedBytes;
           render(value);
-          for (let n = 0; n < count; n++) {
+
+          const inFlight = new Map<number, number>();
+          const samples: { t: number; bytes: number }[] = [{ t: Date.now(), bytes: completedBytes }];
+          let lastRender = 0;
+
+          const syncProgress = (force = false) => {
             if (active.current !== value) return;
-            if (!received.has(n)) {
-              const start = n * upload.chunk_size;
-              await clipApi.uploadPart(upload.upload_id, n, item.file.slice(start, start + upload.chunk_size));
-              item.uploaded += partSize(n);
-              render(value);
+            const now = Date.now();
+            if (!force && now - lastRender < PROGRESS_THROTTLE_MS) return;
+            lastRender = now;
+            let inFlightTotal = 0;
+            for (const loaded of inFlight.values()) inFlightTotal += loaded;
+            const currentBytes = Math.min(item.file.size, completedBytes + inFlightTotal);
+            item.uploaded = currentBytes;
+
+            samples.push({ t: now, bytes: currentBytes });
+            const cutoff = now - SPEED_WINDOW_MS;
+            while (samples.length > 2 && samples[0].t < cutoff) samples.shift();
+            const first = samples[0];
+            const elapsedMs = now - first.t;
+            if (elapsedMs >= 400 && currentBytes >= first.bytes) {
+              value.speedBytesPerSec = ((currentBytes - first.bytes) * 1000) / elapsedMs;
             }
+            render(value);
+          };
+
+          const missing: number[] = [];
+          for (let n = 0; n < count; n++) {
+            if (!received.has(n)) missing.push(n);
           }
+
+          await runChunkPool(
+            missing,
+            UPLOAD_CONCURRENCY,
+            async (n) => {
+              const start = n * upload.chunk_size;
+              const blob = item.file.slice(start, start + upload.chunk_size);
+              for (let attempt = 0; ; attempt++) {
+                if (active.current !== value) return;
+                inFlight.set(n, 0);
+                try {
+                  await clipApi.uploadPart(
+                    upload.upload_id,
+                    n,
+                    blob,
+                    (loaded) => {
+                      inFlight.set(n, loaded);
+                      syncProgress();
+                    },
+                    controller.signal,
+                  );
+                  inFlight.delete(n);
+                  completedBytes += partSize(n);
+                  syncProgress(true);
+                  return;
+                } catch (err) {
+                  inFlight.delete(n);
+                  syncProgress();
+                  if (active.current !== value) return;
+                  if (attempt < RETRY_DELAYS_MS.length && isRetryableUploadError(err)) {
+                    await waitAbortable(RETRY_DELAYS_MS[attempt], controller.signal);
+                    continue;
+                  }
+                  throw err;
+                }
+              }
+            },
+            () => active.current !== value,
+          );
+
           if (active.current !== value) return;
+          value.speedBytesPerSec = undefined;
+          render(value);
           const result = await clipApi.complete(upload.upload_id);
           item.state = result.duplicate ? "duplicate" : "done";
           if (result.duplicate) {
@@ -99,11 +196,17 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
             item.existingCreatedAt = result.existing_created_at ?? null;
           }
         } catch (error) {
+          if (active.current !== value) return;
           if (error instanceof ApiError && [404, 410].includes(error.status)) item.uploadId = undefined;
           item.error = error instanceof Error ? error.message : "上传失败";
           item.state = "error";
+        } finally {
+          if (abortRef.current === controller) abortRef.current = null;
         }
-        if (active.current === value) render(value);
+        if (active.current === value) {
+          value.speedBytesPerSec = undefined;
+          render(value);
+        }
       }
       if (active.current === value) {
         const result = uploadResult(value.destination, value.items);
@@ -117,6 +220,7 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
       }
     } finally {
       active.current = null;
+      abortRef.current = null;
       setBatch(null);
     }
   }

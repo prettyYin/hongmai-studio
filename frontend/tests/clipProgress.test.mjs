@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cleanStep, importProgress, outputBanner, outputProgress, scriptStep, uploadPercent, uploadResult } from "../src/lib/clipProgress.ts";
+import {
+  cleanStep, formatUploadSpeed, importProgress, isRetryableUploadError, outputBanner, outputProgress,
+  runChunkPool, scriptStep, uploadPercent, uploadResult,
+} from "../src/lib/clipProgress.ts";
 
 test("script and subtitle removal use worker milestones, including a resumed removal", () => {
   assert.deepEqual([0, 29, 30, 59, 60, 94].map(scriptStep), [0, 0, 1, 1, 2, 2]);
@@ -77,4 +80,49 @@ test("older library responses count published videos separately from cutting, re
     { stage: "analysis", status: "failed" },
     { stage: "catalog", status: "ready" },
   ]), { active: 3, completed: 1, failed: 2 });
+});
+
+test("formatUploadSpeed formats B/s, KB/s, MB/s and ignores non-positive values", () => {
+  assert.equal(formatUploadSpeed(0), "");
+  assert.equal(formatUploadSpeed(-100), "");
+  assert.equal(formatUploadSpeed(Number.NaN), "");
+  assert.equal(formatUploadSpeed(512), "512 B/s");
+  assert.equal(formatUploadSpeed(368 * 1024), "368 KB/s");
+  assert.equal(formatUploadSpeed(2.35 * 1024 * 1024), "2.4 MB/s");
+});
+
+test("isRetryableUploadError retries transient errors and skips aborts and permanent 4xx", () => {
+  assert.equal(isRetryableUploadError(new DOMException("Aborted", "AbortError")), false);
+  assert.equal(isRetryableUploadError(new Error("network drop")), true);
+  assert.equal(isRetryableUploadError({ status: 400 }), false);
+  assert.equal(isRetryableUploadError({ status: 401 }), false);
+  assert.equal(isRetryableUploadError({ status: 404 }), false);
+  assert.equal(isRetryableUploadError({ status: 409 }), false);
+  assert.equal(isRetryableUploadError({ status: 408 }), true);
+  assert.equal(isRetryableUploadError({ status: 429 }), true);
+  assert.equal(isRetryableUploadError({ status: 500 }), true);
+  assert.equal(isRetryableUploadError({ status: 502 }), true);
+});
+
+test("runChunkPool bounds concurrency and stops scheduling after failure", async () => {
+  let active = 0;
+  let maxActive = 0;
+  const done = [];
+  await runChunkPool([0, 1, 2, 3, 4, 5, 6], 3, async (i) => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise(r => setTimeout(r, 8));
+    done.push(i);
+    active--;
+  });
+  assert.ok(maxActive <= 3 && maxActive >= 2);
+  assert.deepEqual(done.sort((a, b) => a - b), [0, 1, 2, 3, 4, 5, 6]);
+
+  const started = [];
+  await assert.rejects(() => runChunkPool([0, 1, 2, 3, 4, 5], 2, async (i) => {
+    started.push(i);
+    await new Promise(r => setTimeout(r, 5));
+    if (i === 1) throw new Error("boom");
+  }), /boom/);
+  assert.ok(started.length < 6);
 });
