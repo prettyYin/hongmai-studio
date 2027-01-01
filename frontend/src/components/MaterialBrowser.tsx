@@ -33,13 +33,14 @@ function Packaging({ item }: { item: MaterialRecord }) {
     已包装: "text-[var(--tone-emerald-text)]",
     下单异常: "text-[var(--tone-rose-text)]",
   };
-  return <span className={color[state]}>{state}</span>;
+  return <span className={`hm-pkg-col ${color[state]}`}>{state}</span>;
 }
 
 export function MaterialBrowser({ rows, selected, all, onToggle, onAll, onDetails, onPlay, onCopy, onCopyId, onRefresh, onPackage }: Props) {
   const [focusId, setFocusId] = useState<number | null>(null);
   const item = rows.find(m => m.id === focusId) ?? rows[0];
   const name = (m: MaterialRecord) => m.photo_name || m.photo_id;
+  const brand = (m: MaterialRecord) => m.brand_name || "未关联品牌";
   const product = (m: MaterialRecord) => m.spu_name || "未关联商品";
   const focus = (m: MaterialRecord) => {
     setFocusId(m.id);
@@ -52,7 +53,7 @@ export function MaterialBrowser({ rows, selected, all, onToggle, onAll, onDetail
         <label><input type="checkbox" aria-label="全选本页" checked={all}
           ref={el => { if (el) el.indeterminate = !all && rows.some(m => selected.has(m.photo_id)); }}
           onChange={onAll} /><span>全选本页</span></label>
-        <span>素材 ID</span><span>素材名称</span><span>商品</span><span>包装状态</span><span>导入时间</span>
+        <span>素材 ID</span><span>素材名称</span><span>品牌</span><span>商品</span><span>包装状态</span><span>导入时间</span>
       </div>
       {rows.map(m => <div className="hm-record" key={m.id} data-current={item.id === m.id}
         data-selected={selected.has(m.photo_id)}>
@@ -68,7 +69,10 @@ export function MaterialBrowser({ rows, selected, all, onToggle, onAll, onDetail
         </div>
         <button className="hm-record-main" onClick={() => focus(m)} type="button" title={name(m)}>
           <strong>{name(m)}</strong>
-          <span className="min-w-0" title={product(m)}>
+          <span className="hm-brand-col min-w-0" title={brand(m)}>
+            {m.brand_name ? <BrandSpuBadges brand={m.brand_name} size="xs" className="flex-nowrap" /> : <span className="theme-text-muted text-xs">—</span>}
+          </span>
+          <span className="hm-spu-col min-w-0" title={product(m)}>
             {m.spu_name ? <BrandSpuBadges spu={m.spu_name} size="xs" className="flex-nowrap" /> : <span className="theme-text-muted text-xs">未关联商品</span>}
           </span>
           <Packaging item={m} /><time title={formatDateTime(m.created_at)}>{formatDateTime(m.created_at).slice(5,16)}</time>

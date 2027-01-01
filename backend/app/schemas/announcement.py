@@ -12,6 +12,7 @@ class AnnouncementCreateRequest(BaseModel):
     category: Literal["announcement", "changelog"] = "announcement"
     version: Optional[str] = Field(default=None, max_length=40)
     is_pinned: bool = False
+    popup_enabled: bool = True
 
 
 class AnnouncementUpdateRequest(BaseModel):
@@ -20,6 +21,7 @@ class AnnouncementUpdateRequest(BaseModel):
     category: Optional[Literal["announcement", "changelog"]] = None
     version: Optional[str] = Field(default=None, max_length=40)
     is_pinned: Optional[bool] = None
+    popup_enabled: Optional[bool] = None
 
 
 class AnnouncementOut(BaseModel):
@@ -31,10 +33,15 @@ class AnnouncementOut(BaseModel):
     category: str
     version: Optional[str] = None
     is_pinned: bool
+    popup_enabled: bool = False
     is_read: bool = False
     created_by: Optional[int] = None
     created_at: datetime
     updated_at: datetime
+
+
+class AnnouncementReadBatchRequest(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=200)
 
 
 class AnnouncementListResponse(BaseModel):

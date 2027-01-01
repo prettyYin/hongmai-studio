@@ -65,6 +65,7 @@ class Announcement(Base, SoftDeleteMixin):
     )  # announcement | changelog
     version: Mapped[str | None] = mapped_column(String(40), nullable=True)
     is_pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    popup_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_by: Mapped[int | None] = mapped_column(
         BigIntType,
         ForeignKey("users.id", ondelete="SET NULL"),

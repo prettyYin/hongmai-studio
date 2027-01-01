@@ -128,12 +128,13 @@ export function Layout() {
   const mustResetPassword = Boolean(user?.must_change_password && !isPureViewer);
 
   const currentTourKey = resolveTourKey(location.pathname, location.search);
+  const [announcementPopupOpen, setAnnouncementPopupOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [tourRunId, setTourRunId] = useState(0);
 
   useEffect(() => {
     setTourOpen(false);
-    if (!user?.id || !currentTourKey || mustResetPassword) return;
+    if (!user?.id || !currentTourKey || mustResetPassword || announcementPopupOpen) return;
     if (hasSeenPageTour(user.id, currentTourKey)) return;
 
     const timer = window.setTimeout(() => {
@@ -141,7 +142,7 @@ export function Layout() {
       setTourOpen(true);
     }, 380);
     return () => window.clearTimeout(timer);
-  }, [user?.id, currentTourKey, mustResetPassword]);
+  }, [user?.id, currentTourKey, mustResetPassword, announcementPopupOpen]);
 
   const handleCloseTour = useCallback(() => {
     if (user?.id && currentTourKey) {
@@ -214,7 +215,7 @@ export function Layout() {
           <div data-tour="topbar-actions" className="hm-account">
             {currentTourKey && <button type="button" title="新手引导" aria-label="新手引导"
               className="hm-guide" onClick={handleStartTour}><Compass /></button>}
-            {isPureViewer ? <span>只读</span> : <><AnnouncementBell /><NotificationBell /></>}
+            {isPureViewer ? <span>只读</span> : <><AnnouncementBell blocked={mustResetPassword} onPopupOpenChange={setAnnouncementPopupOpen} /><NotificationBell /></>}
             <div className="hm-profile"><UserProfileMenu onTour={currentTourKey ? handleStartTour : undefined} /></div>
           </div>
         </header>
@@ -237,7 +238,7 @@ export function Layout() {
 
       {mustResetPassword && <ForcePasswordResetModal />}
       <OnboardingTour
-        open={tourOpen && !mustResetPassword}
+        open={tourOpen && !mustResetPassword && !announcementPopupOpen}
         pageKey={currentTourKey}
         runId={tourRunId}
         onClose={handleCloseTour}
