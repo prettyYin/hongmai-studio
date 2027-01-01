@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Pagination } from "@/components/Pagination";
-import { DEFAULT_PAGE_SIZE, CLIP_PAGE_SIZES, pageCount } from "@/lib/pagination";
+import { DEFAULT_GRID_PAGE_SIZE, DEFAULT_PAGE_SIZE, PAGE_SIZES, pageCount } from "@/lib/pagination";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useClipUploads } from "@/components/ClipUploadQueue";
 import { ImportProgress, SourceImport } from "@/components/clip-lab/SourceImport";
@@ -14,6 +14,7 @@ import {
 import { ClipHeader, clipButton as button, clipGrid, useClipBrands } from "@/components/clip-lab/ClipHeader";
 import { PersonaRosterModal } from "@/components/clip-lab/PersonaRosterModal";
 import { LibraryCategories } from "@/components/clip-lab/LibraryCategories";
+import { BrandSpuBadges } from "@/components/BrandSpuBadges";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { Modal } from "@/components/Modal";
 import { useConfirm } from "@/components/ConfirmDialog";
@@ -38,14 +39,14 @@ function ImportStatus({ row }: { row: LibraryImport }) {
   if (row.stage === "analysis" && row.status === "processing") {
     const phaseLabel = row.progress >= 78 ? "去字幕清洗中" : "自动拆解中";
     return <span className="inline-flex items-center gap-2 tabular-nums">
-      <span className="rounded-md px-2 py-0.5 text-[11px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30 whitespace-nowrap">
+      <span className="badge-crimson rounded-md px-2 py-0.5 text-[11px] font-semibold border whitespace-nowrap">
         {phaseLabel} {row.progress}%
       </span>
       <span className="w-24"><ProgressBar label={phaseLabel + "进度"} percent={row.progress} /></span>
     </span>;
   }
   if (row.status === "pending") {
-    return <span className="rounded-md px-2 py-0.5 text-[11px] font-semibold bg-slate-400/15 text-slate-300 border border-slate-400/25 whitespace-nowrap">待分析</span>;
+    return <span className="badge-slate rounded-md px-2 py-0.5 text-[11px] font-semibold border whitespace-nowrap">待分析</span>;
   }
   if (row.status === "ready" && row.stage === "catalog") {
     return <span className="badge-emerald rounded-md px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap">已完成</span>;
@@ -62,8 +63,8 @@ function ImportStatus({ row }: { row: LibraryImport }) {
   return <span className="badge-slate rounded-md px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"><Waiting>{label}</Waiting></span>;
 }
 
-function Card({ item, show, filter, check }: { item: Asset; show: () => void; filter: () => void;
-  check: ReturnType<typeof useCatalogDelete>["check"] }) {
+function Card({ item, show, filter, check, tourAnchor }: { item: Asset; show: () => void; filter: () => void;
+  check: ReturnType<typeof useCatalogDelete>["check"]; tourAnchor?: boolean }) {
   const meta = item.v1_meta;
   const isFramework = item.kind === "framework";
   const typeLabel = isFramework ? "整段框架" : "画面镜头";
@@ -76,7 +77,7 @@ function Card({ item, show, filter, check }: { item: Asset; show: () => void; fi
     ? [meta?.fw_class_label || item.category].filter(Boolean)
     : [meta?.sg_function_label || item.category, (meta?.subject_zone_label || "").split("·")[0]].filter(Boolean);
   const subLine = subParts.join(" ");
-  return <article className="relative glass-panel glass-panel-hover min-w-0 rounded-2xl overflow-hidden flex flex-col">
+  return <article data-tour={tourAnchor ? "clip-library-card" : undefined} className="relative glass-panel glass-panel-hover min-w-0 rounded-2xl overflow-hidden flex flex-col">
     {check(item, item.display_name)}
     <button type="button" aria-label={(item.has_children ? "展开组合 " : "预览 ") + item.display_name} onClick={show}
       className="relative group grid place-items-center w-full overflow-hidden bg-slate-950 aspect-square">
@@ -110,7 +111,7 @@ function Card({ item, show, filter, check }: { item: Asset; show: () => void; fi
       <div className="min-w-0 flex-1 space-y-1">
         <button onClick={show} className="block w-full truncate text-left text-sm font-semibold hover:text-[var(--accent-1)]"
           title={item.display_name}>{shortTitle}</button>
-        {item.spu_name && <p className="truncate text-[13px] theme-text-secondary" title={item.spu_name}>{item.spu_name}</p>}
+        {item.spu_name && <BrandSpuBadges spu={item.spu_name} size="xs" />}
         {subLine && <p className="truncate text-xs theme-text-secondary" title={subLine}>{subLine}</p>}
         <button title={"按来源筛选 " + item.original_name} aria-label={"按来源筛选 " + item.original_name} onClick={filter}
           className="block w-full truncate text-left text-xs theme-text-muted hover:underline hover:text-[var(--accent-1)]">
@@ -130,7 +131,7 @@ export function ClipLibraryPage() {
     filter: typeof initial; importsPage: number; batchId?: string; pageSize?: number; importsSize?: number;
   } | undefined;
   const [filter, setFilter] = useState(restored?.filter ?? initial);
-  const [pageSize, setPageSize] = useState(restored?.pageSize ?? CLIP_PAGE_SIZES[0]);
+  const [pageSize, setPageSize] = useState(restored?.pageSize && PAGE_SIZES.includes(restored.pageSize) ? restored.pageSize : DEFAULT_GRID_PAGE_SIZE);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [result, setResult] = useState<PaginatedResponse<Asset>>();
   const [history, setHistory] = useState<LibraryImportPage>();
@@ -271,8 +272,8 @@ export function ClipLibraryPage() {
       filtered={filtered} onReset={() => { setImportsPage(1); update(initial); }}
       actions={<>
         {deletion.bulk}
-        <button className={button + " hm-roster"} title="人物花名册" aria-label="人物花名册" onClick={() => setRosterOpen(true)}><Users size={16} />人物花名册</button>
-        <button className={button + " hm-history"} onClick={() => { setPanel(true); reload(); }}><ListChecks size={16} />入库记录
+        <button data-tour="clip-library-roster" className={button + " hm-roster"} title="人物花名册" aria-label="人物花名册" onClick={() => setRosterOpen(true)}><Users size={16} />人物花名册</button>
+        <button data-tour="clip-library-history" className={button + " hm-history"} onClick={() => { setPanel(true); reload(); }}><ListChecks size={16} />入库记录
           {!!history?.active && <Waiting>已完成 {history.completed} / {history.all_total ?? history.total} 条</Waiting>}
           {!!history?.pending && !history?.failed && <span className="badge-slate rounded-md px-1.5 text-xs">{history.pending} 待分析</span>}
           {!!history?.failed && <span className="badge-amber rounded-md px-1.5 text-xs">{history.failed} 失败</span>}
@@ -317,10 +318,10 @@ export function ClipLibraryPage() {
           </>}
         </div> :
         <div className={clipGrid}>
-          {result.items.map(item => <Card key={item.id} item={item} check={deletion.check} show={() => setSelected(item)}
+          {result.items.map((item, idx) => <Card key={item.id} item={item} tourAnchor={idx === 0} check={deletion.check} show={() => setSelected(item)}
             filter={() => update({ source: item.source_id, name: item.original_name })} />)}
         </div>}
-      {result && result.total > 0 && <Pagination sizes={CLIP_PAGE_SIZES} name="原料" total={result.total} page={filter.page} pageSize={pageSize}
+      {result && result.total > 0 && <Pagination name="原料" total={result.total} page={filter.page} pageSize={pageSize}
         loading={refreshing} onChange={(page, size) => {
           setRefreshing(true);
           setPageSize(size);
@@ -354,7 +355,7 @@ export function ClipLibraryPage() {
             onClick={() => { setImportTab(t.key); setImportsPage(1); }}
             className={"px-3 py-1 rounded-full text-xs border transition-colors whitespace-nowrap " +
               (importTab === t.key
-                ? "bg-rose-500/20 border-rose-500/45 text-white font-semibold"
+                ? "badge-crimson font-semibold"
                 : "bg-[var(--surface-inset)] border-[var(--border-subtle)] theme-text-muted hover:text-[var(--text-main)]")}>
             {t.label} <span className="tabular-nums opacity-80 ml-0.5">{t.count}</span>
           </button>
@@ -395,7 +396,7 @@ export function ClipLibraryPage() {
                     <button
                       type="button"
                       onClick={() => setExpandedErrKey(errExpanded ? null : rowKey)}
-                      className="truncate text-left text-amber-200/90 hover:text-amber-100 underline decoration-dotted underline-offset-2 cursor-pointer"
+                      className="truncate text-left text-[var(--tone-amber-text)] hover:opacity-80 underline decoration-dotted underline-offset-2 cursor-pointer"
                     >
                       {errText}
                     </button>
@@ -403,13 +404,13 @@ export function ClipLibraryPage() {
                       role="tooltip"
                       className={
                         "pointer-events-none opacity-0 group-hover/err:opacity-100 transition-opacity duration-150 " +
-                        "absolute left-0 z-50 w-[440px] max-w-[78vw] rounded-xl border border-rose-500/40 " +
-                        "bg-[#14151f] p-3 text-xs leading-relaxed text-rose-100 shadow-2xl whitespace-pre-wrap break-all " +
+                        "absolute left-0 z-50 w-[440px] max-w-[78vw] rounded-xl border border-[var(--badge-rose-border)] " +
+                        "bg-[var(--modal-bg)] p-3 text-xs leading-relaxed text-[var(--tone-rose-text)] shadow-xl whitespace-pre-wrap break-all " +
                         (idx === 0 ? "top-full mt-2" : "bottom-full mb-2")
                       }
                     >
                       {errText}
-                      <span className="block mt-1.5 text-[10px] text-rose-300/75">点击展开完整内容或复制</span>
+                      <span className="block mt-1.5 text-[10px] text-[var(--text-muted)]">点击展开完整内容或复制</span>
                     </span>
                   </span>
                 )}
@@ -427,7 +428,7 @@ export function ClipLibraryPage() {
                     setImportTab("");
                     update({ source: row.source_id, name: row.original_name });
                   }}
-                  className="inline-flex items-center gap-0.5 text-xs font-medium text-emerald-400 hover:underline whitespace-nowrap">
+                  className="inline-flex items-center gap-0.5 text-xs font-medium text-[var(--tone-emerald-text)] hover:underline whitespace-nowrap">
                   查看原料 <ChevronRight size={13} />
                 </button>
               )}
@@ -461,7 +462,7 @@ export function ClipLibraryPage() {
             </div>
           </div>
           {errText && errExpanded && (
-            <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed text-rose-100">
+            <div className="badge-rose flex items-start gap-2 rounded-xl border px-3 py-2 text-xs leading-relaxed">
               <p className="flex-1 min-w-0 whitespace-pre-wrap break-all">{errText}</p>
               <button
                 type="button"
@@ -469,7 +470,7 @@ export function ClipLibraryPage() {
                   void navigator.clipboard?.writeText(errText);
                   showToast("已复制完整报错", "success");
                 }}
-                className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-rose-400/35 px-2 py-1 text-[11px] text-rose-100 hover:bg-rose-500/20 whitespace-nowrap"
+                className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[var(--badge-rose-border)] px-2 py-1 text-[11px] text-[var(--badge-rose-text)] hover:bg-[var(--surface-hover)] whitespace-nowrap"
               >
                 <Copy size={12} /> 复制
               </button>

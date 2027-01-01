@@ -172,12 +172,13 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
     };
     const current = active === n.key;
     const rowTint = lockedByCustomParent ? "opacity-55 bg-[var(--surface)]/40"
-      : current ? "bg-[var(--badge-crimson-bg)] ring-1 ring-inset ring-[var(--accent-1)]"
+      : current ? (n.section ? "" : "bg-[var(--badge-crimson-bg)] ring-1 ring-inset ring-[var(--accent-1)]")
       : custom ? "bg-emerald-500/8 hover:bg-emerald-500/12"
       : inherited ? "bg-[var(--accent-1)]/5"
       : direct ? "bg-[var(--accent-1)]/10" : "hover:bg-[var(--surface)]";
     const lockMark = custom ? "shadow-[inset_3px_0_#10b981]"
       : lockedByCustomParent ? "shadow-[inset_2px_0_rgba(16,185,129,0.35)]"
+      : n.section ? ""
       : inherited ? "shadow-[inset_2px_0_var(--badge-crimson-border)]"
       : direct ? "shadow-[inset_3px_0_var(--accent-1)]" : "";
     const lockButton = (custom || lockedByCustomParent || inherited)
@@ -201,14 +202,15 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
     const capsuleSpeed = custom && !isDonorCustom && custom.speed && Math.abs(custom.speed - 1) > 0.005
       ? " " + custom.speed.toFixed(2) + "×"
       : "";
-    return <div key={n.key} id={"shot-" + n.key} data-replacement={coverage} className="border-b last:border-0 border-[var(--border-subtle)]">
+    return <div key={n.key} id={"shot-" + n.key} data-tour={depth === 0 && n.key === data.tree[0]?.key ? "clip-remix-shot-row" : undefined} data-replacement={coverage} className="border-b last:border-0 border-[var(--border-subtle)]">
       <div ref={current ? currentRow : undefined}
         data-kind={n.section} data-current={current}
         className={`hm-shot-row ${rowTint} ${lockMark}`}
-        style={{ paddingLeft: 10 + depth * 10, ...(n.section ? typeTint[n.section] : {}) }}>
-        {n.children.length > 0 && <button className={"hm-shot-fold " + icon} aria-label={(expand ? "收起" : "展开")+label}
+        style={{ paddingLeft: 10 + depth * 12, ...(n.section ? typeTint[n.section] : {}) }}>
+        {n.children.length > 0 ? <button className={"hm-shot-fold " + icon} aria-label={(expand ? "收起" : "展开")+label}
           aria-expanded={expand} onClick={() => { setOpened(old => expand ? old.filter(k => k !== n.key) : [...old, n.key]); }}>
-          {expand ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</button>}
+          {expand ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</button>
+          : <span className="hm-shot-fold" aria-hidden="true" />}
         <div className="hm-shot-content">
           {!n.slot && <span className="hm-shot-image relative shrink-0 rounded-lg overflow-hidden bg-black/30">
             {customCoverUrl
@@ -228,8 +230,7 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
           <div className="hm-shot-body">
             <button className="hm-shot-heading flex items-center gap-x-2 gap-y-1 text-xs theme-text-muted flex-wrap tabular-nums after:absolute after:inset-0"
               aria-current={current} title={replacementHint} onClick={() => locate(false)}>
-              {n.section && <SectionTag kind={n.section} />}
-              <span className={coverage && ("rounded-md border px-1.5 py-0.5 font-semibold whitespace-nowrap " + marks[coverage])}>
+              <span className={coverage ? ("rounded-md border px-1.5 py-0.5 font-semibold whitespace-nowrap " + marks[coverage]) : "font-semibold text-[var(--text-main)] whitespace-nowrap"}>
                 {label}
                 {coverage && <span className="sr-only">，成片{markNames[coverage]}</span>}
               </span>
@@ -238,6 +239,7 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
                   : result && own && (row.replacement?.whole || row.replacement?.custom_audio_mode === "donor")
                     ? row.replacement.duration_ms
                     : n.end_ms-n.start_ms)/1000)}</span>
+              {n.section && <SectionTag kind={n.section} />}
 
             </button>
             {lockedByCustomParent && (
@@ -322,7 +324,7 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
   }
 
   const tree = data.tree.map(n => display(n)).filter(Boolean);
-  return <section className="glass-panel rounded-2xl overflow-hidden flex flex-col min-w-0">
+  return <section data-tour="clip-remix-shots" className="glass-panel rounded-2xl overflow-hidden flex flex-col min-w-0">
     <header className="px-4 py-3 flex flex-wrap gap-x-3 gap-y-2 items-center text-xs border-b border-[var(--border-subtle)]">
       <h2 className="text-sm font-semibold">{result ? "成片镜头" : "本次方案"}
         {pendingPins && <LoaderCircle size={13} className="inline-block ml-1 animate-spin theme-text-muted" role="status" aria-label="正在同步固定状态" />}</h2>

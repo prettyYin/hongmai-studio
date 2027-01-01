@@ -67,7 +67,7 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
   }, [fraction, width, zoom, totalWidth]);
 
   return (
-    <GlassCard className="clip-timeline overflow-hidden">
+    <GlassCard data-tour="clip-review-timeline" className="clip-timeline overflow-hidden">
       <div className="clip-bar clip-timeline-bar">
         <h2>时间轴</h2>
         <div className="flex items-center gap-1">

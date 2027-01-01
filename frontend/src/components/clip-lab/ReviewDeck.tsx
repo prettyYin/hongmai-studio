@@ -45,7 +45,7 @@ function Monitor({ preview, source, cut, unsaved, audio }: Pick<DeckProps, "prev
   }, [volume, video, muted, audio]);
 
   return (
-    <div ref={box} className="clip-monitor glass-panel rounded-2xl" hidden={looping && !playing}>
+    <div ref={box} data-tour="clip-review-monitor" className="clip-monitor glass-panel rounded-2xl" hidden={looping && !playing}>
       <CleanMonitor source={source} preview={preview} cut={cut} unsaved={unsaved}>
         <video ref={video} src={url || undefined} muted={muted || !!audio} preload="metadata" playsInline
           aria-label="预览视频" onError={url ? onError : undefined} />
@@ -133,7 +133,7 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
   }, [activeRow?.start, activeRow?.header, activeRow?.group?.key, currentLine, script.detail, script.ready]);
 
   return (
-    <GlassCard className="clip-shots overflow-hidden">
+    <GlassCard data-tour="clip-review-shots" className="clip-shots overflow-hidden">
       <div className="clip-bar clip-shots-bar">
         <h2 className="mr-auto">镜头 <span>{state.track.length}</span></h2>
         {(state.visibleGroups.length > 0 || !!state.data?.one_takes.length) &&
@@ -170,7 +170,7 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
                     aria-expanded={header ? group?.expanded : undefined}>
                     <span className="tabular-nums">{timecode(startMs)} – {timecode(endMs)}</span>
                     {tag && <SectionTag kind={tag} />}
-                    {oneTake && <span className="clip-badge clip-group-tag">一镜到底</span>}
+                    {oneTake && <SectionTag kind="one_take" />}
                     {excluded && <span className="clip-badge badge-amber">剔除 {length} 帧</span>}
                     {header && <ChevronRight size={15} className="clip-group-chevron" />}
                   </button>

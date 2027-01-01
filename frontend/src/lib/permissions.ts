@@ -128,7 +128,7 @@ export const SYSTEM_ANY_READ_PERMS: PermCode[] = [
 export const PERMISSION_MODULE_LABELS: Record<string, string> = {
   live: "直播间监控",
   feishu: "飞书通知组",
-  material: "素材台账",
+  material: "包装台账",
   clip_lab: "剪辑工作台",
   order: "包装订单",
   automation: "自动化规则",

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Film, LoaderCircle, Lock, MessageSquareText, Trash2, UploadCloud } from "lucide-react";
+import { AlertCircle, CheckCircle2, CircleHelp, Film, LoaderCircle, Lock, MessageSquareText, Trash2, UploadCloud, X } from "lucide-react";
 import { Modal, ModalActions, ModalButton } from "@/components/Modal";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { ApiError } from "@/lib/api";
@@ -49,6 +49,15 @@ const levelNames: Record<CustomReplaceLevel, string> = {
 };
 
 const fmtSec = (ms: number) => (ms / 1000).toFixed(2) + "s";
+const HINT_STORAGE_KEY = "hongmai_shot_edit_hint_dismissed_v1";
+
+function loadHintOpen(): boolean {
+  try {
+    return localStorage.getItem(HINT_STORAGE_KEY) !== "1";
+  } catch {
+    return true;
+  }
+}
 
 export function UnifiedShotEditModal({
   open,
@@ -87,6 +96,17 @@ export function UnifiedShotEditModal({
   const [removing, setRemoving] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState("");
+  const [showHint, setShowHint] = useState<boolean>(loadHintOpen);
+
+  function toggleHint(next: boolean) {
+    setShowHint(next);
+    try {
+      if (next) localStorage.removeItem(HINT_STORAGE_KEY);
+      else localStorage.setItem(HINT_STORAGE_KEY, "1");
+    } catch {
+      // ignore storage errors
+    }
+  }
   const localUrlRef = useRef<string | null>(null);
   const uploadedDraftRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -407,7 +427,45 @@ export function UnifiedShotEditModal({
               {speechLockedByDonor && <Lock size={12} className="theme-text-muted" />}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => toggleHint(!showHint)}
+            aria-expanded={showHint}
+            className="ml-auto inline-flex items-center gap-1 px-2 py-1.5 text-xs theme-text-muted hover:text-[var(--text-main)] transition-colors cursor-pointer"
+          >
+            <CircleHelp size={14} />
+            操作说明
+          </button>
         </div>
+
+        {showHint && (
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)] leading-relaxed flex items-start gap-2.5">
+            <ul className="flex-1 min-w-0 space-y-1">
+              {tab === "video" ? (
+                <>
+                  <li><strong className="text-[var(--text-main)]">上传替换：</strong>拖入或选择本地视频，即可替换当前{levelNames[level]}的画面。</li>
+                  <li><strong className="text-[var(--text-main)]">声音与时长：</strong>单镜/镜头组可切换「保留原片声」或「使用素材原声」；素材偏长时可拖动下方滑块截取片段。</li>
+                  <li><strong className="text-[var(--text-main)]">保存与还原：</strong>点右下角「保存修改」生效；想恢复自动匹配，点左下角「移除替换画面」即可。</li>
+                </>
+              ) : (
+                <>
+                  <li><strong className="text-[var(--text-main)]">定位试听：</strong>点击任意一句口播，播放器会自动跳到对应的画面时间点。</li>
+                  <li><strong className="text-[var(--text-main)]">修改文案：</strong>直接编辑文本框里的文字，生成时会自动重新配音合成。</li>
+                  <li><strong className="text-[var(--text-main)]">一键还原：</strong>改错了可点左下角「还原该镜口播」；若画面选了「使用素材原声」，口播会锁定不可修改。</li>
+                </>
+              )}
+            </ul>
+            <button
+              type="button"
+              onClick={() => toggleHint(false)}
+              title="收起操作说明"
+              aria-label="收起操作说明"
+              className="shrink-0 p-1 rounded-lg theme-text-muted hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] cursor-pointer"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
 
         {tab === "video" ? (
           <div className="space-y-4">

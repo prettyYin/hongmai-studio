@@ -31,7 +31,7 @@ const RESOURCE_TYPE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "brands", label: "品牌与商品" },
   { value: "live", label: "直播间监控" },
   { value: "feishu", label: "飞书通知组" },
-  { value: "materials", label: "素材台账" },
+  { value: "materials", label: "包装台账" },
   { value: "comments", label: "包装内容库" },
   { value: "packaging", label: "包装订单与嗨创" },
   { value: "automation", label: "自动化包装规则" },

@@ -333,13 +333,20 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
     finally { setSubmitting(false); }
   }
   return <div className="space-y-4 theme-text-main">
-    <header className="hm-titlebar flex flex-wrap items-center gap-3">
+    <header data-tour="clip-remix-header" className="hm-titlebar flex flex-wrap items-center gap-3">
       <Link className={secondary + " w-9 !px-0"} to={back} state={state} replace aria-label={backLabel} title={backLabel}><ArrowLeft size={17} /></Link>
       <div className="min-w-0 flex-1 basis-48 max-sm:basis-[75%]">
         <WorkspaceTitle>{id ? "成片对照" : parent ? "迭代成片" : "智能裂变"}</WorkspaceTitle>
-        <p className="theme-text-muted text-xs truncate mt-1" title={displayName}>
-          {plan && ready && "成片 " + clock(remixClock(plan).duration) + " "}{displayName}
-        </p>
+        <div className="flex items-center gap-2 min-w-0">
+          <h2 className="text-lg sm:text-xl font-bold text-[var(--text-main)] truncate leading-snug tracking-tight" title={displayName}>
+            {displayName}
+          </h2>
+          {plan && ready && (
+            <span className="shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-2 py-0.5 text-xs font-medium theme-text-muted tabular-nums">
+              成片 {clock(remixClock(plan).duration)}
+            </span>
+          )}
+        </div>
       </div>
       <Link className={secondary} to="/clip-lab/outputs"><Clapperboard size={15} />裂变成片</Link>
       {recent.length > 0 && <select className="theme-select max-w-[min(80vw,18rem)] text-sm rounded-xl px-2 h-9" value={id || 0}
@@ -366,7 +373,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
         {!id ? "正在匹配可替换的画面" : job?.status === "queued" ? "正在准备生成成片"
           : job?.status === "processing" ? "正在生成成片" : "正在加载对照画面"}
       </Waiting></p>}
-    {data && plan && <section className="glass-panel rounded-2xl px-4 py-3 space-y-2.5">
+    {data && plan && <section data-tour="clip-remix-controls" className="glass-panel rounded-2xl px-4 py-3 space-y-2.5">
       <div className="flex flex-wrap gap-x-3 xl:gap-x-5 gap-y-3 items-center">
         {id && !record ? <span className="text-sm theme-text-muted">历史试片</span> :
           <div className="flex items-center gap-2 text-sm">

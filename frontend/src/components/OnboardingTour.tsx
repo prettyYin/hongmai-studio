@@ -18,8 +18,8 @@ interface HighlightRect {
   height: number;
 }
 
-const CARD_MAX_WIDTH = 380;
-const CARD_EST_HEIGHT = 240;
+const CARD_MAX_WIDTH = 410;
+const CARD_EST_HEIGHT = 290;
 const PADDING = 8;
 
 function isElementVisible(el: Element | null): el is HTMLElement {
@@ -335,6 +335,28 @@ export function OnboardingTour({ open, pageKey, runId, onClose }: OnboardingTour
               <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
                 {currentStep.description}
               </p>
+              {currentStep.tips && currentStep.tips.length > 0 && (
+                <ul className="mt-2 space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-3 py-2.5 text-xs text-[var(--text-secondary)] leading-relaxed">
+                  {currentStep.tips.map((tip, i) => {
+                    const sep = tip.indexOf("：");
+                    return (
+                      <li key={i} className="flex items-start gap-2">
+                        <span className="mt-[7px] size-1.5 rounded-full bg-[var(--accent-1)] shrink-0" aria-hidden="true" />
+                        <span className="min-w-0">
+                          {sep > 0 ? (
+                            <>
+                              <strong className="font-semibold text-[var(--text-main)]">{tip.slice(0, sep + 1)}</strong>
+                              {tip.slice(sep + 1)}
+                            </>
+                          ) : (
+                            tip
+                          )}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </motion.div>
           </AnimatePresence>
         </div>

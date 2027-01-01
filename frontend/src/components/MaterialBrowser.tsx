@@ -1,5 +1,6 @@
 import type { RefreshMedia } from "@/lib/mediaRefresh";
 import { MediaImage } from "./MediaImage";
+import { BrandSpuBadges } from "./BrandSpuBadges";
 import { packagingState } from "@/lib/workspaceFilters";
 import { useState, type MouseEvent } from "react";
 import { CirclePlay, Copy, Film, Link, Play } from "lucide-react";
@@ -66,7 +67,10 @@ export function MaterialBrowser({ rows, selected, all, onToggle, onAll, onDetail
             videoUrl={m.video_url} onRequestRefreshMedia={onRefresh} onOpenModal={() => onPlay(m)} />
         </div>
         <button className="hm-record-main" onClick={() => focus(m)} type="button" title={name(m)}>
-          <strong>{name(m)}</strong><span title={product(m)}>{product(m)}</span>
+          <strong>{name(m)}</strong>
+          <span className="min-w-0" title={product(m)}>
+            {m.spu_name ? <BrandSpuBadges spu={m.spu_name} size="xs" className="flex-nowrap" /> : <span className="theme-text-muted text-xs">未关联商品</span>}
+          </span>
           <Packaging item={m} /><time title={formatDateTime(m.created_at)}>{formatDateTime(m.created_at).slice(5,16)}</time>
         </button>
         <div className="hm-row-actions">
@@ -90,8 +94,8 @@ export function MaterialBrowser({ rows, selected, all, onToggle, onAll, onDetail
       </div>
       <dl>
         <dt>素材 ID</dt><dd>{item.photo_id}</dd>
-        <dt>品牌</dt><dd>{item.brand_name || "未关联品牌"}</dd>
-        <dt>商品</dt><dd>{product(item)}</dd>
+        <dt>品牌</dt><dd><BrandSpuBadges brand={item.brand_name} fallback="未关联品牌" size="sm" /></dd>
+        <dt>商品</dt><dd><BrandSpuBadges spu={item.spu_name} fallback="未关联商品" size="sm" /></dd>
         <dt>可见性</dt><dd><VisibilityStatusBadge status={item.visibility_status} /></dd>
         <dt>金牛标签</dt><dd><RenameStatusBadge status={item.rename_status} /></dd>
       </dl>

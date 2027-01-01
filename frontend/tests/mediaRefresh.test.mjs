@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMediaRefresh, mediaUrl } from "../src/lib/mediaRefresh.ts";
-import { CLIP_PAGE_SIZES, DEFAULT_PAGE_SIZE, PAGE_SIZES } from "../src/lib/pagination.ts";
+import { DEFAULT_GRID_PAGE_SIZE, DEFAULT_PAGE_SIZE, PAGE_SIZES } from "../src/lib/pagination.ts";
 
 test("external media uses HTTPS without changing local QA paths or signed query parameters", () => {
   const base = "http://127.0.0.3:16439";
@@ -46,8 +46,8 @@ test("media recovery respects the existing 100-ID request limit", async () => {
   assert.deepEqual(lengths, [100, 100, 1]);
 });
 
-test("clip sizes do not change the ledger or upstream video picker defaults", () => {
+test("pagination defaults and size options are unified across the app", () => {
   assert.equal(DEFAULT_PAGE_SIZE, 10);
+  assert.equal(DEFAULT_GRID_PAGE_SIZE, 20);
   assert.deepEqual(PAGE_SIZES, [10,20,30,50,100]);
-  assert.deepEqual(CLIP_PAGE_SIZES, [12,24,48,96]);
 });

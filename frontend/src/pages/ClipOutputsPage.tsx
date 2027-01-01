@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Columns2, Download, Film, FolderOpen, GitBranch, LayoutGrid, ListChecks, LoaderCircle, Play, Trash2, X } from "lucide-react";
 import { Pagination } from "@/components/Pagination";
-import { CLIP_PAGE_SIZES, pageCount } from "@/lib/pagination";
+import { DEFAULT_GRID_PAGE_SIZE, PAGE_SIZES, pageCount } from "@/lib/pagination";
+import { BrandSpuBadges } from "@/components/BrandSpuBadges";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { Modal } from "@/components/Modal";
@@ -67,7 +68,7 @@ export function ClipOutputsPage() {
   const { search, state } = useLocation();
   const navigation = useNavigationType();
   const { batch = "", brandId, productId, scope, page: requestedPage, pageSize: requestedSize, view, filters, ...savedFilters } = Object.fromEntries(params);
-  const pageSize = CLIP_PAGE_SIZES.find(size => size === Number(requestedSize)) ?? CLIP_PAGE_SIZES[0];
+  const pageSize = PAGE_SIZES.find(size => size === Number(requestedSize)) ?? DEFAULT_GRID_PAGE_SIZE;
   const brand = Number(brandId) || null;
   const product = Number(productId) || null;
   const mine = scope ? scope === "mine" : undefined;
@@ -209,14 +210,14 @@ export function ClipOutputsPage() {
     setParams({
       ...(!flat && { view: "batch" }),
       ...(more && { filters: "open" }),
-      ...(pageSize !== CLIP_PAGE_SIZES[0] && { pageSize: String(pageSize) }),
+      ...(pageSize !== DEFAULT_GRID_PAGE_SIZE && { pageSize: String(pageSize) }),
     }, { replace: true });
   }
   const pages = pageCount(visible.length, pageSize);
   const page = Math.max(1, Math.min(pages, Math.floor(Number(requestedPage)) || 1));
   const pageItems = flat ? visible.slice((page - 1) * pageSize, page * pageSize) : visible;
   function turnPage(next: number, size: number) {
-    update({ page: next === 1 ? null : next, pageSize: size === CLIP_PAGE_SIZES[0] ? null : size }, false);
+    update({ page: next === 1 ? null : next, pageSize: size === DEFAULT_GRID_PAGE_SIZE ? null : size }, false);
   }
   const chosen = visible.filter(o => selected.includes(o.id));
   const grouped = new Map<string,Output[]>();
@@ -229,8 +230,8 @@ export function ClipOutputsPage() {
     setSelected(old => add ? Array.from(new Set([...old,...ids])) : old.filter(id => !ids.includes(id)));
   };
   function list(rows: Output[]) {
-    return <div className={clipGrid}>
-      {rows.map(o => {
+    return <div data-tour="clip-outputs-grid" className={clipGrid}>
+      {rows.map((o, idx) => {
         const ready = o.status === "ready";
         const jobAction = o.status === "queued" ? "cancel" : o.status === "failed" ? "retry" : null;
         const title = o.filename || o.product || o.name;
@@ -239,7 +240,7 @@ export function ClipOutputsPage() {
         const details = [o.brand, o.product, o.parent && "迭代自 #" + o.parent, o.name, o.author, date].filter(Boolean).join(" ");
         const selectedHere = selecting && selected.includes(o.id);
         const link = "flex flex-1 items-center justify-center gap-1 hover:bg-[var(--surface-hover)]";
-        return <article key={o.id} id={"output-" + o.id}
+        return <article key={o.id} id={"output-" + o.id} data-tour={idx === 0 ? "clip-outputs-card" : undefined}
           className="relative min-w-0 glass-panel glass-panel-hover rounded-xl overflow-hidden scroll-mt-16">
           {selecting && <label className={"absolute inset-0 z-10 rounded-xl cursor-pointer " +
             (selectedHere ? "ring-2 ring-inset ring-[var(--accent-1)]" : "")}>
@@ -276,7 +277,11 @@ export function ClipOutputsPage() {
                 title={title} disabled={!ready} onClick={() => setPreview(o)}>
                 <span className="line-clamp-2 wrap-anywhere text-balance">{title}</span>
               </button>
-              {o.product && title !== o.product && <span className="truncate text-[13px] theme-text-secondary" title={details}>{o.product}</span>}
+              {(o.brand || (o.product && title !== o.product)) && (
+                <div title={details}>
+                  <BrandSpuBadges brand={o.brand} spu={o.product} size="xs" />
+                </div>
+              )}
               <div className="flex items-center gap-1.5 text-xs theme-text-muted tabular-nums" title={details}>
                 <span className="truncate flex-1">{o.author}<span className="hidden @min-[175px]:inline"> {date.slice(5,10)}</span></span>
                 <span className="shrink-0">原片重复度 <strong className="theme-text-accent font-semibold">{percent(o.repeat)}</strong></span>
@@ -387,7 +392,7 @@ export function ClipOutputsPage() {
     </section>}
     {flat ? <div>
       {list(pageItems)}
-      {visible.length > 0 && <Pagination sizes={CLIP_PAGE_SIZES} name="成片" page={page} pageSize={pageSize} total={visible.length}
+      {visible.length > 0 && <Pagination name="成片" page={page} pageSize={pageSize} total={visible.length}
         loading={loading} onChange={turnPage} />}
     </div> : Array.from(grouped).map(([key,rows]) => <section key={key} className="space-y-3">
       <div className="glass-panel px-4 py-3 flex gap-3 items-center rounded-xl text-sm">

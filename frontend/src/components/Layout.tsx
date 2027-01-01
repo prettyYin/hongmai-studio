@@ -62,7 +62,7 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     to: "/materials",
-    label: "素材台账",
+    label: "包装台账",
     icon: <Layers className="w-4 h-4" />,
     perm: [PERMS.MATERIAL_READ, PERMS.ORDER_READ, PERMS.AUTOMATION_READ],
     section: "main",
@@ -127,14 +127,14 @@ export function Layout() {
   const visibleAdmin = NAV_ITEMS.filter((n) => n.section === "admin" && can(n.perm));
   const mustResetPassword = Boolean(user?.must_change_password && !isPureViewer);
 
-  const currentTourKey = resolveTourKey(location.pathname);
+  const currentTourKey = resolveTourKey(location.pathname, location.search);
   const [tourOpen, setTourOpen] = useState(false);
   const [tourRunId, setTourRunId] = useState(0);
 
   useEffect(() => {
     setTourOpen(false);
     if (!user?.id || !currentTourKey || mustResetPassword) return;
-    if (currentTourKey === "clip" || hasSeenPageTour(user.id, currentTourKey)) return;
+    if (hasSeenPageTour(user.id, currentTourKey)) return;
 
     const timer = window.setTimeout(() => {
       setTourRunId((n) => n + 1);
@@ -181,7 +181,7 @@ export function Layout() {
   const toggle = () => window.matchMedia("(min-width: 1024px)").matches
     ? setCompact(value => !value)
     : setMobileOpen(true);
-  const shortcuts: Record<string, string> = { "/": "总览", "/live": "直播", "/materials": "台账", "/clip-lab/sources": "剪辑" };
+  const shortcuts: Record<string, string> = { "/": "总览", "/live": "直播", "/materials": "包装", "/clip-lab/sources": "剪辑" };
   function link(item: NavItem, short = false) {
     const active = item.to === "/clip-lab/sources" ? location.pathname.startsWith("/clip-lab/") : location.pathname === item.to;
     return <NavLink key={item.to} to={item.to} title={item.label} aria-label={item.label}

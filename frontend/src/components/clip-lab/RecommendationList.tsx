@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { AudioLines, Clapperboard, ChevronDown, Layers, LoaderCircle, Pause, Play, RefreshCw } from "lucide-react";
+import { AudioLines, ChevronDown, Layers, LoaderCircle, Pause, Play, RefreshCw } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
@@ -22,16 +22,15 @@ export const sectionNames = {
 };
 export const typeTint = {
   narration: { "--group-tint": "#1261db" } as CSSProperties,
-  interview: { "--group-tint": "hsl(193 90% 48%)" } as CSSProperties,
-  promo: { "--group-tint": "hsl(28 96% 56%)" } as CSSProperties,
-  kol: { "--group-tint": "hsl(169 79% 47%)" } as CSSProperties,
-  one_take: { "--group-tint": "hsl(344 85% 58%)" } as CSSProperties,
+  interview: { "--group-tint": "#0284c7" } as CSSProperties,
+  promo: { "--group-tint": "#ea580c" } as CSSProperties,
+  kol: { "--group-tint": "#0f9f8f" } as CSSProperties,
+  one_take: { "--group-tint": "#e11d48" } as CSSProperties,
   drama: { "--group-tint": "#8138d6" } as CSSProperties,
 };
 export function SectionTag({ kind }: { kind: keyof typeof sectionNames }) {
-  const Icon = kind === "narration" ? AudioLines : kind === "drama" ? Clapperboard : null;
   return <span className="clip-badge clip-group-tag" style={typeTint[kind]} data-kind={kind}>
-    {Icon && <Icon aria-hidden size={16} />}{sectionNames[kind]}
+    {sectionNames[kind]}
   </span>;
 }
 
@@ -180,7 +179,7 @@ export function GroupLabels({ state, preview, source }: {
     </div>}
     {!blocked && !inGroup && <div className="flex items-center gap-2 px-4 py-2 text-sm" style={typeTint.one_take}>
       <span>当前第 {shot} 镜</span>
-      {isTake && <span className="clip-badge clip-group-tag">一镜到底</span>}
+      {isTake && <SectionTag kind="one_take" />}
       <button type="button" className="clip-link ml-auto" disabled={!state.editable}
         onClick={() => void state.markTake(first, stop, !isTake)}>
         {isTake ? "取消一镜到底标注" : "标为一镜到底"}
@@ -202,7 +201,7 @@ export function GroupLabels({ state, preview, source }: {
             <div className="flex items-center gap-2 flex-wrap">
               <strong>{shotRange(g)}</strong>
               {g.person && <span className="truncate">{g.person}</span>}
-              <span className="clip-badge clip-group-tag">{g.category === "exclude" ? names.exclude : groupName}</span>
+              <span className="clip-badge clip-group-tag" data-kind="kol">{g.category === "exclude" ? names.exclude : groupName}</span>
             </div>
             <div className="mt-1 text-xs text-[var(--text-muted)] tabular-nums">
               {timecode(start)} – {timecode(end)} {((end - start) / 1000).toFixed(2)} 秒

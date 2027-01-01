@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronLeft, ChevronRight, CheckCircle2, Keyboard, LoaderCircle, PencilLine, Redo2, RotateCcw, Save, Trash2, Undo2 } from "lucide-react";
 import { Waiting } from "@/components/clip-lab/ClipProgress";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { BrandSpuBadges } from "@/components/BrandSpuBadges";
 import { GlassCard } from "@/components/GlassCard";
 import { Modal } from "@/components/Modal";
 import { useConfirm } from "@/components/ConfirmDialog";
@@ -218,16 +219,22 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
 
   return (
     <section className="clip-review">
-      <header className="hm-titlebar flex flex-wrap gap-3 items-center">
+      <header data-tour="clip-review-header" className="hm-titlebar flex flex-wrap gap-3 items-center">
         <button type="button" className="clip-icon theme-btn-secondary" aria-label={backLabel} title={backLabel} onClick={() => void leave()}>
           <ArrowLeft size={17} />
         </button>
         <div className="flex-1 min-w-0 basis-48 max-sm:basis-[75%]">
           <WorkspaceTitle>切点校对</WorkspaceTitle>
-          <p className="theme-text-muted text-xs truncate mt-1" title={[source.brand_name, source.spu_name, source.original_name,
-            source.width + " × " + source.height, Number(source.fps.toFixed(2)) + " fps"].join(" ")}>
-            {source.spu_name} {source.original_name}
-          </p>
+          <h2 className="text-lg sm:text-xl font-bold text-[var(--text-main)] truncate leading-snug tracking-tight" title={source.original_name}>
+            {source.original_name}
+          </h2>
+          <div className="flex items-center gap-2 flex-wrap mt-1">
+            <BrandSpuBadges brand={source.brand_name} spu={source.spu_name} size="xs" />
+            <span className="theme-text-muted text-xs tabular-nums" title={[source.brand_name, source.spu_name, source.original_name,
+              source.width + " × " + source.height, Number(source.fps.toFixed(2)) + " fps"].join(" ")}>
+              {source.width + " × " + source.height} · {Number(source.fps.toFixed(2))} fps
+            </span>
+          </div>
         </div>
         <div className="flex gap-2 flex-wrap items-center ml-auto">
           {!confirmed && <button type="button" className="clip-save-state" disabled={!!conflict || saving || committing}

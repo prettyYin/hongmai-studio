@@ -818,7 +818,7 @@ export function AutoPackagingTab({
     .some(value => value?.toLowerCase().includes(ruleQuery.trim().toLowerCase())));
   return (
     <div className="space-y-4">
-      <div className="hm-filters">
+      <div data-tour="materials-automation-toolbar" className="hm-filters">
         <input className="theme-input" type="search" aria-label="搜索规则或商品" placeholder="搜索规则或商品"
           value={ruleQuery} onChange={e => setRuleQuery(e.target.value)} />
         <div className="flex items-center gap-2 shrink-0">
@@ -867,6 +867,7 @@ export function AutoPackagingTab({
             </div>
           )}
           <div
+            data-tour="materials-automation-list"
             className={`grid grid-cols-1 gap-3 transition-opacity ${
               busyAction ? "pointer-events-none select-none opacity-60" : ""
             }`}

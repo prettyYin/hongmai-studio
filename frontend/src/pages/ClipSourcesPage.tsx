@@ -9,12 +9,13 @@ import {
   Film, Play, Upload, X,
 } from "lucide-react";
 import { ClipHeader, clipButton as action, clipField as input, clipGrid, clipSelect, useClipBrands } from "@/components/clip-lab/ClipHeader";
+import { BrandSpuBadges } from "@/components/BrandSpuBadges";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { useClipUploads } from "@/components/ClipUploadQueue";
 import { RemixActions, useQuickRemix } from "@/components/clip-lab/QuickRemix";
 import { formatBytes, ImportProgress, SourceImport } from "@/components/clip-lab/SourceImport";
 import { Pagination } from "@/components/Pagination";
-import { CLIP_PAGE_SIZES } from "@/lib/pagination";
+import { DEFAULT_GRID_PAGE_SIZE, PAGE_SIZES } from "@/lib/pagination";
 import { Modal, ModalActions } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
@@ -117,16 +118,17 @@ function SourceAuthor({ source }: { source: ClipSource }) {
   </div>;
 }
 
-function SourceCard({ source: s, check, preview, retry, quick }: {
+function SourceCard({ source: s, check, preview, retry, quick, tourAnchor }: {
   source: ClipSource;
   quick: ReturnType<typeof useQuickRemix>;
   check: ReturnType<typeof useCatalogDelete>["check"];
   preview: () => void;
   retry?: () => void;
+  tourAnchor?: boolean;
 }) {
   const ready = s.status === "ready";
   const [label, badge] = states[s.status];
-  return <article className="hm-source-card relative min-w-0">
+  return <article data-tour={tourAnchor ? "clip-sources-card" : undefined} className="hm-source-card relative min-w-0">
     {check(s, s.original_name)}
     <button type="button" className="group relative grid place-items-center overflow-hidden bg-[var(--surface-inset)]"
       onClick={preview} aria-label={"预览 " + s.original_name}>
@@ -146,7 +148,7 @@ function SourceCard({ source: s, check, preview, retry, quick }: {
     <div className="hm-source-info">
       <button type="button" className="text-left font-semibold enabled:hover:text-[var(--accent-1)]"
         onClick={preview} title={s.original_name}>{s.original_name.replace(/\.[^.]+$/, "")}</button>
-      <div className="theme-text-secondary">{s.brand_name} {s.spu_name}</div>
+      <BrandSpuBadges brand={s.brand_name} spu={s.spu_name} size="xs" />
       <SourceAuthor source={s} />
       {s.error && <p role="alert" className="text-xs break-words text-[var(--tone-rose-text)]">{s.error}</p>}
       {ready ? <div className="hm-source-remix flex">
@@ -179,7 +181,7 @@ export function ClipSourcesPage() {
   const [files, setFiles] = useState<File[] | null>(null);
   const [preview, setPreview] = useState<ClipSource | null>(null);
   const [filter, setFilter] = useState(initial?.filter ?? reset);
-  const [pageSize, setPageSize] = useState(initial?.pageSize ?? CLIP_PAGE_SIZES[0]);
+  const [pageSize, setPageSize] = useState(initial?.pageSize && PAGE_SIZES.includes(initial.pageSize) ? initial.pageSize : DEFAULT_GRID_PAGE_SIZE);
   const [more, setMore] = useState(cache.more);
   const [options, setOptions] = useState<ClipFilters>({ creators: [], batches: [] });
   const [error, setError] = useState("");
@@ -286,7 +288,7 @@ export function ClipSourcesPage() {
     {filter.batch && <button title={filter.batch} className="badge-sky inline-flex items-center gap-2 px-2 py-1 rounded-lg text-xs" onClick={() => update({ batch: "" })}>
       本次导入<X size={13} />
     </button>}
-    <section aria-label="原片库">
+    <section data-tour="clip-sources-grid" aria-label="原片库">
       {error ? <div className="text-center p-12 text-sm">{error} <button onClick={refresh} className="theme-text-accent">重新加载</button></div> :
         !result ? <div className="p-16 text-center theme-text-muted text-sm"><Waiting>正在加载原片</Waiting></div> :
         !result.items.length ? <div className="glass-panel rounded-2xl p-4 text-center">
@@ -301,10 +303,10 @@ export function ClipSourcesPage() {
             <span className="text-sm theme-text-muted">导入原片，分析后可一键裂变</span>
           </button>}
         </div> : <div className={clipGrid + " hm-sources"}>
-          {result.items.map(s => <SourceCard key={s.id} source={s} check={deletion.check} quick={quick} preview={() => setPreview(s)}
+          {result.items.map((s, idx) => <SourceCard key={s.id} source={s} tourAnchor={idx === 0} check={deletion.check} quick={quick} preview={() => setPreview(s)}
             retry={allowImport ? () => retry(s.id) : undefined} />)}
         </div>}
-      {result && result.total > 0 && <Pagination sizes={CLIP_PAGE_SIZES} name="原片" page={filter.page} pageSize={pageSize} total={result.total}
+      {result && result.total > 0 && <Pagination name="原片" page={filter.page} pageSize={pageSize} total={result.total}
         loading={refreshing} onChange={(page, size) => { setRefreshing(true); setPageSize(size); update({ page }); }} />}
     </section>
     {files && <SourceImport tree={tree} initialFiles={files} selectedBrand={filter.brand} selectedSpu={filter.spu}

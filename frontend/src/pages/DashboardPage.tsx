@@ -155,7 +155,7 @@ export function DashboardPage() {
       visible: can(PERMS.FEISHU_READ),
     },
     {
-      label: "素材台账",
+      label: "包装台账",
       to: "/materials",
       icon: <Layers className="w-5 h-5 text-[var(--accent-1)]" />,
       visible: can([PERMS.MATERIAL_READ, PERMS.ORDER_READ, PERMS.AUTOMATION_READ]),

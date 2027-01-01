@@ -1,8 +1,8 @@
 import type { PaginatedResponse } from "@/types/api";
 
 export const PAGE_SIZES = [10, 20, 30, 50, 100];
-export const CLIP_PAGE_SIZES = [12, 24, 48, 96];
 export const DEFAULT_PAGE_SIZE = PAGE_SIZES[0];
+export const DEFAULT_GRID_PAGE_SIZE = PAGE_SIZES[1];
 
 export function pageCount(total: number, size: number) {
   return Math.max(1, Math.ceil(total / size));

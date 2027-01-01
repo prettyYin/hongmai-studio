@@ -285,7 +285,7 @@ export function MaterialsLedgerPage() {
   const { showToast } = useToast();
   const { user, can, isPureViewer } = useAuth();
   const isSuperAdmin = Boolean(user?.roles?.includes("super_admin"));
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const canLedger = can(PERMS.MATERIAL_READ);
   const canOrders = can(PERMS.ORDER_READ);
@@ -303,6 +303,14 @@ export function MaterialsLedgerPage() {
     if (initialTab === "ledger" && canLedger) return "ledger";
     return defaultPermittedTab;
   });
+
+  const switchTab = useCallback((next: PageTab) => {
+    setActiveTab(next);
+    const updated = new URLSearchParams(searchParams);
+    if (next === "ledger") updated.delete("tab");
+    else updated.set("tab", next);
+    setSearchParams(updated, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     const t = searchParams.get("tab");
@@ -2558,7 +2566,7 @@ export function MaterialsLedgerPage() {
         data-tour="materials-header"
         className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
       >
-        <WorkspaceTitle>素材台账</WorkspaceTitle>
+        <WorkspaceTitle>包装台账</WorkspaceTitle>
         <WorkspaceTabs><div
           data-tour="materials-tabs"
           className="inline-flex items-center gap-1.5 p-1 rounded-2xl glass-panel border border-[var(--border-subtle)]
@@ -2569,7 +2577,7 @@ export function MaterialsLedgerPage() {
             <button
               type="button"
               aria-pressed={activeTab === "ledger"}
-              onClick={() => setActiveTab("ledger")}
+              onClick={() => switchTab("ledger")}
               className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
                 activeTab === "ledger"
                   ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
@@ -2577,14 +2585,14 @@ export function MaterialsLedgerPage() {
               }`}
             >
               <Layers className="w-4 h-4" />
-              台账
+              素材台账
             </button>
           </PermissionGate>
           <PermissionGate perm={PERMS.ORDER_READ}>
             <button
               type="button"
               aria-pressed={activeTab === "orders"}
-              onClick={() => setActiveTab("orders")}
+              onClick={() => switchTab("orders")}
               className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
                 activeTab === "orders"
                   ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
@@ -2596,11 +2604,11 @@ export function MaterialsLedgerPage() {
               {activeOrderCount > 0 && (
                 <span
                   title={`当前进行中订单（执行中 + 待确认）：${activeOrderCount} 笔`}
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                  className={
                     activeTab === "orders"
-                      ? "bg-white/20 text-white"
-                      : "bg-[var(--badge-amber-bg)] text-[var(--tone-amber-text)] border border-[var(--badge-amber-border)]"
-                  }`}
+                      ? "hm-tab-count"
+                      : "hm-tab-count hm-tab-count-amber"
+                  }
                 >
                   {activeOrderCount}
                 </span>
@@ -2612,7 +2620,7 @@ export function MaterialsLedgerPage() {
               type="button"
               aria-pressed={activeTab === "automation"}
               onClick={() => {
-                setActiveTab("automation");
+                switchTab("automation");
                 void loadPackagingDeps();
               }}
               className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
@@ -3583,7 +3591,7 @@ export function MaterialsLedgerPage() {
               暂无订单
             </GlassCard>
           ) : (
-            <div className="space-y-4">
+            <div data-tour="materials-orders-list" className="space-y-4">
               {orderGroups.map((grp) => {
                 const isGroupExpanded = expandedMaterialGroupIds.has(grp.material_id);
                 const visibleOrders = isGroupExpanded ? grp.orders : grp.orders.slice(0, 3);

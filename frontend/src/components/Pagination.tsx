@@ -36,7 +36,7 @@ interface Props {
 
 const arrow = "theme-btn-secondary inline-flex shrink-0 items-center justify-center rounded-xl w-9 h-9 disabled:opacity-40 enabled:cursor-pointer";
 
-export function Pagination({ name, page, pageSize, sizes = PAGE_SIZES, total, onChange, loading, inline, showTotal, scrollRef }: Props) {
+export function Pagination({ name, page, pageSize, sizes = PAGE_SIZES, total, onChange, loading, inline, showTotal = true, scrollRef }: Props) {
   const viewport = useContext(PageContext);
   const pages = pageCount(total, pageSize);
   const current = Math.min(page, pages);
