@@ -102,7 +102,7 @@ export function VideoPreviewCell({
       >
         <MediaImage src={coverUrl} alt={photoName || photoId} fallback={<Film className="w-4 h-4 text-[var(--text-muted)]" />}
           onFailure={() => void onRequestRefreshMedia?.(photoId)}
-          className="w-full h-full object-contain transition-transform duration-200" />
+          className="w-full h-full object-cover object-[center_30%] transition-transform duration-200" />
         <span className="absolute inset-0 bg-black/25 group-hover/vid:bg-black/40 transition-colors flex items-center justify-center">
           <span className="w-5 h-5 rounded-full bg-black/65 border border-white/40 text-white flex items-center justify-center">
             <Play className="w-2.5 h-2.5 fill-white ml-0.5" />

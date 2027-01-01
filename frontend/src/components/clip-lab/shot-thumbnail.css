@@ -1,0 +1,31 @@
+.clip-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--clip-monitor-bg, #030305);
+  color: #dedee6;
+}
+.clip-frame img {
+  width: 100%;
+  height: 100%;
+  object-position: center 40%;
+}
+.clip-frame.clip-thumbnail {
+  position: relative;
+  background: linear-gradient(120deg, var(--border-subtle), var(--border-strong), var(--border-subtle));
+}
+.clip-thumbnail canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 40%;
+}
+.clip-thumbnail > .clip-frame {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+}

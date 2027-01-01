@@ -214,7 +214,7 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
         <div className="hm-shot-content">
           {!n.slot && <span className="hm-shot-image relative shrink-0 rounded-lg overflow-hidden bg-black/30">
             {customCoverUrl
-              ? <MediaImage fallback={<ShotThumbnail frame={start} start={start} end={start + 1} />} src={customCoverUrl} alt={custom!.original_name} className="w-full h-full object-contain" />
+              ? <MediaImage fallback={<ShotThumbnail frame={start} start={start} end={start + 1} />} src={customCoverUrl} alt={custom!.original_name} className="w-full h-full object-cover object-[center_35%]" />
               : n.children.length || (n.last !== undefined && n.last > n.first)
                 ? <ShotThumbnail frame={start} start={start} end={start + 1} />
                 : <ShotThumbnail frame={start + Math.floor((end-start-1)/2)} start={start} end={end} timeline />}

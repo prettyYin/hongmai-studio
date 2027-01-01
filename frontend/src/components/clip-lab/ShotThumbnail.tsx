@@ -1,6 +1,7 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { clipApi, type ThumbnailIndex } from "@/lib/clipLab";
 import { SourceFrame } from "./SourceFrame";
+import "./shot-thumbnail.css";
 
 interface Sheets extends ThumbnailIndex {
   pages: (HTMLImageElement | null)[];

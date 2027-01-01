@@ -126,7 +126,7 @@ export function AssetMedia({ item, player = false, suspended = false, mediaEditi
       <div className="flex items-center gap-2 text-white/75 text-sm"><LoaderCircle size={16} className="animate-spin" />正在准备预览</div>
     );
   }
-  return url ? <MediaImage fallback={<Film className="text-white/50" />} alt="" className="absolute inset-0 size-full object-contain transition-transform duration-300 group-hover:scale-105" src={url} />
+  return url ? <MediaImage fallback={<Film className="text-white/50" />} alt="" className="absolute inset-0 size-full object-cover object-[center_30%] transition-transform duration-300 group-hover:scale-105" src={url} />
     : <Film className="text-white/50" aria-hidden />;
 }
 
@@ -171,11 +171,11 @@ function Thumbnail({ item }: { item: Asset }) {
       className={"relative grid place-items-center shrink-0 w-11 mr-3 aspect-[9/16] rounded-lg bg-black overflow-hidden " +
         "origin-left transition-transform duration-200 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-[var(--accent-1)] " +
         (mode === "hover" ? "z-10 scale-[1.4] shadow-xl ring-1 ring-[var(--accent-1)]" : "")}>
-      {cover.url ? <MediaImage fallback={<Film />} alt="" src={cover.url} className="absolute inset-0 size-full object-contain" />
+      {cover.url ? <MediaImage fallback={<Film />} alt="" src={cover.url} className="absolute inset-0 size-full object-cover" />
         : <Film className="text-white/50" size={18} />}
       {mode === "hover" && preview.url && !preview.error &&
         <video muted autoPlay loop playsInline src={preview.url} poster={cover.url || undefined}
-          className="absolute inset-0 size-full object-contain" onError={preview.fail} />}
+          className="absolute inset-0 size-full object-cover" onError={preview.fail} />}
       {mode === "hover" && !preview.url && !preview.error &&
         <LoaderCircle aria-hidden size={16} className="absolute animate-spin text-white drop-shadow" />}
       {mode !== "hover" && <span className="absolute bottom-1 right-1 rounded bg-black/60 text-white p-1">

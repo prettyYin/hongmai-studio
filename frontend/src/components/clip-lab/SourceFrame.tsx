@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ImageOff, LoaderCircle } from "lucide-react";
 import { clipApi } from "@/lib/clipLab";
+import "./shot-thumbnail.css";
 
 type Load = (image: Blob | null) => void;
 interface Request {

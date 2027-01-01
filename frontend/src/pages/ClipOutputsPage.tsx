@@ -60,7 +60,7 @@ function Media({ id, video = false }: { id: number; video?: boolean }) {
     {video ? <Waiting>正在载入视频</Waiting> : <LoaderCircle size={18} className="motion-safe:animate-spin" />}
   </span>;
   return video ? <video controls autoPlay playsInline className="w-full max-h-[68vh] bg-black" src={url} onError={() => setError("成片暂时无法播放")} /> :
-    <MediaImage fallback={<Film size={18} />} src={url} alt="" className="absolute inset-0 size-full object-contain motion-safe:transition-transform duration-300 motion-safe:group-hover:scale-105" />;
+    <MediaImage fallback={<Film size={18} />} src={url} alt="" className="absolute inset-0 size-full object-cover object-[center_30%] motion-safe:transition-transform duration-300 motion-safe:group-hover:scale-105" />;
 }
 
 export function ClipOutputsPage() {

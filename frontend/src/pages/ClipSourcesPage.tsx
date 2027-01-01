@@ -80,7 +80,7 @@ function Cover({ source }: { source: ClipSource }) {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [covers, key, source.id]);
-  return url ? <MediaImage fallback={<Film size={18} />} alt="" src={url} className="absolute inset-0 size-full object-contain motion-safe:transition-transform duration-300 motion-safe:group-hover:scale-105" /> : <Film size={16} />;
+  return url ? <MediaImage fallback={<Film size={18} />} alt="" src={url} className="absolute inset-0 size-full object-cover object-[center_30%] motion-safe:transition-transform duration-300 motion-safe:group-hover:scale-105" /> : <Film size={16} />;
 }
 
 function Preview({ source, playback }: { source: ClipSource; playback: ReturnType<typeof useClipPlayback> }) {
