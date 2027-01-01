@@ -29,7 +29,7 @@ const captions = {
 
 type FilterBatch = (batch: Batch) => void;
 
-export function ImportProgress({ onFilter, material = false }: { onFilter: FilterBatch; material?: boolean }) {
+export function ImportProgress({ onFilter, material = false }: { onFilter?: FilterBatch; material?: boolean }) {
   const { batch, failures } = useClipUploads();
   const destination = material ? "material" : "benchmark";
   return <>
@@ -39,7 +39,7 @@ export function ImportProgress({ onFilter, material = false }: { onFilter: Filte
   </>;
 }
 
-function BatchProgress({ batch, uploading, onFilter }: { batch: Batch; uploading: boolean; onFilter: FilterBatch }) {
+function BatchProgress({ batch, uploading, onFilter }: { batch: Batch; uploading: boolean; onFilter?: FilterBatch }) {
   const { busy, dismiss, retry, cancel } = useClipUploads();
   const [expanded, setExpanded] = useState<boolean>();
   const material = batch.destination === "material";
@@ -59,10 +59,10 @@ function BatchProgress({ batch, uploading, onFilter }: { batch: Batch; uploading
         </> : <span role="status" className="text-[var(--tone-rose-text)]">{uploadResult(batch.destination, batch.items).message}</span>}
         <ChevronDown size={15} className={visible ? "rotate-180" : ""} />
       </button>
-      {(uploading || resolved.length > 0) && <button className="ml-auto text-xs theme-text-accent" onClick={() => onFilter(batch)}>
+      {onFilter && (uploading || resolved.length > 0) && <button className="ml-auto text-xs theme-text-accent" onClick={() => onFilter(batch)}>
         {material ? "查看进度与校对" : "查看本批"}
       </button>}
-      {!uploading && <button className={resolved.length ? "theme-text-muted" : "ml-auto theme-text-muted"}
+      {!uploading && <button className={onFilter && resolved.length ? "theme-text-muted" : "ml-auto theme-text-muted"}
         aria-label="关闭批次明细" onClick={() => dismiss(batch.id)}><X size={16} /></button>}
     </div>
     {uploading && <ProgressBar label="视频上传进度" percent={percent} />}

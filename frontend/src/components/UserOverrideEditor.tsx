@@ -40,16 +40,12 @@ export function UserOverrideEditor({ user, permissions, onClose, onSaved }: User
     return set;
   }, [permissions, overrides, inherited]);
 
-  const overrideSet = useMemo(() => new Set(overrides.keys()), [overrides]);
-
   const sections = useMemo(
-    () => buildPermissionTree(permissions, effectiveSelected, query, onlyAuthorized, overrideSet),
-    [permissions, effectiveSelected, query, onlyAuthorized, overrideSet]
+    () => buildPermissionTree(permissions, effectiveSelected, query, onlyAuthorized),
+    [permissions, effectiveSelected, query, onlyAuthorized]
   );
 
   const active = findPermissionTreeNode(sections, moduleKey);
-  const allowCount = Array.from(overrides.values()).filter(v => v === "allow").length;
-  const denyCount = Array.from(overrides.values()).filter(v => v === "deny").length;
 
   function setState(code: string, state: "inherit" | "allow" | "deny") {
     setOverrides(prev => {
@@ -185,14 +181,6 @@ export function UserOverrideEditor({ user, permissions, onClose, onSaved }: User
         <ModalActions>
           <span className="text-xs theme-text-muted tabular-nums mr-auto">
             已授权 <strong className="theme-text-main">{effectiveSelected.size}</strong> 项
-            {(allowCount > 0 || denyCount > 0) && (
-              <>
-                {" · "}
-                {allowCount > 0 && <span className="text-[var(--tone-emerald-text)] font-semibold">允许 +{allowCount}</span>}
-                {allowCount > 0 && denyCount > 0 && " "}
-                {denyCount > 0 && <span className="text-[var(--tone-rose-text)] font-semibold">禁止 −{denyCount}</span>}
-              </>
-            )}
           </span>
           <ModalButton onClick={onClose} disabled={saving}>取消</ModalButton>
           <ModalButton variant="primary" type="submit" disabled={saving}>

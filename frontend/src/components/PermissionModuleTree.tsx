@@ -94,16 +94,8 @@ export function PermissionModuleTree({
                     className="flex flex-1 min-w-0 items-center justify-between gap-1.5 py-2 pl-0.5 pr-2.5 text-left text-[13px] cursor-pointer"
                   >
                     <span className="truncate">{node.label}</span>
-                    <span className="flex items-center gap-1.5 shrink-0">
-                      {node.badgeCount > 0 && (
-                        <span
-                          className="size-1.5 rounded-full bg-amber-500 shrink-0"
-                          title={`已调整 ${node.badgeCount} 项`}
-                        />
-                      )}
-                      <span className="text-[11px] tabular-nums opacity-75">
-                        {node.count}/{node.total}
-                      </span>
+                    <span className="shrink-0 text-[11px] tabular-nums opacity-75">
+                      {node.count}/{node.total}
                     </span>
                   </button>
                 </div>
@@ -129,16 +121,8 @@ export function PermissionModuleTree({
                           }
                         >
                           <span className="truncate">{child.label}</span>
-                          <span className="flex items-center gap-1.5 shrink-0">
-                            {child.badgeCount > 0 && (
-                              <span
-                                className="size-1.5 rounded-full bg-amber-500 shrink-0"
-                                title={`已调整 ${child.badgeCount} 项`}
-                              />
-                            )}
-                            <span className="text-[11px] tabular-nums opacity-75">
-                              {child.count}/{child.total}
-                            </span>
+                          <span className="shrink-0 text-[11px] tabular-nums opacity-75">
+                            {child.count}/{child.total}
                           </span>
                         </button>
                       );

@@ -552,8 +552,6 @@ export function AdminUsersRolesPage() {
                   const userBrands = resolveUserBrands(u);
                   const userPlatforms = resolveUserPlatforms(u);
                   const isUserSuper = u.roles.includes("super_admin");
-                  const allowCnt = (u.permission_overrides ?? []).filter(o => o.effect === "allow").length;
-                  const denyCnt = (u.permission_overrides ?? []).filter(o => o.effect === "deny").length;
                   return (
                     <tr key={u.id} className="hover:bg-[var(--surface-hover)] transition-colors max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:p-4 max-md:gap-3">
                       <td className="md:px-4 md:py-3">
@@ -563,13 +561,6 @@ export function AdminUsersRolesPage() {
                             <div className="truncate max-w-44 font-medium" title={u.display_name}>{u.display_name || u.username}</div>
                             {u.display_name && u.display_name !== u.username &&
                               <div className="text-xs theme-text-muted truncate max-w-44" title={u.username}>{u.username}</div>}
-                            {(allowCnt > 0 || denyCnt > 0) && (
-                              <div className="text-[11px] mt-0.5 flex gap-1.5 tabular-nums">
-                                <span className="text-[var(--tone-amber-text)]">已调整</span>
-                                {allowCnt > 0 && <span className="text-[var(--tone-emerald-text)]">+{allowCnt}</span>}
-                                {denyCnt > 0 && <span className="text-[var(--tone-rose-text)]">−{denyCnt}</span>}
-                              </div>
-                            )}
                           </div>
                         </div>
                       </td>

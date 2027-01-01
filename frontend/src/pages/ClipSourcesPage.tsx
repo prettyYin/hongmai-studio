@@ -6,7 +6,7 @@ import { useClipPlayback } from "@/components/clip-lab/useClipPlayback";
 import { ProgressBar, Waiting } from "@/components/clip-lab/ClipProgress";
 import { useCatalogDelete } from "@/components/clip-lab/useCatalogDelete";
 import {
-  Film, Play, Upload, X,
+  Film, Play, Upload,
 } from "lucide-react";
 import { ClipHeader, clipButton as action, clipField as input, clipGrid, clipSelect, useClipBrands } from "@/components/clip-lab/ClipHeader";
 import { BrandSpuBadges } from "@/components/BrandSpuBadges";
@@ -28,7 +28,7 @@ const states = {
   queued: ["准备分析", "badge-slate"], processing: ["正在分析视频", "badge-amber"],
   ready: ["已完成", "badge-emerald"], failed: ["分析失败", "badge-rose"],
 };
-const reset = { brand: null as number | null, spu: null as number | null, platform: "", search: "", status: "", from: "", to: "", batch: "", creator: "", page: 1 };
+const reset = { brand: null as number | null, spu: null as number | null, platform: "", search: "", status: "", from: "", to: "", creator: "", page: 1 };
 
 interface SourceCache {
   page?: { filter: typeof reset; pageSize: number; result: PaginatedResponse<ClipSource>; savedAt: number };
@@ -192,7 +192,7 @@ export function ClipSourcesPage() {
   const imported = batch?.items.filter(item => item.state === "done" || item.state === "duplicate").length;
   const update = (change: Partial<typeof reset>) => setFilter(prev => ({ ...prev, page: 1, ...change }));
   const { tree, setTree, scoped } = useClipBrands(filter.brand, filter.spu);
-  const filtered = filter.search || filter.status || filter.platform || filter.batch || filter.from || filter.to || filter.creator || scoped;
+  const filtered = filter.search || filter.status || filter.platform || filter.from || filter.to || filter.creator || scoped;
   const noUpload = busy || !allowImport;
   const deletion = useCatalogDelete("sources", result?.items, filter, count => {
     cache.page = undefined;
@@ -220,7 +220,7 @@ export function ClipSourcesPage() {
           page: filter.page, page_size: pageSize, search: filter.search.trim(), status: filter.status,
           platform_code: filter.platform || undefined,
           brand_id: filter.brand ?? undefined, spu_id: filter.spu ?? undefined, created_by: filter.creator,
-          date_from: filter.from, date_to: filter.to, batch_id: filter.batch,
+          date_from: filter.from, date_to: filter.to,
         }, controller.signal);
         if (controller.signal.aborted) return;
         cache.page = { filter, pageSize, result: response, savedAt: Date.now() };
@@ -284,10 +284,7 @@ export function ClipSourcesPage() {
         </select>
       </div>
     </ClipHeader>
-    <ImportProgress onFilter={item => setFilter({ ...reset, batch: item.id })} />
-    {filter.batch && <button title={filter.batch} className="badge-sky inline-flex items-center gap-2 px-2 py-1 rounded-lg text-xs" onClick={() => update({ batch: "" })}>
-      本次导入<X size={13} />
-    </button>}
+    <ImportProgress />
     <section data-tour="clip-sources-grid" aria-label="原片库">
       {error ? <div className="text-center p-12 text-sm">{error} <button onClick={refresh} className="theme-text-accent">重新加载</button></div> :
         !result ? <div className="p-16 text-center theme-text-muted text-sm"><Waiting>正在加载原片</Waiting></div> :
