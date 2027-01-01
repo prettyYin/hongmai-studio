@@ -151,7 +151,37 @@ docker compose up -d --build
 
 默认编排包含 `mysql`、`backend`、`clip-worker`、`frontend` 四个服务。访问入口为 `http://<host>:${APP_PORT:-80}`，健康检查端点为 `/api/v1/health`。
 
-### 3. 本地开发模式
+### 3. 一键初始化依赖与本地模型（推荐）
+
+仓库内已维护模型清单 `backend/models.manifest.json`（含官方源、国内镜像与 SHA-256 校验）及下载脚本 `backend/scripts/setup_models.py`。
+
+- **`core` 组（约 280 MB）**：人脸检测/识别（YuNet + InsightFace `w600k_r50`）、双声纹模型（3D-Speaker）、Silero VAD、YAMNet
+- **`all` 组（约 600 MB，含 `core` + `media`）**：额外包含人声分离（Spleeter）、本地改稿配音（ZipVoice + Vocos）、字幕修复（MI-GAN）
+
+**Windows 一键初始化（依赖 + 模型 + 数据库迁移 + 前端构建）：**
+
+```powershell
+# 联网下载（默认优先国内镜像）
+.\deploy\windows\bootstrap.ps1 -Profile all
+
+# 仅下载核心拆片模型
+.\deploy\windows\bootstrap.ps1 -Profile core
+
+# 内网/离线环境从已有模型目录导入
+.\deploy\windows\bootstrap.ps1 -ModelsFromDir "D:\existing\clip-lab\models"
+```
+
+**Linux / macOS / 手动执行：**
+
+```bash
+cd backend
+uv sync --python 3.12
+uv run --no-sync --python 3.12 python scripts/setup_models.py --profile all --mirror
+# 校验完整性
+uv run --no-sync --python 3.12 python scripts/setup_models.py --check
+```
+
+### 4. 本地开发模式
 
 环境前提：已安装 [`uv`](https://docs.astral.sh/uv/) 与 Node.js 22+（启用剪辑工作台需额外准备 `FFmpeg` 与模型权重）。
 

@@ -123,9 +123,11 @@ def _load_db_override() -> dict | None:
         from app.models.system import SystemConfig
 
         with SessionLocal() as db:
-            row = db.query(SystemConfig).filter(SystemConfig.config_key == CONFIG_KEY).first()
-            if row and row.config_value:
-                data = json.loads(row.config_value)
+            row = db.query(SystemConfig).filter(SystemConfig.key == CONFIG_KEY).first()
+            if row and row.value is not None:
+                data = row.value
+                if isinstance(data, str):
+                    data = json.loads(data)
                 if isinstance(data, dict):
                     return data
     except Exception:
@@ -138,9 +140,9 @@ def _decrypt_key_if_needed(raw: str) -> str:
         return ""
     if raw.startswith("enc:"):
         try:
-            from app.core.crypto import decrypt_secret
+            from app.core.crypto import decrypt_str
 
-            return decrypt_secret(raw[4:])
+            return decrypt_str(raw[4:])
         except Exception:
             return ""
     return raw
@@ -230,19 +232,23 @@ def save_ai_config(
     api_key: str | None = None,
     timeout_seconds: int = 180,
 ) -> dict:
-    from app.core.crypto import encrypt_secret
+    from app.core.crypto import encrypt_str
     from app.models.system import SystemConfig
 
-    row = db.query(SystemConfig).filter(SystemConfig.config_key == CONFIG_KEY).first()
+    row = db.query(SystemConfig).filter(SystemConfig.key == CONFIG_KEY).first()
     existing_data: dict = {}
-    if row and row.config_value:
+    if row and row.value is not None:
         try:
-            existing_data = json.loads(row.config_value) or {}
+            raw_existing = row.value
+            if isinstance(raw_existing, str):
+                raw_existing = json.loads(raw_existing)
+            if isinstance(raw_existing, dict):
+                existing_data = raw_existing
         except Exception:
             existing_data = {}
 
     if api_key is not None and api_key.strip() and not api_key.strip().startswith("****"):
-        stored_key = f"enc:{encrypt_secret(api_key.strip())}"
+        stored_key = f"enc:{encrypt_str(api_key.strip())}"
     else:
         # Preserve previous encrypted key only if staying on the same provider
         stored_key = existing_data.get("api_key", "") if existing_data.get("provider") == provider else ""
@@ -254,10 +260,9 @@ def save_ai_config(
         "api_key": stored_key,
         "timeout_seconds": max(30, min(600, int(timeout_seconds))),
     }
-    encoded = json.dumps(payload, ensure_ascii=False)
     if row:
-        row.config_value = encoded
+        row.value = payload
     else:
-        db.add(SystemConfig(config_key=CONFIG_KEY, config_value=encoded, description="红脉工坊 v1.0 多模态拆片引擎配置"))
+        db.add(SystemConfig(key=CONFIG_KEY, value=payload, description="红脉工坊 v1.0 多模态拆片引擎配置"))
     db.commit()
     return get_ai_config().public_view()

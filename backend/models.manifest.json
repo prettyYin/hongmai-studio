@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "description": "HongMai Studio Clip Lab local ONNX/TFLite model manifest (core analysis + optional dubbing/separation media models).",
+  "default_dir": "data/clip-lab/models",
+  "models": [
+    {
+      "id": "yunet_face_detector",
+      "profile": "core",
+      "kind": "file",
+      "path": "face_detection_yunet_2023mar.onnx",
+      "size_bytes": 232589,
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "description": "OpenCV YuNet 人脸检测模型（花名册与唇动检测）",
+      "urls": [
+        "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+      ],
+      "mirrors": [
+        "https://gh.lolia.link/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+        "https://hf-mirror.com/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx"
+      ]
+    },
+    {
+      "id": "arcface_w600k_r50",
+      "profile": "core",
+      "kind": "file",
+      "path": "w600k_r50.onnx",
+      "size_bytes": 174383860,
+      "sha256": "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43",
+      "description": "InsightFace ArcFace 512 维人脸特征提取模型（唯一人脸特征引擎）",
+      "urls": [
+        "https://huggingface.co/Aitrepreneur/insightface/resolve/main/models/buffalo_l/w600k_r50.onnx",
+        "https://huggingface.co/karanjakhar/insightface_weights/resolve/main/w600k_r50.onnx"
+      ],
+      "mirrors": [
+        "https://hf-mirror.com/Aitrepreneur/insightface/resolve/main/models/buffalo_l/w600k_r50.onnx",
+        "https://hf-mirror.com/karanjakhar/insightface_weights/resolve/main/w600k_r50.onnx"
+      ]
+    },
+    {
+      "id": "speaker_eres2netv2",
+      "profile": "core",
+      "kind": "file",
+      "path": "3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx",
+      "size_bytes": 71441527,
+      "sha256": "eda0bf86422a9725a3523d5a1d3d75dedf340664e0ba65cfc1c7b2a78b6cf0b5",
+      "description": "3D-Speaker ERes2NetV2 中文声纹特征模型（花名册双模态识别）",
+      "urls": [
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx"
+      ],
+      "mirrors": [
+        "https://gh.lolia.link/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx",
+        "https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx"
+      ]
+    },
+    {
+      "id": "speaker_campplus",
+      "profile": "core",
+      "kind": "file",
+      "path": "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
+      "size_bytes": 28281139,
+      "sha256": "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25",
+      "description": "3D-Speaker CAM++ 中文说话人识别模型（说话人一致性锚定）",
+      "urls": [
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+      ],
+      "mirrors": [
+        "https://gh.lolia.link/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
+        "https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+      ]
+    },
+    {
+      "id": "silero_vad",
+      "profile": "core",
+      "kind": "file",
+      "path": "silero_vad.onnx",
+      "size_bytes": 2204103,
+      "sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+      "description": "Silero VAD 语音端点检测模型",
+      "urls": [
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+      ],
+      "mirrors": [
+        "https://gh.lolia.link/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+      ]
+    },
+    {
+      "id": "yamnet_audio_classifier",
+      "profile": "core",
+      "kind": "file",
+      "path": "yamnet.tflite",
+      "size_bytes": 4126810,
+      "sha256": "4d8b4a53282dc83ef04e3e7dbc4fbc98082e34e44ed798e16c3a0cdd4c584faf",
+      "description": "YAMNet 音频事件分类模型（人声 / BGM 过滤）",
+      "urls": [
+        "https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite"
+      ],
+      "mirrors": [
+        "https://hf-mirror.com/qualcomm/YamNet/resolve/main/yamnet.tflite"
+      ]
+    },
+    {
+      "id": "vocos_24khz",
+      "profile": "media",
+      "kind": "file",
+      "path": "vocos_24khz.onnx",
+      "size_bytes": 54157409,
+      "sha256": "bcb3b970e384161c4d634f0bb9e999ff1c471b34c9bc0b1049a5014065ed3cc0",
+      "description": "Vocos 24kHz 神经声码器（本地 ZipVoice 改稿配音）",
+      "urls": [
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos_24khz.onnx"
+      ],
+      "mirrors": [
+        "https://gh.lolia.link/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos_24khz.onnx"
+      ]
+    },
+    {
+      "id": "spleeter_2stems_fp16",
+      "profile": "media",
+      "kind": "archive_dir",
+      "path": "sherpa-onnx-spleeter-2stems-fp16",
+      "archive_name": "spleeter.tar.bz2",
+      "required_files": [
+        "sherpa-onnx-spleeter-2stems-fp16/vocals.fp16.onnx",
+        "sherpa-onnx-spleeter-2stems-fp16/accompaniment.fp16.onnx"
+      ],
+      "size_bytes": 35271738,
+      "sha256": "d54561979bd2e08a51e7dbd99ac36bb47564e089eefd403636dbca93e811bba2",
+      "description": "Spleeter 人声 / 伴奏双轨分离模型（离线配音与静音分离）",
+      "urls": [
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/source-separation-models/sherpa-onnx-spleeter-2stems-fp16.tar.bz2"
+      ],
+      "mirrors": [
+        "https://gh.lolia.link/k2-fsa/sherpa-onnx/releases/download/source-separation-models/sherpa-onnx-spleeter-2stems-fp16.tar.bz2"
+      ]
+    },
+    {
+      "id": "zipvoice_distill_int8",
+      "profile": "media",
+      "kind": "archive_dir",
+      "path": "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia",
+      "archive_name": "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia.tar.bz2",
+      "required_files": [
+        "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia/encoder.int8.onnx",
+        "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia/decoder.int8.onnx",
+        "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia/lexicon.txt"
+      ],
+      "size_bytes": 109162785,
+      "sha256": "77219c8b40f4ee8d73a7f902305ff6c1128ef9b54461c41b4ca6ed890b6c2803",
+      "description": "ZipVoice 中英文声线复刻与逐句配音模型（int8 量化）",
+      "urls": [
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-distill-int8-zh-en-emilia.tar.bz2"
+      ],
+      "mirrors": [
+        "https://gh.lolia.link/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-distill-int8-zh-en-emilia.tar.bz2"
+      ]
+    },
+    {
+      "id": "migan_inpainting",
+      "profile": "media",
+      "kind": "file",
+      "path": "migan.onnx",
+      "size_bytes": 29546882,
+      "sha256": "593eba0b7e04730f1b61c0a3cbca68d97d8d6a7ff5c6a44a7b9d7fcd880fc5ae",
+      "description": "MI-GAN 本地字幕修复模型（可选离线辅助）",
+      "urls": [
+        "https://huggingface.co/andraniksargsyan/migan/resolve/main/migan.onnx"
+      ],
+      "mirrors": [
+        "https://hf-mirror.com/andraniksargsyan/migan/resolve/main/migan.onnx"
+      ]
+    }
+  ]
+}

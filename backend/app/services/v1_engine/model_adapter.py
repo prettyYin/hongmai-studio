@@ -129,6 +129,11 @@ class OpenAICompatibleAdapter(BaseMultimodalAdapter):
         if not self.config.model:
             raise ModelAdapterError("未配置模型 / Endpoint ID")
 
+        base_lower = (self.config.base_url or "").lower()
+        is_cloud_host = any(host in base_lower for host in ("volces.com", "openai.com", "googleapis.com", "aliyuncs.com", "dashscope", "siliconflow"))
+        if not self.config.api_key and (self.config.provider in ("ark", "gemini") or is_cloud_host):
+            raise ModelAdapterError("未配置多模态模型 API Key，请先在「系统设置 → 剪辑 AI 模型配置」或 .env 中配置 ARK_API_KEY")
+
         headers = {"Content-Type": "application/json"}
         if self.config.api_key:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
