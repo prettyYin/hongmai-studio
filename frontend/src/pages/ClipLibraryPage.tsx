@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Pagination } from "@/components/Pagination";
-import { DEFAULT_PAGE_SIZE, pageCount } from "@/lib/pagination";
+import { DEFAULT_PAGE_SIZE, CLIP_PAGE_SIZES, pageCount } from "@/lib/pagination";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useClipUploads } from "@/components/ClipUploadQueue";
 import { ImportProgress, SourceImport } from "@/components/clip-lab/SourceImport";
@@ -75,7 +75,7 @@ function Card({ item, show, filter, check }: { item: Asset; show: () => void; fi
   const subParts = isFramework
     ? [meta?.fw_class_label || item.category].filter(Boolean)
     : [meta?.sg_function_label || item.category, (meta?.subject_zone_label || "").split("·")[0]].filter(Boolean);
-  const subLine = subParts.join(" · ");
+  const subLine = subParts.join(" ");
   return <article className="relative glass-panel glass-panel-hover min-w-0 rounded-2xl overflow-hidden flex flex-col">
     {check(item, item.display_name)}
     <button type="button" aria-label={(item.has_children ? "展开组合 " : "预览 ") + item.display_name} onClick={show}
@@ -110,8 +110,9 @@ function Card({ item, show, filter, check }: { item: Asset; show: () => void; fi
       <div className="min-w-0 flex-1 space-y-1">
         <button onClick={show} className="block w-full truncate text-left text-sm font-semibold hover:text-[var(--accent-1)]"
           title={item.display_name}>{shortTitle}</button>
+        {item.spu_name && <p className="truncate text-[13px] theme-text-secondary" title={item.spu_name}>{item.spu_name}</p>}
         {subLine && <p className="truncate text-xs theme-text-secondary" title={subLine}>{subLine}</p>}
-        <button title={"按来源筛选 · " + item.original_name} aria-label={"按来源筛选 " + item.original_name} onClick={filter}
+        <button title={"按来源筛选 " + item.original_name} aria-label={"按来源筛选 " + item.original_name} onClick={filter}
           className="block w-full truncate text-left text-xs theme-text-muted hover:underline hover:text-[var(--accent-1)]">
           来源：{item.original_name}
         </button>
@@ -129,7 +130,8 @@ export function ClipLibraryPage() {
     filter: typeof initial; importsPage: number; batchId?: string; pageSize?: number; importsSize?: number;
   } | undefined;
   const [filter, setFilter] = useState(restored?.filter ?? initial);
-  const [pageSize, setPageSize] = useState(restored?.pageSize ?? DEFAULT_PAGE_SIZE);
+  const [pageSize, setPageSize] = useState(restored?.pageSize ?? CLIP_PAGE_SIZES[0]);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [result, setResult] = useState<PaginatedResponse<Asset>>();
   const [history, setHistory] = useState<LibraryImportPage>();
   const imports = history?.items ?? [];
@@ -264,23 +266,23 @@ export function ClipLibraryPage() {
     e.preventDefault();
     if (allowRetry && !uploading && !files && e.dataTransfer.files.length) setFiles(Array.from(e.dataTransfer.files));
   }}>
-    <ClipHeader count={result?.total} placeholder="搜索动作、部位或工具" maxLength={160} search={filter.search}
+    <ClipHeader expanded={filtersOpen} onExpand={setFiltersOpen} count={result?.total} placeholder="搜索动作、部位或工具" maxLength={160} search={filter.search}
       onSearch={search => update({ search })} onRefresh={reload} refreshing={refreshing}
       filtered={filtered} onReset={() => { setImportsPage(1); update(initial); }}
       actions={<>
         {deletion.bulk}
-        <button className={button} onClick={() => setRosterOpen(true)}><Users size={16} />人物花名册</button>
-        <button className={button} onClick={() => { setPanel(true); reload(); }}><ListChecks size={16} />入库记录
+        <button className={button + " hm-roster"} title="人物花名册" aria-label="人物花名册" onClick={() => setRosterOpen(true)}><Users size={16} />人物花名册</button>
+        <button className={button + " hm-history"} onClick={() => { setPanel(true); reload(); }}><ListChecks size={16} />入库记录
           {!!history?.active && <Waiting>已完成 {history.completed} / {history.all_total ?? history.total} 条</Waiting>}
           {!!history?.pending && !history?.failed && <span className="badge-slate rounded-md px-1.5 text-xs">{history.pending} 待分析</span>}
           {!!history?.failed && <span className="badge-amber rounded-md px-1.5 text-xs">{history.failed} 失败</span>}
         </button>
         {allowRetry && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-4 h-10 disabled:opacity-50"
-          disabled={uploading} onClick={() => setFiles([])}><Upload size={16} />{uploading ? "正在上传" : "导入原料视频"}</button>}
+          disabled={uploading} onClick={() => setFiles([])}><Upload size={16} />{uploading ? "正在上传" : "导入原料"}</button>}
       </>}
       brandBar={<BrandSpuFilterBar singleRow onTreeLoaded={setTree} brandId={filter.brand} spuId={filter.spu} onChange={(brand, spu) => {
         setImportsPage(1); setHistory(undefined); update({ brand, spu, source: undefined, name: "" });
-      }}>
+      }} />}>
         <LibraryCategories value={{ level: filter.level, fw_class: filter.fw_class, sg_function: filter.sg_function, needs_review: filter.needs_review, replaceable_only: filter.replaceable_only, exclude_festival: filter.exclude_festival }}
           onChange={next => update(next)} />
         <select aria-label="来源平台" value={filter.platform} onChange={e => update({ platform: e.target.value })}
@@ -288,7 +290,7 @@ export function ClipLibraryPage() {
           <option value="">全部平台</option>
           {platforms.map(p => <option key={p.code} value={p.code}>{p.name}</option>)}
         </select>
-      </BrandSpuFilterBar>} />
+    </ClipHeader>
     <ImportProgress material onFilter={item => {
       setBatchId(item.id); setImportsPage(1); setHistory(undefined); setPanel(true); reload();
       setFilter({ ...initial, brand: item.brandId, spu: item.spuId });
@@ -311,14 +313,14 @@ export function ClipLibraryPage() {
             <button className="theme-text-accent text-sm mt-2" onClick={() => { setImportsPage(1); update(initial); }}>查看全部原料</button>
           </> : <>
             <h3 className="font-medium">暂无可用原料</h3>
-            <p className="text-sm theme-text-muted mt-2">导入原料视频后系统会自动拆解、去字幕静音并入库。</p>
+            <p className="text-sm theme-text-muted mt-2">导入原料后系统会自动拆解、去字幕静音并入库。</p>
           </>}
         </div> :
         <div className={clipGrid}>
           {result.items.map(item => <Card key={item.id} item={item} check={deletion.check} show={() => setSelected(item)}
             filter={() => update({ source: item.source_id, name: item.original_name })} />)}
         </div>}
-      {result && result.total > 0 && <Pagination name="原料" total={result.total} page={filter.page} pageSize={pageSize}
+      {result && result.total > 0 && <Pagination sizes={CLIP_PAGE_SIZES} name="原料" total={result.total} page={filter.page} pageSize={pageSize}
         loading={refreshing} onChange={(page, size) => {
           setRefreshing(true);
           setPageSize(size);
@@ -381,7 +383,7 @@ export function ClipLibraryPage() {
                   <span className="inline-flex items-center gap-1 theme-text-muted whitespace-nowrap tabular-nums">
                     <User size={11} />
                     {row.creator_name}
-                    {row.created_at ? ` · ${formatDateTime(row.created_at)}` : ""}
+                    {row.created_at ? ` ${formatDateTime(row.created_at)}` : ""}
                   </span>
                 )}
                 {row.stage === "catalog" && row.status === "ready" && (

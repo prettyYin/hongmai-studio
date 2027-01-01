@@ -11,6 +11,7 @@ export interface TourStep {
 
 export type PageTourKey =
   | "dashboard"
+  | "clip"
   | "live"
   | "feishu"
   | "materials"
@@ -30,6 +31,7 @@ export interface PageTourConfig {
 const STORAGE_PREFIX = "hongmai_onboarding_seen_v1:";
 
 export function resolveTourKey(pathname: string): PageTourKey | null {
+  if (/^\/clip-lab\/(sources|library|outputs)\/?$/.test(pathname)) return "clip";
   if (pathname === "/") return "dashboard";
   if (pathname.startsWith("/live")) return "live";
   if (pathname.startsWith("/feishu")) return "feishu";
@@ -69,15 +71,23 @@ export function markPageTourSeen(userId: number | string, pageKey: PageTourKey):
 }
 
 export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
+  clip: {
+    key: "clip",
+    pageTitle: "剪辑工作台",
+    steps: [
+      { id: "clip-sections", title: "切换素材库", description: "查看原片、剪辑原料和裂变成片。", selector: '.hm-tabs nav', placement: "bottom" },
+      { id: "clip-filter", title: "查找视频", description: "按品牌和商品筛选，点击封面预览。", selector: ".hm-catalog-tools", placement: "bottom" },
+    ],
+  },
   dashboard: {
     key: "dashboard",
     pageTitle: "总览看板",
     steps: [
       {
         id: "dash-welcome",
-        title: "欢迎来到红脉工坊",
+        title: "总览",
         description:
-          "这里是运营中枢总览看板，汇聚直播监控、素材包装、自动化规则与站内消息的实时脉搏。",
+          "查看直播状态、素材和待处理订单。",
         selector: '[data-tour="dashboard-header"]',
         placement: "bottom",
       },
@@ -93,7 +103,7 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
         id: "dash-shortcuts",
         title: "高频业务快捷入口",
         description:
-          "点击对应卡片即可直达直播监控、素材包装台账、包装内容库或视频可见性管理等常用工作台。",
+          "点击对应卡片即可直达直播监控、素材包装台账、包装内容库或视频可见性等常用工作台。",
         selector: '[data-tour="dashboard-shortcuts"]',
         placement: "top",
       },
@@ -107,9 +117,9 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
       },
       {
         id: "dash-topbar",
-        title: "右上角全局工具栏",
+        title: "常用工具",
         description:
-          "随时点击「新手引导」重播当前页说明；铃铛图标接收通知，最右侧头像可编辑昵称、上传头像或修改密码。",
+          "右上角查看通知和个人资料，侧边栏下方切换主题。",
         selector: '[data-tour="topbar-actions"]',
         placement: "bottom",
       },
@@ -117,13 +127,13 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
   },
   live: {
     key: "live",
-    pageTitle: "直播间监控",
+    pageTitle: "直播监控",
     steps: [
       {
         id: "live-head",
-        title: "快手直播间监控看板",
+        title: "直播监控",
         description:
-          "支持手动新增、从磁力金牛导入达人直播间，并支持「一键全部探测」与「刷新」实时掌握开播状态。",
+          "可新增直播间或从金牛导入。点「巡检全部」检查直播状态。",
         selector: '[data-tour="live-header"]',
         placement: "bottom",
       },
@@ -155,11 +165,11 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
   },
   feishu: {
     key: "feishu",
-    pageTitle: "飞书通知组",
+    pageTitle: "飞书通知",
     steps: [
       {
         id: "feishu-head",
-        title: "飞书通知组管理",
+        title: "飞书通知",
         description:
           "在这里配置不同品牌/业务的飞书群 Webhook 机器人，用于直播开播提醒与嗨创余额不足熔断告警。",
         selector: '[data-tour="feishu-header"]',
@@ -185,21 +195,21 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
   },
   materials: {
     key: "materials",
-    pageTitle: "素材与包装台账",
+    pageTitle: "素材台账",
     steps: [
       {
         id: "mat-head",
-        title: "素材与包装核心工作台",
+        title: "素材台账",
         description:
-          "支持批量查短链入库、从磁力金牛视频库选品同步，以及查看个人创建的素材包装与打标全链路状态。",
+          "可按素材 ID 批量导入，也可从金牛视频库选择。",
         selector: '[data-tour="materials-header"]',
         placement: "bottom",
       },
       {
         id: "mat-tabs",
-        title: "三大核心视图切换",
+        title: "切换视图",
         description:
-          "可在「素材台账」「包装订单中心」「自动化规则」之间自由切换，覆盖手动包装、进度追踪与定时全自动包装。",
+          "在台账查看素材，在包装订单跟进进度，在自动化规则设置定时任务。",
         selector: '[data-tour="materials-tabs"]',
         placement: "bottom",
       },
@@ -207,15 +217,15 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
         id: "mat-filters",
         title: "多维筛选与自定义列",
         description:
-          "直接选择品牌或账户。点「筛选」可按状态和导入时间查找素材，点右侧「列设置」可调整表格列。",
+          "选择品牌或商品。点「筛选」可指定账户、状态和日期。切换到「明细表格」后可设置列。",
         selector: '[data-tour="materials-filters"]',
         placement: "bottom",
       },
       {
         id: "mat-table",
-        title: "素材列表与多模式组合包装",
+        title: "预览与批量操作",
         description:
-          "支持单条或勾选多条素材发起「组合包装」，按评论分组配比独立随机抽评并预览；下单后后台自动异步给金牛素材打标。",
+          "点封面播放，点素材名查看详情。勾选多条素材后可批量操作。",
         selector: '[data-tour="materials-table"]',
         placement: "top",
       },
@@ -261,11 +271,11 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
   },
   visibility: {
     key: "visibility",
-    pageTitle: "视频可见性管理",
+    pageTitle: "视频可见性",
     steps: [
       {
         id: "vis-head",
-        title: "视频可见性管理",
+        title: "视频可见性",
         description:
           "用于清理投流素材的个人主页曝光：本地上传素材先同步主页再删除，已同步主页素材直接执行删除并同步台账。",
         selector: '[data-tour="visibility-header"]',
@@ -359,7 +369,7 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
   },
   admin_audit: {
     key: "admin_audit",
-    pageTitle: "操作审计日志",
+    pageTitle: "操作日志",
     steps: [
       {
         id: "audit-head",
@@ -389,11 +399,11 @@ export const PAGE_TOURS: Record<PageTourKey, PageTourConfig> = {
   },
   admin_settings: {
     key: "admin_settings",
-    pageTitle: "系统与配置",
+    pageTitle: "系统设置",
     steps: [
       {
         id: "set-head",
-        title: "系统与配置",
+        title: "系统设置",
         description: "按类别切换设置。右上角可刷新状态。",
         selector: '[data-tour="settings-tabs"]',
         placement: "bottom",

@@ -33,8 +33,8 @@ function identifier(item: CredentialPoolItem) {
   if (item.provider === "sandbase") return item.masked_summary?.api_key;
   if (item.provider === "yunyeka") return [
     item.public_identifier || item.masked_summary?.tokenId, item.masked_summary?.tokenKey,
-  ].filter(Boolean).join(" · ");
-  return [item.meta?.brand_name, item.meta?.oauth_account_name, item.public_identifier].filter(Boolean).join(" · ");
+  ].filter(Boolean).join(" ");
+  return [item.meta?.brand_name, item.meta?.oauth_account_name, item.public_identifier].filter(Boolean).join(" ");
 }
 
 const button = "theme-btn-secondary inline-flex items-center gap-1.5 text-xs px-3 h-8 rounded-lg cursor-pointer disabled:opacity-50";

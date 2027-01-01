@@ -115,7 +115,7 @@ export function RoleEditor({ role, permissions, onClose, onSaved }: RoleEditorPr
                     title={group.label} onClick={() => setModuleKey(group.key)}
                     className={"flex w-full items-center gap-1 justify-between rounded-lg py-2.5 px-2.5 text-left text-[13px] cursor-pointer " +
                       (active.key === group.key ? "badge-crimson font-semibold" : "hover:bg-[var(--surface-hover)]")}>
-                    <span>{group.label.replace(/^系统配置 · /, "")}</span>
+                    <span>{group.label.replace(/^系统配置 /, "")}</span>
                     <span className="shrink-0 text-xs tabular-nums opacity-75">{group.count}/{group.total}</span>
                   </button>
                 ))}

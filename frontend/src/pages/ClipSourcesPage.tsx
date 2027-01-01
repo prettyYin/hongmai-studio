@@ -1,9 +1,12 @@
+import { MediaImage } from "@/components/MediaImage";
+import { UserAvatar } from "@/components/UserAvatar";
+import { formatDateTime } from "@/lib/format";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useClipPlayback } from "@/components/clip-lab/useClipPlayback";
 import { ProgressBar, Waiting } from "@/components/clip-lab/ClipProgress";
 import { useCatalogDelete } from "@/components/clip-lab/useCatalogDelete";
 import {
-  Film, Play, Upload, User, X,
+  Film, Play, Upload, X,
 } from "lucide-react";
 import { ClipHeader, clipButton as action, clipField as input, clipGrid, clipSelect, useClipBrands } from "@/components/clip-lab/ClipHeader";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
@@ -11,7 +14,7 @@ import { useClipUploads } from "@/components/ClipUploadQueue";
 import { RemixActions, useQuickRemix } from "@/components/clip-lab/QuickRemix";
 import { formatBytes, ImportProgress, SourceImport } from "@/components/clip-lab/SourceImport";
 import { Pagination } from "@/components/Pagination";
-import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
+import { CLIP_PAGE_SIZES } from "@/lib/pagination";
 import { Modal, ModalActions } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
@@ -47,7 +50,7 @@ function useSourceCache() {
 
 function duration(ms: number) {
   const n = Math.floor(ms / 1000);
-  return Math.floor(n / 60) + ":" + String(n % 60).padStart(2, "0") + "." + Math.floor(ms % 1000 / 100);
+  return String(Math.floor(n / 60)).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0");
 }
 
 function Cover({ source }: { source: ClipSource }) {
@@ -76,7 +79,7 @@ function Cover({ source }: { source: ClipSource }) {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [covers, key, source.id]);
-  return url ? <img alt="" src={url} className="absolute inset-0 size-full object-cover object-top motion-safe:transition-transform duration-300 motion-safe:group-hover:scale-105" /> : <Film size={16} />;
+  return url ? <MediaImage fallback={<Film size={18} />} alt="" src={url} className="absolute inset-0 size-full object-contain motion-safe:transition-transform duration-300 motion-safe:group-hover:scale-105" /> : <Film size={16} />;
 }
 
 function Preview({ source, playback }: { source: ClipSource; playback: ReturnType<typeof useClipPlayback> }) {
@@ -92,12 +95,26 @@ function Preview({ source, playback }: { source: ClipSource; playback: ReturnTyp
   }, [covers, source.id, source.cover_version]);
   const [failed, setFailed] = useState(false);
   if (failed || error) return <div className="text-center py-16">
-    <button className={action} onClick={() => { setFailed(false); retry(); }}>{error || "预览加载失败"} · 重试</button>
+    <button className={action} onClick={() => { setFailed(false); retry(); }}>{error || "预览加载失败"} 重试</button>
   </div>;
   return base ? <video className="w-full rounded-xl bg-black max-h-[66vh]" controls autoPlay playsInline
     style={{ aspectRatio: source.width + " / " + source.height }} poster={poster || undefined}
     src={base + "/sources/" + source.id} onError={() => setFailed(true)} /> :
     <div className="text-center py-16"><Waiting>正在载入视频</Waiting></div>;
+}
+
+function SourceAuthor({ source }: { source: ClipSource }) {
+  const { user } = useAuth();
+  const own = user && user.id === source.created_by;
+  const name = own ? user.display_name || user.username : source.creator_name;
+  const avatar = own ? user.avatar_url : source.creator_avatar_url;
+  return <div className="hm-source-author">
+    <div>
+      <UserAvatar key={avatar} avatarUrl={avatar} name={name} size="xs" />
+      <span>{name}</span>
+    </div>
+    <time dateTime={source.created_at}>{formatDateTime(source.created_at).replaceAll("/", "-")}</time>
+  </div>;
 }
 
 function SourceCard({ source: s, check, preview, retry, quick }: {
@@ -109,11 +126,9 @@ function SourceCard({ source: s, check, preview, retry, quick }: {
 }) {
   const ready = s.status === "ready";
   const [label, badge] = states[s.status];
-  const date = new Date(s.created_at);
-  const shortDate = String(date.getMonth() + 1).padStart(2, "0") + "/" + String(date.getDate()).padStart(2, "0");
-  return <article className="relative glass-panel glass-panel-hover rounded-2xl overflow-hidden min-w-0 flex flex-col">
+  return <article className="hm-source-card relative min-w-0">
     {check(s, s.original_name)}
-    <button type="button" className="group relative w-full aspect-[4/5] grid place-items-center overflow-hidden bg-[var(--surface-inset)]"
+    <button type="button" className="group relative grid place-items-center overflow-hidden bg-[var(--surface-inset)]"
       onClick={preview} aria-label={"预览 " + s.original_name}>
       {ready ? <>
         <Cover source={s} />
@@ -128,25 +143,13 @@ function SourceCard({ source: s, check, preview, retry, quick }: {
         {s.status === "processing" && <ProgressBar label="视频分析进度" percent={s.progress} />}
       </div>}
     </button>
-    <div className="flex flex-col flex-1 p-2.5 sm:p-4 gap-1.5">
-      <button type="button" className="truncate text-left text-sm sm:text-[15px] font-semibold enabled:hover:text-[var(--accent-1)]"
-        disabled={!ready} onClick={preview} title={s.original_name}>{s.original_name}</button>
-      <div className="flex items-center gap-1.5 text-xs theme-text-secondary min-w-0" title={s.brand_name + " · " + s.spu_name}>
-        <span className="size-2 rounded-full shrink-0" style={{ backgroundColor: s.brand_color || "var(--accent-1)" }} />
-        <span className="truncate">{s.brand_name}</span>
-        <span className="opacity-50 shrink-0">·</span>
-        <span className="truncate theme-text-muted">{s.spu_name}</span>
-      </div>
-      <div className="flex items-center justify-between gap-2 text-xs theme-text-muted min-w-0"
-        title={[s.creator_name, date.toLocaleString("zh-CN"), formatBytes(s.size_bytes)].join(" · ")}>
-        <span className="inline-flex items-center gap-1 min-w-0 text-[var(--text-main)]/80">
-          <User size={12} className="shrink-0 opacity-75" />
-          <span className="truncate">{s.creator_name}</span>
-        </span>
-        <time className="shrink-0 tabular-nums text-[11px]" dateTime={s.created_at}>{shortDate}</time>
-      </div>
+    <div className="hm-source-info">
+      <button type="button" className="text-left font-semibold enabled:hover:text-[var(--accent-1)]"
+        onClick={preview} title={s.original_name}>{s.original_name.replace(/\.[^.]+$/, "")}</button>
+      <div className="theme-text-secondary">{s.brand_name} {s.spu_name}</div>
+      <SourceAuthor source={s} />
       {s.error && <p role="alert" className="text-xs break-words text-[var(--tone-rose-text)]">{s.error}</p>}
-      {ready ? <div className="mt-auto pt-2 flex items-center gap-2">
+      {ready ? <div className="hm-source-remix flex">
         <RemixActions source={s.id} quick={quick} />
       </div> : s.status === "failed" && retry && <button className={action + " mt-2"} onClick={retry}>重新分析</button>}
     </div>
@@ -176,7 +179,7 @@ export function ClipSourcesPage() {
   const [files, setFiles] = useState<File[] | null>(null);
   const [preview, setPreview] = useState<ClipSource | null>(null);
   const [filter, setFilter] = useState(initial?.filter ?? reset);
-  const [pageSize, setPageSize] = useState(initial?.pageSize ?? DEFAULT_PAGE_SIZE);
+  const [pageSize, setPageSize] = useState(initial?.pageSize ?? CLIP_PAGE_SIZES[0]);
   const [more, setMore] = useState(cache.more);
   const [options, setOptions] = useState<ClipFilters>({ creators: [], batches: [] });
   const [error, setError] = useState("");
@@ -256,7 +259,7 @@ export function ClipSourcesPage() {
       actions={<>
         {deletion.bulk}
         {allowImport && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-4 h-10 disabled:opacity-50"
-          onClick={() => setFiles([])} disabled={busy}><Upload size={16} />{busy ? "正在上传" : "导入对标视频"}</button>}
+          onClick={() => setFiles([])} disabled={busy}><Upload size={16} />{busy ? "正在上传" : "导入原片"}</button>}
       </>}
       brandBar={<BrandSpuFilterBar singleRow brandId={filter.brand} spuId={filter.spu} onTreeLoaded={setTree}
         onChange={(brand, spu) => update({ brand, spu })} />}>
@@ -295,23 +298,23 @@ export function ClipSourcesPage() {
             className="w-full rounded-xl border border-dashed border-[var(--border-strong)] flex flex-col items-center justify-center py-20 gap-2 hover:bg-[var(--surface-hover)]">
             <span className="p-3.5 badge-crimson rounded-2xl mb-2"><Upload size={25} /></span>
             <span className="font-semibold">拖入视频，或点击选择文件</span>
-            <span className="text-sm theme-text-muted">导入对标视频，分析后可一键裂变</span>
+            <span className="text-sm theme-text-muted">导入原片，分析后可一键裂变</span>
           </button>}
-        </div> : <div className={clipGrid}>
+        </div> : <div className={clipGrid + " hm-sources"}>
           {result.items.map(s => <SourceCard key={s.id} source={s} check={deletion.check} quick={quick} preview={() => setPreview(s)}
             retry={allowImport ? () => retry(s.id) : undefined} />)}
         </div>}
-      {result && result.total > 0 && <Pagination name="原片" page={filter.page} pageSize={pageSize} total={result.total}
+      {result && result.total > 0 && <Pagination sizes={CLIP_PAGE_SIZES} name="原片" page={filter.page} pageSize={pageSize} total={result.total}
         loading={refreshing} onChange={(page, size) => { setRefreshing(true); setPageSize(size); update({ page }); }} />}
     </section>
     {files && <SourceImport tree={tree} initialFiles={files} selectedBrand={filter.brand} selectedSpu={filter.spu}
       memoryKey={"clip-lab:last-spu:" + user?.id} onClose={() => setFiles(null)}
       onSubmit={(brand, spu) => { setFilter({ ...reset, brand, spu }); setFiles(null); }} />}
-    {preview && <Modal title={preview.original_name} subtitle={[preview.brand_name, preview.spu_name, preview.width && preview.width + " × " + preview.height, preview.frame_count && preview.frame_count + " 帧", formatBytes(preview.size_bytes)].filter(Boolean).join(" · ")}
+    {preview && <Modal title={preview.original_name} subtitle={[preview.brand_name, preview.spu_name, preview.width && preview.width + " × " + preview.height, preview.frame_count && preview.frame_count + " 帧", formatBytes(preview.size_bytes)].filter(Boolean).join(" ")}
       open onClose={() => setPreview(null)}>
       {preview.status === "ready" ? <Preview source={preview} playback={playback} /> : <p>{preview.error || states[preview.status][0]}</p>}
       <ModalActions className="mt-4">
-        <span className="text-xs theme-text-muted mr-auto">{preview.creator_name} · {new Date(preview.created_at).toLocaleString("zh-CN")}</span>
+        <div className="mr-auto"><SourceAuthor source={preview} /></div>
         {deletion.single(preview)}
         {preview.status === "ready" && <div className="w-40"><RemixActions source={preview.id} quick={quick} /></div>}
       </ModalActions>

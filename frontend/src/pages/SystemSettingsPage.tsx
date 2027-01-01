@@ -1,3 +1,4 @@
+import { WorkspaceTitle, WorkspaceTabs } from "@/components/Layout";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
@@ -8,7 +9,6 @@ import {
   RefreshCw,
   Save,
   Search,
-  Settings,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -1323,21 +1323,19 @@ export function SystemSettingsPage() {
   return (
     <div className="space-y-6">
       <div data-tour="settings-header" className="flex items-center justify-between gap-2">
-        <h1 className="text-xl sm:text-2xl font-extrabold text-[var(--text-main)] flex items-center gap-2">
-          <Settings className="w-6 h-6 text-[var(--accent-3)]" />系统与配置
-        </h1>
-        <button type="button" disabled={loading} className={secondary}
-          onClick={() => { setCreatorRefresh(n => n + 1); void loadAll(); }}>
-          <RefreshCw size={16} className={loading ? "animate-spin" : ""} />刷新状态
-        </button>
-      </div>
-      <nav aria-label="设置分类" data-tour="settings-tabs"
+        <WorkspaceTitle>系统设置</WorkspaceTitle>
+      <WorkspaceTabs><nav aria-label="设置分类" data-tour="settings-tabs"
         className="flex justify-between sm:justify-start gap-1 sm:gap-10 border-b border-[var(--border-subtle)]">
         {tabs.map(tab => <button key={tab.id} type="button" aria-current={activeTab === tab.id ? "page" : undefined}
           className={"border-b-[3px] pb-3 sm:px-2 text-sm sm:text-base font-semibold whitespace-nowrap cursor-pointer transition-colors " +
             (activeTab === tab.id ? "border-[var(--accent-1)] theme-text-main" : "border-transparent theme-text-muted hover:text-[var(--text-main)]")}
           onClick={() => setTab(tab.id)}>{tab.label}</button>)}
-      </nav>
+      </nav></WorkspaceTabs>
+        <button type="button" disabled={loading} className={secondary}
+          onClick={() => { setCreatorRefresh(n => n + 1); void loadAll(); }}>
+          <RefreshCw size={16} className={loading ? "animate-spin" : ""} />刷新状态
+        </button>
+      </div>
       {activeTab === "accounts" && <>
         {canOAuthRead && <AuthorizationSettings accounts={oauthAccounts} configured={appConfigured} loading={loading}
           onApp={openEditGlobalApp} onClear={handleClearGlobalApp} onBind={() => setAddTarget("bind")}
@@ -1675,7 +1673,7 @@ export function SystemSettingsPage() {
                       </span>
                       <span className="font-mono">
                         {sbTestResult.latency_ms} ms
-                        {sbTestResult.status_code ? ` · HTTP ${sbTestResult.status_code}` : ""}
+                        {sbTestResult.status_code ? ` HTTP ${sbTestResult.status_code}` : ""}
                       </span>
                     </div>
                     {sbTestResult.exit_location && (
@@ -1796,8 +1794,8 @@ export function SystemSettingsPage() {
                       {m.goods_name}
                     </div>
                     <div className="text-[11px] text-[var(--text-muted)]">
-                      单价 ¥{m.goods_price} · 数量 {m.goods_min_num}~{m.goods_max_num}
-                      {m.goods_beishu && m.goods_beishu > 1 ? ` · 倍数 ${m.goods_beishu}` : ""}
+                      单价 ¥{m.goods_price} 数量 {m.goods_min_num}~{m.goods_max_num}
+                      {m.goods_beishu && m.goods_beishu > 1 ? ` 倍数 ${m.goods_beishu}` : ""}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -1847,8 +1845,8 @@ export function SystemSettingsPage() {
                       [{g.id}] {g.goodsName}
                     </div>
                     <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                      单价 ¥{g.goodsPrice} · 下单数量范围 {g.goodsMinNum}~{g.goodsMaxNum}
-                      {g.goodsBeiShu && g.goodsBeiShu > 1 ? ` · 倍数 ${g.goodsBeiShu}` : ""}
+                      单价 ¥{g.goodsPrice} 下单数量范围 {g.goodsMinNum}~{g.goodsMaxNum}
+                      {g.goodsBeiShu && g.goodsBeiShu > 1 ? ` 倍数 ${g.goodsBeiShu}` : ""}
                     </div>
                   </div>
                 ))}
@@ -1865,13 +1863,13 @@ export function SystemSettingsPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-sm font-bold text-[var(--text-main)]">
-                        配置商品 #{selectedGood.id} · {selectedGood.goodsName}
+                        配置商品 #{selectedGood.id} {selectedGood.goodsName}
                       </div>
                       <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                        单价 ¥{selectedGood.goodsPrice} · 数量范围 {selectedGood.goodsMinNum}~
+                        单价 ¥{selectedGood.goodsPrice} 数量范围 {selectedGood.goodsMinNum}~
                         {selectedGood.goodsMaxNum}
                         {selectedGood.goodsBeiShu && selectedGood.goodsBeiShu > 1
-                          ? ` · 倍数 ${selectedGood.goodsBeiShu}`
+                          ? ` 倍数 ${selectedGood.goodsBeiShu}`
                           : ""}
                       </div>
                     </div>

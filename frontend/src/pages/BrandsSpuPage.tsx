@@ -1,3 +1,5 @@
+import { RecordTable } from "@/components/RecordTable";
+import { WorkspaceTitle } from "@/components/Layout";
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Check,
@@ -432,11 +434,7 @@ export function BrandsSpuPage() {
         data-tour="brands-header"
         className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
       >
-        <div>
-          <h1 className="text-2xl font-extrabold text-[var(--text-main)]">
-            品牌与商品管理
-          </h1>
-        </div>
+        <WorkspaceTitle>品牌与商品</WorkspaceTitle>
         <div className="flex items-center gap-2.5">
           <button
             type="button"
@@ -615,7 +613,7 @@ export function BrandsSpuPage() {
                   <div>
                     <div className="flex items-center gap-2">
                       <h2 className="text-base font-bold text-[var(--text-main)]">
-                        {selectedBrand.name} · 商品目录
+                        {selectedBrand.name} 商品目录
                       </h2>
                       <StatusBadge variant={selectedBrand.is_active ? "emerald" : "slate"}>
                         {selectedBrand.is_active ? "启用中" : "已停用"}
@@ -650,7 +648,7 @@ export function BrandsSpuPage() {
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+                <RecordTable className="w-full text-left border-collapse">
                   <thead>
                     <tr className="theme-table-head text-xs">
                       <th className="py-3 px-4 font-semibold">商品名称</th>
@@ -787,7 +785,7 @@ export function BrandsSpuPage() {
                       })
                     )}
                   </tbody>
-                </table>
+                </RecordTable>
               </div>
             </GlassCard>
           )}
@@ -798,7 +796,7 @@ export function BrandsSpuPage() {
       <Modal
         open={brandModalOpen}
         onClose={() => setBrandModalOpen(false)}
-        title={editingBrand ? `编辑品牌 · ${editingBrand.name}` : "新增品牌"}
+        title={editingBrand ? `编辑品牌 ${editingBrand.name}` : "新增品牌"}
       >
         <form onSubmit={handleSaveBrand} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -898,8 +896,8 @@ export function BrandsSpuPage() {
         onClose={() => setSpuModalOpen(false)}
         title={
           editingSpu
-            ? `编辑商品 · ${editingSpu.name}`
-            : `新增商品 · ${selectedBrand?.name || ""}`
+            ? `编辑商品 ${editingSpu.name}`
+            : `新增商品 ${selectedBrand?.name || ""}`
         }
       >
         <form onSubmit={handleSaveSpu} className="space-y-4">
@@ -958,7 +956,7 @@ export function BrandsSpuPage() {
       <Modal
         open={batchModalOpen}
         onClose={() => setBatchModalOpen(false)}
-        title={`批量导入商品 · ${selectedBrand?.name || ""}`}
+        title={`批量导入商品 ${selectedBrand?.name || ""}`}
         subtitle="每行一条，支持「商品名称」或「商品名称|商品编码|商品说明」格式，重名条目将自动幂等跳过"
       >
         <form onSubmit={handleBatchImportSpu} className="space-y-4">

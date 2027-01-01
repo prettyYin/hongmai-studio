@@ -160,7 +160,7 @@ export function AnnouncementBell() {
         type="button"
         onClick={() => setOpen((v) => !v)}
         className="relative p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-main)] transition cursor-pointer"
-        title="站内公告与版本更新日志"
+        aria-label="公告" title="站内公告与版本更新日志"
       >
         <Megaphone className="w-4 h-4" />
         {unreadCount > 0 && (
@@ -174,7 +174,7 @@ export function AnnouncementBell() {
         createPortal(
           <div
             ref={panelRef}
-            className="fixed top-16 right-4 sm:right-20 z-[1000] w-[calc(100vw-2rem)] sm:w-[440px] max-h-[80vh] flex flex-col rounded-2xl border border-[var(--border-strong)] bg-[var(--modal-bg)] shadow-2xl overflow-hidden"
+            className="fixed top-[68px] right-4 sm:right-20 z-[1000] w-[calc(100vw-2rem)] sm:w-[440px] max-h-[80vh] flex flex-col rounded-2xl border border-[var(--border-strong)] bg-[var(--modal-bg)] shadow-2xl overflow-hidden"
           >
             <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">

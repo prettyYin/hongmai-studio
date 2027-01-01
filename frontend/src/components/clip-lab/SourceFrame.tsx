@@ -122,7 +122,8 @@ export function SourceFrame({ frame, mode = "thumbnail", priority = false, onIma
     <span ref={box} className="clip-frame">
       {image?.frame === frame
         ? image.url
-          ? <img src={image.url} alt={alt} className={full ? "object-contain" : "object-cover"} draggable={false} />
+          ? <img src={image.url} alt={alt} className={full ? "object-contain" : "object-cover"} draggable={false}
+              onError={() => setImage(current => current === image ? { frame, url: null } : current)} />
           : <span className="inline-flex gap-1 text-xs" role="img" aria-label="读取失败">
               <ImageOff size={16} />{full && "原帧加载失败"}
             </span>

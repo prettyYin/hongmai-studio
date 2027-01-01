@@ -1,3 +1,7 @@
+import { MediaImage } from "@/components/MediaImage";
+import { matchesRoom } from "@/lib/workspaceFilters";
+import { BrandSelect } from "@/components/BrandSelect";
+import { WorkspaceTitle } from "@/components/Layout";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
@@ -72,38 +76,14 @@ function AnchorAvatar({
   isLive?: boolean;
   sizeClass?: string;
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [src]);
-
-  const showImg = Boolean(src && src.trim() && !imgFailed);
-
   return (
-    <div className="relative shrink-0">
-      {showImg ? (
-        <img
-          src={src as string}
-          alt={name}
-          onError={() => setImgFailed(true)}
-          className={`${sizeClass} object-cover border ${
-            isLive
-              ? "border-emerald-400/60"
-              : "border-[var(--border-subtle)] bg-[var(--surface)]"
-          }`}
-        />
-      ) : (
-        <div
-          className={`${sizeClass} flex items-center justify-center font-bold border ${
-            isLive
-              ? "badge-emerald"
-              : "bg-[var(--surface)] border-[var(--border-subtle)] text-[var(--text-main)]"
-          }`}
-        >
-          {name?.slice(0, 1) || "播"}
-        </div>
-      )}
+    <div className="relative shrink-0" data-live-cover>
+      <MediaImage src={src} alt={name}
+        className={sizeClass + " object-cover border " + (isLive ? "border-emerald-400/60" : "border-[var(--border-subtle)]")}
+        fallback={<div className={sizeClass + " flex items-center justify-center font-bold border " +
+          (isLive ? "badge-emerald" : "bg-[var(--surface)] border-[var(--border-subtle)] text-[var(--text-main)]")}>
+          {name?.trim().slice(0, 1) || "播"}
+        </div>} />
       {isLive && (
         <span
           className="live-pulse-ring absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-500 shadow-[0_0_10px_#10b981]"
@@ -172,7 +152,11 @@ export function LiveMonitorPage() {
 
   const [brands, setBrands] = useState<BrandTreeItem[]>([]);
   const [brandFilterId, setBrandFilterId] = useState<number | null>(null);
-  const [rooms, setRooms] = useState<LiveRoom[]>([]);
+  const [allRooms, setRooms] = useState<LiveRoom[]>([]);
+  const [roomSearch, setRoomSearch] = useState("");
+  const [roomState, setRoomState] = useState("");
+  const rooms = useMemo(() => allRooms.filter(room => matchesRoom(room, roomSearch, roomState)),
+    [allRooms, roomSearch, roomState]);
   const [groups, setGroups] = useState<FeishuGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [manualRefreshing, setManualRefreshing] = useState(false);
@@ -595,7 +579,7 @@ export function LiveMonitorPage() {
       );
       await loadAll(false);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "一键全部探测失败", "error");
+      showToast(err instanceof Error ? err.message : "巡检全部失败", "error");
     } finally {
       setCheckingAll(false);
     }
@@ -798,9 +782,7 @@ export function LiveMonitorPage() {
         data-tour="live-header"
         className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
       >
-        <div>
-          <h1 className="text-2xl font-extrabold text-[var(--text-main)]">快手直播间监控看板</h1>
-        </div>
+        <WorkspaceTitle>直播监控</WorkspaceTitle>
         <div className="flex items-center gap-2.5 flex-wrap">
           <div className="inline-flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] overflow-hidden">
             <button
@@ -856,7 +838,7 @@ export function LiveMonitorPage() {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl theme-btn-secondary text-sm font-medium disabled:opacity-60 cursor-pointer"
             >
               <Radar className={`w-4 h-4 ${checkingAll ? "animate-spin" : ""}`} />
-              {checkingAll ? "探测中..." : "一键全部探测"}
+              {checkingAll ? "探测中..." : "巡检全部"}
             </button>
           </PermissionGate>
           <PermissionGate perm={PERMS.LIVE_CREATE}>
@@ -866,7 +848,7 @@ export function LiveMonitorPage() {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl theme-btn-secondary text-sm font-medium cursor-pointer"
             >
               <Download className="w-4 h-4" />
-              从金牛账户导入
+              金牛导入
             </button>
             <button
               type="button"
@@ -880,55 +862,15 @@ export function LiveMonitorPage() {
         </div>
       </div>
 
-      {/* Brand Filter Bar */}
-      {brands.length > 0 && (
-        <div
-          data-tour="live-brand-filter"
-          className="glass-panel rounded-2xl px-4 py-3 border border-[var(--border-subtle)] flex items-center gap-2 flex-wrap"
-        >
-          <span className="text-xs font-semibold text-[var(--text-muted)] shrink-0 mr-1">
-            品牌：
-          </span>
-          {showAllBrandsPill && (
-            <button
-              type="button"
-              onClick={() => setBrandFilterId(null)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                brandFilterId === null
-                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                  : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-              }`}
-            >
-              全部
-            </button>
-          )}
-          {brands.map((brand) => {
-            const active = brandFilterId === brand.id;
-            const monogram = (brand.logo_text || brand.name.slice(0, 1) || "品").slice(0, 2);
-            const badgeColor = brand.accent_color || "var(--accent-1)";
-            return (
-              <button
-                key={brand.id}
-                type="button"
-                onClick={() => setBrandFilterId(brand.id)}
-                className={`inline-flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                  active
-                    ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                    : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-                }`}
-              >
-                <span
-                  className="w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0"
-                  style={{ backgroundColor: badgeColor }}
-                >
-                  {monogram}
-                </span>
-                <span>{brand.name}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <BrandSelect tour="live-brand-filter" brands={brands} allowAll={showAllBrandsPill}
+        value={brandFilterId} onChange={setBrandFilterId}>
+        <input className="theme-input" type="search" placeholder="搜索直播间" aria-label="搜索直播间"
+          value={roomSearch} onChange={e => setRoomSearch(e.target.value)} />
+        <select className="theme-select" aria-label="直播状态" value={roomState} onChange={e => setRoomState(e.target.value)}>
+          <option value="">全部状态</option><option value="live">直播中</option>
+          <option value="offline">未开播</option><option value="unknown">未知</option><option value="error">异常</option>
+        </select>
+      </BrandSelect>
 
       {/* Batch Monitoring Toolbar */}
       {rooms.length > 0 && (
@@ -945,7 +887,7 @@ export function LiveMonitorPage() {
                   onChange={handleSelectAllRooms}
                   className="accent-[var(--accent-1)] w-4 h-4 cursor-pointer"
                 />
-                <span>全选当前列表</span>
+                <span>全选</span>
               </label>
               <span className="text-[var(--text-muted)]">
                 已选 <span className="font-semibold text-[var(--text-main)]">{selectedRoomIds.size}</span> / {rooms.length} 间
@@ -959,7 +901,7 @@ export function LiveMonitorPage() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl theme-btn-secondary font-medium disabled:opacity-50 cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 text-[var(--tone-emerald-text)]" />
-                批量开启监控
+                开启监控
               </button>
               <button
                 type="button"
@@ -968,7 +910,7 @@ export function LiveMonitorPage() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl theme-btn-secondary font-medium disabled:opacity-50 cursor-pointer"
               >
                 <Pause className="w-3.5 h-3.5 text-[var(--tone-amber-text)]" />
-                批量暂停监控
+                暂停监控
               </button>
               {selectedRoomIds.size > 0 && (
                 <button
@@ -990,7 +932,7 @@ export function LiveMonitorPage() {
       ) : rooms.length === 0 ? (
         <GlassCard className="p-12 text-center">
           <p className="text-sm text-[var(--text-muted)]">
-            暂无监控中的直播间，点击右上角「新增直播间」或「从金牛账户导入」开始监控
+            {allRooms.length ? "未找到直播间" : "暂无直播间"}
           </p>
         </GlassCard>
       ) : (
@@ -1255,7 +1197,7 @@ export function LiveMonitorPage() {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editingRoom ? `编辑直播间 · ${editingRoom.anchor_name}` : "新增监控直播间"}
+        title={editingRoom ? `编辑直播间 ${editingRoom.anchor_name}` : "新增监控直播间"}
       >
         <form onSubmit={handleSubmitRoom} className="space-y-4">
           {brands.length > 0 && (
@@ -1452,7 +1394,7 @@ export function LiveMonitorPage() {
       <Modal
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}
-        title="从金牛账户导入授权达人"
+        title="金牛导入授权达人"
         maxWidthClass="max-w-2xl"
       >
         <div className="space-y-4">
@@ -1568,7 +1510,7 @@ export function LiveMonitorPage() {
                         <div className="text-[11px] text-[var(--text-muted)] font-mono truncate">
                           ID: {t.user_id}
                           {t.fans_count !== null && t.fans_count !== undefined
-                            ? ` · 粉丝 ${t.fans_count}`
+                            ? ` 粉丝 ${t.fans_count}`
                             : ""}
                         </div>
                       </div>
@@ -1663,7 +1605,7 @@ export function LiveMonitorPage() {
       <Modal
         open={Boolean(logsRoom)}
         onClose={() => setLogsRoom(null)}
-        title={`状态与异常日志 · ${logsRoom?.anchor_name || ""}`}
+        title={`状态与异常日志 ${logsRoom?.anchor_name || ""}`}
         maxWidthClass="max-w-2xl"
       >
         {logsLoading ? (

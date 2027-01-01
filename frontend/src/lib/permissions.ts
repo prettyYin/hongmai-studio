@@ -45,7 +45,7 @@ export const PERMS = {
   COMMENT_UPDATE: "comment:update",
   COMMENT_DELETE: "comment:delete",
 
-  // 视频可见性管理
+  // 视频可见性
   VISIBILITY_READ: "visibility:read",
   VISIBILITY_READ_ALL: "visibility:read_all",
   VISIBILITY_DELETE: "visibility:delete",
@@ -63,7 +63,7 @@ export const PERMS = {
   RBAC_UPDATE: "rbac:update",
   RBAC_DELETE: "rbac:delete",
 
-  // 系统与配置（7个细分模块）
+  // 系统设置（7个细分模块）
   SYS_OAUTH_READ: "sys_oauth:read",
   SYS_OAUTH_CREATE: "sys_oauth:create",
   SYS_OAUTH_UPDATE: "sys_oauth:update",
@@ -133,17 +133,17 @@ export const PERMISSION_MODULE_LABELS: Record<string, string> = {
   order: "包装订单",
   automation: "自动化规则",
   comment: "包装内容库",
-  visibility: "视频可见性管理",
+  visibility: "视频可见性",
   brand: "品牌与商品",
   rbac: "用户与角色",
-  sys_oauth: "系统配置 · 磁力引擎开放平台",
-  sys_sandbase: "系统配置 · SandBase 短链池",
-  sys_haichuang: "系统配置 · 嗨创凭据池",
-  sys_goods: "系统配置 · 嗨创商品配置",
-  sys_dsp_web: "系统配置 · 金牛网页后台账号",
-  sys_creator: "系统配置 · 快手创作者账号",
-  sys_params: "系统配置 · 全局系统参数",
-  sys_session_alert: "系统配置 · 账号失效告警",
+  sys_oauth: "系统配置 磁力引擎开放平台",
+  sys_sandbase: "系统配置 SandBase 短链池",
+  sys_haichuang: "系统配置 嗨创凭据池",
+  sys_goods: "系统配置 嗨创商品配置",
+  sys_dsp_web: "系统配置 金牛网页后台账号",
+  sys_creator: "系统配置 快手创作者账号",
+  sys_params: "系统配置 全局系统参数",
+  sys_session_alert: "系统配置 账号失效告警",
   announcement: "站内公告与更新日志",
   audit: "操作审计日志",
 };

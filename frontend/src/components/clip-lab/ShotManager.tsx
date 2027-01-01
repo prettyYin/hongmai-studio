@@ -1,3 +1,4 @@
+import { MediaImage } from "@/components/MediaImage";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, LoaderCircle, LockKeyhole, LockKeyholeOpen, Pause, PencilLine, Play, X } from "lucide-react";
 import { SpeechStatus, type VoiceEditor } from "./RemixSpeech";
@@ -8,7 +9,7 @@ import { UnifiedShotEditModal } from "./UnifiedShotEditModal";
 import { useClipPlayback } from "./useClipPlayback";
 import { cueTime } from "@/lib/remixClock";
 import { shotReplacements } from "@/lib/shotReplacements";
-import { sectionNames, typeTint } from "./RecommendationList";
+import { SectionTag, typeTint } from "./RecommendationList";
 import { seconds, studio, type CustomReplacement, type CustomReplaceLevel, type ShotNode, type Snapshot } from "@/lib/clipStudio";
 import type { Plan, Position } from "@/lib/clipRemix";
 
@@ -152,12 +153,12 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
       inheritedCustomParent ?? (custom ? label : undefined),
     )).filter(Boolean) : [];
     const replacementHint = coverage && [
-      "成片 · " + markNames[coverage],
+      "成片 " + markNames[coverage],
       ...sources.map(source => [
         source.original_name,
         "第 " + source.first_shot + (source.last_shot !== source.first_shot ? "～" + source.last_shot : "") + " 镜",
         source.whole ? seconds(source.duration_ms/1000) : source.speed.toFixed(2) + "×",
-      ].join(" · ")),
+      ].join(" ")),
     ].join("\n");
     const customLockHint = lockedByCustomParent
       ? "已由上级「" + inheritedCustomParent + "」整体替换"
@@ -198,19 +199,20 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
       : undefined;
     const isDonorCustom = custom?.audio_mode === "donor";
     const capsuleSpeed = custom && !isDonorCustom && custom.speed && Math.abs(custom.speed - 1) > 0.005
-      ? " · " + custom.speed.toFixed(2) + "×"
+      ? " " + custom.speed.toFixed(2) + "×"
       : "";
     return <div key={n.key} id={"shot-" + n.key} data-replacement={coverage} className="border-b last:border-0 border-[var(--border-subtle)]">
       <div ref={current ? currentRow : undefined}
-        className={`flex items-center gap-1 pr-2 py-2.5 ${rowTint} ${lockMark}`} style={{ paddingLeft: 6+depth*12 }}>
-        {n.children.length > 0 ? <button className={icon} aria-label={(expand ? "收起" : "展开")+label}
+        data-kind={n.section} data-current={current}
+        className={`hm-shot-row ${rowTint} ${lockMark}`}
+        style={{ paddingLeft: 10 + depth * 10, ...(n.section ? typeTint[n.section] : {}) }}>
+        {n.children.length > 0 && <button className={"hm-shot-fold " + icon} aria-label={(expand ? "收起" : "展开")+label}
           aria-expanded={expand} onClick={() => { setOpened(old => expand ? old.filter(k => k !== n.key) : [...old, n.key]); }}>
-          {expand ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</button> :
-          <span className="w-7 shrink-0" />}
-        <div className="relative min-w-0 flex-1 flex items-center gap-2.5">
-          {!n.slot && <span className="relative shrink-0 w-12 h-12 sm:w-16 rounded-lg overflow-hidden bg-black/30">
+          {expand ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</button>}
+        <div className="hm-shot-content">
+          {!n.slot && <span className="hm-shot-image relative shrink-0 rounded-lg overflow-hidden bg-black/30">
             {customCoverUrl
-              ? <img src={customCoverUrl} alt={custom!.original_name} className="w-full h-full object-cover" />
+              ? <MediaImage fallback={<ShotThumbnail frame={start} start={start} end={start + 1} />} src={customCoverUrl} alt={custom!.original_name} className="w-full h-full object-contain" />
               : n.children.length || (n.last !== undefined && n.last > n.first)
                 ? <ShotThumbnail frame={start} start={start} end={start + 1} />
                 : <ShotThumbnail frame={start + Math.floor((end-start-1)/2)} start={start} end={end} timeline />}
@@ -223,9 +225,10 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
               </span>
             </>}
           </span>}
-          <span className="min-w-0 flex-1">
-            <button className="flex items-center gap-x-2 gap-y-1 text-xs theme-text-muted flex-wrap tabular-nums after:absolute after:inset-0"
+          <div className="hm-shot-body">
+            <button className="hm-shot-heading flex items-center gap-x-2 gap-y-1 text-xs theme-text-muted flex-wrap tabular-nums after:absolute after:inset-0"
               aria-current={current} title={replacementHint} onClick={() => locate(false)}>
+              {n.section && <SectionTag kind={n.section} />}
               <span className={coverage && ("rounded-md border px-1.5 py-0.5 font-semibold whitespace-nowrap " + marks[coverage])}>
                 {label}
                 {coverage && <span className="sr-only">，成片{markNames[coverage]}</span>}
@@ -235,9 +238,7 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
                   : result && own && (row.replacement?.whole || row.replacement?.custom_audio_mode === "donor")
                     ? row.replacement.duration_ms
                     : n.end_ms-n.start_ms)/1000)}</span>
-              {n.section && <span className="clip-badge clip-group-tag whitespace-nowrap" style={typeTint[n.section]}>
-                {sectionNames[n.section]}
-              </span>}
+
             </button>
             {lockedByCustomParent && (
               <span className="block text-xs theme-text-muted mt-1">
@@ -249,7 +250,7 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
                 {custom && (
                   <span className="inline-flex items-center gap-1 max-w-full rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
                     <span className="truncate max-w-[200px]" title={custom.original_name}>
-                      自定义 · {custom.original_name} · {isDonorCustom ? "素材原声" : "原片声"}{capsuleSpeed}
+                      自定义 {custom.original_name} {isDonorCustom ? "素材原声" : "原片声"}{capsuleSpeed}
                     </span>
                     <button
                       type="button"
@@ -273,8 +274,7 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
                 )}
               </span>
             )}
-            {!lockedByCustomParent && !custom && n.speech && !(expand && children.length) && <span className="block text-sm leading-relaxed mt-1 whitespace-pre-wrap break-words"
-              aria-label="口播稿">{n.lines?.length && editor.speech ? n.lines.map((k, i) => {
+            {!lockedByCustomParent && !custom && n.speech && !(expand && children.length) && <span aria-label="口播稿" className="hm-speech">{n.lines?.length && editor.speech ? n.lines.map((k, i) => {
                 const c = editor.speech!.cues[k], change = editor.changes[k];
                 return <span key={k} data-cue={k} role="button" tabIndex={0} title={"定位到 " + clock(cueTime(n, c))}
                   className={"relative cursor-pointer hover:underline hover:text-[var(--accent-1)] " +
@@ -290,30 +290,32 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
                   {change ? change.text ?? c.original : c.text}
                 </span>;
               }) : n.speech}</span>}
-          </span>
+          </div>
         </div>
-        {(canOpenModal || lockedByCustomParent) && <button
-          type="button"
-          disabled={!canOpenModal || busy}
-          className={icon + " " + editBtnStyle}
-          aria-label={"编辑" + label}
-          title={lockedByCustomParent ? "已由上级整体替换，不可单独编辑" : custom ? "编辑替换画面 / 口播" : hasSpeech ? "替换画面 / 编辑口播" : "替换画面"}
-          onClick={() => {
-            editor.stop();
-            setModalTarget({ node: n, tab: canEditCustom ? "video" : "speech" });
-          }}>
-          <PencilLine size={15} />
-        </button>}
-        <button className={icon + (playing ? " theme-btn-primary" : "")} onClick={() => locate(true)}
-          aria-pressed={playing} aria-label={(playing ? "暂停" : "播放")+label} title={(playing ? "暂停" : "播放")+label}>
-          {playing ? <Pause size={15} fill="currentColor" /> : <Play size={15} />}
-        </button>
-        {!readOnly && <button className={"rounded-lg size-7 grid place-items-center shrink-0 " + lockButton}
-          title={hint} aria-label={hint+label} aria-pressed={locked || !!custom || lockedByCustomParent}
-          disabled={inherited || !!custom || lockedByCustomParent || disablePins}
-          onClick={() => pin(n.key, direct)}>
-          {locked || custom || lockedByCustomParent ? <LockKeyhole size={16} /> : <LockKeyholeOpen size={16} />}
-        </button>}
+        <div className="hm-shot-actions">
+          {(canOpenModal || lockedByCustomParent) && <button
+            type="button"
+            disabled={!canOpenModal || busy}
+            className={icon + " " + editBtnStyle}
+            aria-label={"编辑" + label}
+            title={lockedByCustomParent ? "已由上级整体替换，不可单独编辑" : custom ? "编辑替换画面 / 口播" : hasSpeech ? "替换画面 / 编辑口播" : "替换画面"}
+            onClick={() => {
+              editor.stop();
+              setModalTarget({ node: n, tab: canEditCustom ? "video" : "speech" });
+            }}>
+            <PencilLine size={15} />
+          </button>}
+          <button className={icon + (playing ? " theme-btn-primary" : "")} onClick={() => locate(true)}
+            aria-pressed={playing} aria-label={(playing ? "暂停" : "播放")+label} title={(playing ? "暂停" : "播放")+label}>
+            {playing ? <Pause size={15} fill="currentColor" /> : <Play size={15} />}
+          </button>
+          {!readOnly && <button className={"rounded-lg size-7 grid place-items-center shrink-0 " + lockButton}
+            title={hint} aria-label={hint+label} aria-pressed={locked || !!custom || lockedByCustomParent}
+            disabled={inherited || !!custom || lockedByCustomParent || disablePins}
+            onClick={() => pin(n.key, direct)}>
+            {locked || custom || lockedByCustomParent ? <LockKeyhole size={16} /> : <LockKeyholeOpen size={16} />}
+          </button>}
+        </div>
       </div>
       {expand && children}
     </div>;
@@ -339,7 +341,7 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
     </header>
     {scriptStatus}
     <SpeechStatus editor={editor} parent={parent} locate={locateCue} />
-    <div ref={list} className="overflow-auto max-h-[60vh] lg:[contain:size] lg:flex-1 lg:max-h-none">
+    <div ref={list} className="hm-shot-list overflow-auto max-h-[60vh] lg:[contain:size] lg:flex-1 lg:max-h-none">
       <SourceFrames sourceId={plan.source_id}>
         <ThumbnailSheets sourceId={plan.source_id}>
           {tree.length ? tree : <p className="p-6 text-sm theme-text-muted">暂无镜头</p>}

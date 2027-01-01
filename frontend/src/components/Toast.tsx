@@ -135,7 +135,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     <ToastContext.Provider value={{ showToast }}>
       <style>{`@keyframes toastCountdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }`}</style>
       {children}
-      <div className="fixed top-4 right-4 z-[9999] flex flex-col gap-2 max-w-md w-full pointer-events-none px-4 sm:px-0">
+      <div className="fixed top-4 right-0 sm:right-4 z-[9999] flex flex-col gap-2 max-w-md w-full pointer-events-none px-4 sm:px-0">
         <AnimatePresence>
           {toasts.map((t) => (
             <ToastCard key={t.id} toast={t} onClose={remove} />

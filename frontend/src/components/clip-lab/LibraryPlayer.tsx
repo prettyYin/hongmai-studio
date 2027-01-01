@@ -1,3 +1,4 @@
+import { MediaImage } from "@/components/MediaImage";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Download, Film, Layers, LoaderCircle, Play } from "lucide-react";
 import { Modal, ModalCloseButton } from "@/components/Modal";
@@ -31,7 +32,7 @@ function rowDisplayTitle(item: Asset, preferSummary: boolean) {
 }
 
 function formatZone(zone?: string) {
-  return zone ? zone.replace(/\s*·\s*/g, " · ") : "";
+  return zone ? zone.replace(/\s*·\s*/g, " ") : "";
 }
 
 const SetPreviewOpen = createContext<(open: boolean) => void>(() => {});
@@ -115,7 +116,7 @@ export function AssetMedia({ item, player = false, suspended = false, mediaEditi
       : "";
     if (playback.error || videoErr) {
       return <button className="text-sm text-white/80 px-6" onClick={() => { setVideoErr(""); playback.retry(); }}>
-        {playback.error || videoErr} · 重新加载</button>;
+        {playback.error || videoErr} 重新加载</button>;
     }
     return streamUrl ? (
       <video ref={video} key={streamUrl} className="h-full w-full object-contain"
@@ -125,7 +126,7 @@ export function AssetMedia({ item, player = false, suspended = false, mediaEditi
       <div className="flex items-center gap-2 text-white/75 text-sm"><LoaderCircle size={16} className="animate-spin" />正在准备预览</div>
     );
   }
-  return url ? <img alt="" className="absolute inset-0 size-full object-cover object-[center_40%] transition-transform duration-300 group-hover:scale-105" src={url} />
+  return url ? <MediaImage fallback={<Film className="text-white/50" />} alt="" className="absolute inset-0 size-full object-contain transition-transform duration-300 group-hover:scale-105" src={url} />
     : <Film className="text-white/50" aria-hidden />;
 }
 
@@ -160,7 +161,7 @@ function Thumbnail({ item }: { item: Asset }) {
     }
   }, [mode, setPreviewOpen]);
 
-  const label = "预览" + (item.has_children ? "组合" : "片段") + " · " + item.display_name;
+  const label = "预览" + (item.has_children ? "组合" : "片段") + " " + item.display_name;
   const close = () => setMode("idle");
   return <>
     <button type="button" ref={button} aria-label={label} aria-haspopup="dialog"
@@ -170,7 +171,7 @@ function Thumbnail({ item }: { item: Asset }) {
       className={"relative grid place-items-center shrink-0 w-11 mr-3 aspect-[9/16] rounded-lg bg-black overflow-hidden " +
         "origin-left transition-transform duration-200 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-[var(--accent-1)] " +
         (mode === "hover" ? "z-10 scale-[1.4] shadow-xl ring-1 ring-[var(--accent-1)]" : "")}>
-      {cover.url ? <img alt="" src={cover.url} className="absolute inset-0 size-full object-contain" />
+      {cover.url ? <MediaImage fallback={<Film />} alt="" src={cover.url} className="absolute inset-0 size-full object-contain" />
         : <Film className="text-white/50" size={18} />}
       {mode === "hover" && preview.url && !preview.error &&
         <video muted autoPlay loop playsInline src={preview.url} poster={cover.url || undefined}
@@ -192,7 +193,7 @@ function Thumbnail({ item }: { item: Asset }) {
         <ModalCloseButton closeLabel="关闭预览" onClose={close} />
       </header>
       <div className="h-[min(74dvh,800px)] bg-black grid place-items-center">
-        {preview.error ? <button className="text-white text-sm" onClick={preview.retry}>{preview.error} · 重新加载</button>
+        {preview.error ? <button className="text-white text-sm" onClick={preview.retry}>{preview.error} 重新加载</button>
           : preview.url ? <video controls autoPlay playsInline src={preview.url} poster={cover.url || undefined}
             onError={preview.fail} className="size-full min-h-0 object-contain" />
           : <LoaderCircle className="animate-spin text-white" aria-label="加载预览" />}
@@ -213,7 +214,7 @@ function AssetRow({ item, select, matched, source = false, preferSummary = false
           {matched && <span className="badge-emerald rounded px-1.5 py-0.5 mr-1.5 text-xs">匹配</span>}
           {rowDisplayTitle(item, preferSummary)}
         </span>
-        <span className="block text-xs theme-text-muted mt-1.5 tabular-nums">{item.has_children && "组合 · "}{duration(item)}</span>
+        <span className="block text-xs theme-text-muted mt-1.5 tabular-nums">{item.has_children && "组合 "}{duration(item)}</span>
         {source && <span className="block text-xs theme-text-muted truncate mt-1" title={item.original_name}>来源：{item.original_name}</span>}
       </span>
       <ChevronRight className="shrink-0" size={16} />
@@ -242,7 +243,7 @@ function Relatives({ item, select }: { item: Asset; select: (a: Asset) => void }
       {data.alternatives.map(([first, ...others]) => <div key={first.id}>
         <AssetRow item={first} select={select} source />
         {others.length > 0 && <details className="pl-4">
-          <summary className="text-xs cursor-pointer theme-text-accent">其他剪法 · {others.length}</summary>
+          <summary className="text-xs cursor-pointer theme-text-accent">其他剪法 {others.length}</summary>
           {others.map(a => <AssetRow item={a} key={a.id} select={select} source />)}
         </details>}
       </div>)}
@@ -337,7 +338,7 @@ function PlayerContent({ item, select, search, deleteAction }: {
             {categoryParts.length > 0 && (
               <div className="flex items-baseline gap-3.5 py-2.5 leading-relaxed">
                 <span className="w-9 shrink-0 theme-text-muted">分类</span>
-                <span className="min-w-0 theme-text-main [overflow-wrap:anywhere]">{categoryParts.join(" · ")}</span>
+                <span className="min-w-0 theme-text-main [overflow-wrap:anywhere]">{categoryParts.join(" ")}</span>
               </div>
             )}
             {zoneText && (
@@ -362,7 +363,7 @@ function PlayerContent({ item, select, search, deleteAction }: {
                 <div className="flex flex-wrap gap-1.5 min-w-0">
                   {v1?.has_festival_timing && (
                     <span className="badge-amber rounded-md px-2 py-0.5 font-medium">
-                      节日时效 · {v1.festival_tag || "大促节点"}
+                      节日时效 {v1.festival_tag || "大促节点"}
                     </span>
                   )}
                   {v1?.is_aigc && (

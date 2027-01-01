@@ -111,8 +111,8 @@ export function ScopePolicyEditor(props: ScopePolicyEditorProps) {
   }
 
   const title = isPlatform
-    ? (editingPlatform ? `编辑平台策略 · ${editingPlatform.name}` : "新增平台")
-    : `配置品牌权限上限 · ${editingBrand?.name ?? ""}`;
+    ? (editingPlatform ? `编辑平台策略 ${editingPlatform.name}` : "新增平台")
+    : `配置品牌权限上限 ${editingBrand?.name ?? ""}`;
 
   return (
     <Modal open onClose={() => { if (!saving) onClose(); }} maxWidthClass="max-w-3xl" title={title}>
@@ -210,7 +210,7 @@ export function ScopePolicyEditor(props: ScopePolicyEditorProps) {
                       <button key={group.key} type="button" onClick={() => setModuleKey(group.key)}
                         className={"flex w-full items-center gap-1 justify-between rounded-lg py-2 px-2.5 text-left text-[13px] " +
                           (active.key === group.key ? "badge-crimson font-semibold" : "hover:bg-[var(--surface-hover)]")}>
-                        <span>{group.label.replace(/^系统配置 · /, "")}</span>
+                        <span>{group.label.replace(/^系统配置 /, "")}</span>
                         <span className="shrink-0 text-xs tabular-nums opacity-75">{group.count}/{group.total}</span>
                       </button>
                     ))}

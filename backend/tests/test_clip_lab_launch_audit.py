@@ -307,6 +307,32 @@ def test_upload_rejects_invalid_part_and_tampered_retransmit(tmp_path, monkeypat
 
 # ---------------- 2. Permissions, Brand Isolation & Ownership ----------------
 
+def test_source_avatar_follows_uploader_and_brand_scope(tmp_path, monkeypatch):
+    ctx = _build_env(tmp_path, monkeypatch)
+    try:
+        creator = ctx.u_szt_ks
+        src, _ = _make_ready_source(ctx.db, ctx.b_szt.id, ctx.spu_szt.id, creator.id,
+                                    "source.mp4", "a" * 64, destination="benchmark")
+        monkeypatch.setattr("app.api.v1.clip_lab.read_times", lambda _: [0, 33, 66])
+        path = "/api/v1/clip-lab/sources"
+        ctx.admin.avatar_path = "reader.jpg"
+        for filename in (None, "upload.png", "replacement.jpg", None):
+            creator.avatar_path = filename
+            ctx.db.commit()
+            expected = f"/api/v1/auth/avatars/{filename}" if filename else None
+            listing = ctx.client.get(path, headers=ctx.h_admin).json()["items"]
+            detail = ctx.client.get(f"{path}/{src.id}", headers=ctx.h_admin).json()
+            for item in (listing[0], detail):
+                assert item["creator_name"] == creator.display_name
+                assert item["creator_avatar_url"] == expected
+                assert "avatar_path" not in item
+            assert not ctx.client.get(path, headers=ctx.h_cr_ks).json()["items"]
+            assert ctx.client.get(f"{path}/{src.id}", headers=ctx.h_cr_ks).status_code == 404
+    finally:
+        ctx.app.dependency_overrides.clear()
+        ctx.db.close()
+
+
 def test_viewer_blocked_and_cross_brand_source_asset_isolation(tmp_path, monkeypatch):
     ctx = _build_env(tmp_path, monkeypatch)
     try:
@@ -399,6 +425,12 @@ def test_library_folding_variants_matches_and_festival_filter(tmp_path, monkeypa
         assert res.json()["total"] == 2
         folded = next(i for i in items if i["visual_group_id"] == "vg_same")
         assert folded["variant_count"] == 2
+        assert {item["spu_name"] for item in items} == {ctx.spu_szt.name}
+        filtered = ctx.client.get(
+            f"/api/v1/clip-lab/assets?level=shot&source_id={s1.id}&page_size=12", headers=ctx.h_szt_ks
+        )
+        assert filtered.status_code == 200
+        assert [item["spu_name"] for item in filtered.json()["items"]] == [ctx.spu_szt.name]
         assert folded["variant_durations_ms"] == sorted([a1.duration_ms, a2.duration_ms])
 
         # exclude_festival hides a3

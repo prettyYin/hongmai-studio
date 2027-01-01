@@ -42,7 +42,8 @@ if (-not (Test-ClipService)) {
     New-Item -ItemType Directory -Path $state -Force | Out-Null
     Push-Location $backend
     try {
-        & uv.exe sync --python 3.12
+        # Keep optional speech runtimes installed separately for this workstation.
+        & uv.exe sync --python 3.12 --inexact
         if ($LASTEXITCODE -ne 0) { throw 'Backend setup failed.' }
     } finally { Pop-Location }
     if (-not $UseBuiltFrontend -or -not (Test-Path -LiteralPath (Join-Path $frontend 'dist\index.html'))) {

@@ -1,3 +1,4 @@
+import { WorkspaceTitle } from "@/components/Layout";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronLeft, ChevronRight, CheckCircle2, Keyboard, LoaderCircle, PencilLine, Redo2, RotateCcw, Save, Trash2, Undo2 } from "lucide-react";
 import { Waiting } from "@/components/clip-lab/ClipProgress";
@@ -217,20 +218,20 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
 
   return (
     <section className="clip-review">
-      <header className="flex flex-wrap gap-3 items-center">
+      <header className="hm-titlebar flex flex-wrap gap-3 items-center">
         <button type="button" className="clip-icon theme-btn-secondary" aria-label={backLabel} title={backLabel} onClick={() => void leave()}>
           <ArrowLeft size={17} />
         </button>
         <div className="flex-1 min-w-0 basis-48 max-sm:basis-[75%]">
-          <h1 className="text-xl font-bold">切点校对</h1>
+          <WorkspaceTitle>切点校对</WorkspaceTitle>
           <p className="theme-text-muted text-xs truncate mt-1" title={[source.brand_name, source.spu_name, source.original_name,
-            source.width + " × " + source.height, Number(source.fps.toFixed(2)) + " fps"].join(" · ")}>
-            {source.spu_name} · {source.original_name}
+            source.width + " × " + source.height, Number(source.fps.toFixed(2)) + " fps"].join(" ")}>
+            {source.spu_name} {source.original_name}
           </p>
         </div>
         <div className="flex gap-2 flex-wrap items-center ml-auto">
           {!confirmed && <button type="button" className="clip-save-state" disabled={!!conflict || saving || committing}
-            onClick={() => void save(false)} title={"保存草稿（Ctrl+S） · " + source.engine + " · v" + saved.version}>
+            onClick={() => void save(false)} title={"保存草稿（Ctrl+S） " + source.engine + " v" + saved.version}>
             {saving ? <LoaderCircle size={14} className="animate-spin" /> : draft.justSaved ? <Check size={14} /> : <PencilLine size={14} />}
             <span aria-live="polite">{problem ? "未保存" : saving ? "保存中" : draft.justSaved ? "草稿已保存" : "保存草稿"}</span>
           </button>}
@@ -252,7 +253,7 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
         </div>
       </header>
       {batch.length > 0 && <div className="clip-alert badge-amber flex-wrap" role="status">
-        <span>待整批入库 · 已确认 {batch.length - pending.length} / {batch.length} 条</span>
+        <span>待整批入库 已确认 {batch.length - pending.length} / {batch.length} 条</span>
         {pending.length === 0
           ? <button type="button" className="clip-link" disabled={committing || conflict}
               onClick={() => void releaseBatch()}>{commit === "batch" ? <Waiting>提交中</Waiting> : "整批入库"}</button>

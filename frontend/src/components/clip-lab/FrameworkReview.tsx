@@ -215,18 +215,18 @@ export function FrameworkReview({
             <h1 className="text-lg font-bold">v1.0 框架与镜头组校对</h1>
             {data?.kind && (
               <span className={"text-xs px-2 py-0.5 rounded-full border " + (data.kind === "confirmed" ? "badge-emerald" : "badge-slate")}>
-                {data.kind === "confirmed" ? "人工已确认" : data.kind === "draft" ? "草稿" : "AI 自动建议"} · v{data.version}
+                {data.kind === "confirmed" ? "人工已确认" : data.kind === "draft" ? "草稿" : "AI 自动建议"} v{data.version}
               </span>
             )}
             {data?.current?.summary && (
               <span className="text-xs theme-text-muted tabular-nums">
-                {data.current.summary.framework_count} 框架 · {data.current.summary.group_count} 组 · {data.current.summary.shot_count} 镜
-                · 均置信 {Math.round(data.current.summary.avg_confidence * 100)}%
+                {data.current.summary.framework_count} 框架 {data.current.summary.group_count} 组 {data.current.summary.shot_count} 镜
+                均置信 {Math.round(data.current.summary.avg_confidence * 100)}%
               </span>
             )}
           </div>
           <p className="text-xs theme-text-muted truncate mt-0.5">
-            {source.brand_name} / {source.spu_name} · {source.original_name}
+            {source.brand_name} / {source.spu_name} {source.original_name}
           </p>
         </div>
 
@@ -277,7 +277,7 @@ export function FrameworkReview({
                 />
               </div>
               <div className="text-xs theme-text-muted text-center tabular-nums">
-                当前帧：{preview.frame} / {source.frame_count} · {fmtSec(preview.frame / source.fps)}
+                当前帧：{preview.frame} / {source.frame_count} {fmtSec(preview.frame / source.fps)}
               </div>
             </div>
 
@@ -294,13 +294,13 @@ export function FrameworkReview({
                         (active ? "border-[var(--accent-1)] bg-[var(--surface-hover)]" : "border-[var(--border-subtle)] hover:bg-[var(--surface-inset)]")}>
                       <div className="flex items-center gap-2">
                         <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded text-white shrink-0"
-                          style={{ background: meta.color }}>{fw.id} · {meta.name_zh}</span>
+                          style={{ background: meta.color }}>{fw.id} {meta.name_zh}</span>
                         <span className="text-xs font-medium truncate flex-1">{fw.title}</span>
                         {fw.needs_review && <AlertTriangle size={14} className="text-amber-500 shrink-0" />}
                       </div>
                       <div className="flex items-center justify-between text-[11px] theme-text-muted mt-1.5 tabular-nums">
                         <span>{fmtSec(fw.start_sec)} – {fmtSec(fw.end_sec)}</span>
-                        <span>{fw.groups.length} 组 · 置信 {Math.round(fw.confidence * 100)}%</span>
+                        <span>{fw.groups.length} 组 置信 {Math.round(fw.confidence * 100)}%</span>
                       </div>
                     </button>
                   );
@@ -317,7 +317,7 @@ export function FrameworkReview({
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-bold px-2 py-1 rounded-lg text-white"
                       style={{ background: fwMeta(activeFw.fw_class).color }}>
-                      {activeFw.id} · {fwMeta(activeFw.fw_class).name_zh}
+                      {activeFw.id} {fwMeta(activeFw.fw_class).name_zh}
                     </span>
                     <button type="button" className="clip-button theme-btn-secondary !h-8 !px-2.5 text-xs"
                       onClick={() => playSpan(activeFw.start_frame, activeFw.end_frame)}>
@@ -326,7 +326,7 @@ export function FrameworkReview({
                   </div>
                   <span className={"text-xs px-2 py-0.5 rounded-full border tabular-nums " +
                     (activeFw.needs_review ? "badge-amber" : "badge-emerald")}>
-                    置信度 {Math.round(activeFw.confidence * 100)}% {activeFw.needs_review ? "· 建议人工复核" : "· 自动通过"}
+                    置信度 {Math.round(activeFw.confidence * 100)}% {activeFw.needs_review ? "建议人工复核" : "自动通过"}
                   </span>
                 </div>
 
@@ -434,9 +434,9 @@ export function FrameworkReview({
                     <div key={g.id} className="glass-panel rounded-2xl p-4 space-y-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[11px] font-semibold px-2 py-0.5 rounded text-white"
-                          style={{ background: gm.color }}>{g.id} · {gm.name_zh}</span>
+                          style={{ background: gm.color }}>{g.id} {gm.name_zh}</span>
                         <span className="text-xs theme-text-muted tabular-nums">
-                          {fmtSec(g.start_sec)} – {fmtSec(g.end_sec)} · S{g.shot_indices[0]}–S{g.shot_indices[g.shot_indices.length - 1]}
+                          {fmtSec(g.start_sec)} – {fmtSec(g.end_sec)} S{g.shot_indices[0]}–S{g.shot_indices[g.shot_indices.length - 1]}
                         </span>
                         <button type="button" className="ml-auto clip-button theme-btn-secondary !h-7 !px-2 text-xs"
                           onClick={() => playSpan(g.start_frame, g.end_frame)}>

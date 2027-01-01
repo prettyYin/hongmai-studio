@@ -80,7 +80,7 @@ export function ThemeSwitcher({ variant = "sidebar", className = "" }: ThemeSwit
           className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-main)] text-xs font-medium transition-colors cursor-pointer ${className}`}
         >
           <Palette className="w-3.5 h-3.5 text-[var(--accent-1)]" />
-          <span className="hidden sm:inline">{currentTheme.name}</span>
+          <span>主题</span>
         </button>
       ) : variant === "pill" ? (
         <button
@@ -111,7 +111,7 @@ export function ThemeSwitcher({ variant = "sidebar", className = "" }: ThemeSwit
           <span className="flex items-center gap-2 min-w-0">
             <Palette className="w-4 h-4 text-[var(--accent-1)] shrink-0" />
             <span className="text-xs font-medium text-[var(--text-main)] truncate">
-              主题 · {currentTheme.name}
+              主题 {currentTheme.name}
             </span>
           </span>
           <span className="flex items-center -space-x-1 shrink-0">
@@ -125,7 +125,7 @@ export function ThemeSwitcher({ variant = "sidebar", className = "" }: ThemeSwit
           </span>
         </button>
       )}
-      <Modal open={open} onClose={() => setOpen(false)} title="护眼配色主题切换"
+      <Modal open={open} onClose={() => setOpen(false)} title="外观"
         closeLabel="关闭主题切换弹窗" maxWidthClass="max-w-2xl">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {themes.map((item) => (

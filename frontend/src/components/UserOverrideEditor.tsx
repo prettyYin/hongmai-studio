@@ -81,7 +81,7 @@ export function UserOverrideEditor({ user, permissions, onClose, onSaved }: User
 
   return (
     <Modal open onClose={() => { if (!saving) onClose(); }} maxWidthClass="max-w-3xl"
-      title={`个人权限微调 · ${user.display_name || user.username}`}>
+      title={`个人权限微调 ${user.display_name || user.username}`}>
       <form onSubmit={save} className="space-y-4 [&_button:enabled]:cursor-pointer">
         <p className="text-xs theme-text-muted leading-relaxed">
           公式：<span className="theme-text-main font-medium">（角色权限 ∩ 平台上限 ∩ 品牌上限）∪ 单独允许 − 单独禁止</span>。
@@ -117,7 +117,7 @@ export function UserOverrideEditor({ user, permissions, onClose, onSaved }: User
                   <button key={group.key} type="button" onClick={() => setModuleKey(group.key)}
                     className={"flex w-full items-center gap-1 justify-between rounded-lg py-2 px-2.5 text-left text-[13px] " +
                       (active.key === group.key ? "badge-crimson font-semibold" : "hover:bg-[var(--surface-hover)]")}>
-                    <span>{group.label.replace(/^系统配置 · /, "")}</span>
+                    <span>{group.label.replace(/^系统配置 /, "")}</span>
                     {group.ovCount > 0 && <span className="shrink-0 text-[11px] px-1.5 rounded-full bg-amber-500/20 text-amber-300 tabular-nums">{group.ovCount}</span>}
                   </button>
                 ))}
@@ -166,7 +166,7 @@ export function UserOverrideEditor({ user, permissions, onClose, onSaved }: User
         <ModalActions>
           <span className="text-xs theme-text-muted tabular-nums mr-auto">
             已微调：<span className="text-emerald-400 font-semibold">+{allowCount} 允许</span>
-            {" · "}
+            {" "}
             <span className="text-rose-400 font-semibold">−{denyCount} 禁止</span>
           </span>
           <ModalButton onClick={onClose} disabled={saving}>取消</ModalButton>

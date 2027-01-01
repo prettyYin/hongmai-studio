@@ -1,3 +1,6 @@
+import { RecordTable } from "@/components/RecordTable";
+import { BrandSelect } from "@/components/BrandSelect";
+import { WorkspaceTitle } from "@/components/Layout";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -256,7 +259,7 @@ export function CreatorVisibilityPage() {
     if (!acc.oauth_account_id && !acc.advertiser_id) {
       setEspVideos([]);
       setEspTotal(0);
-      setEspError("当前创作者账号尚未关联磁力金牛账户，请前往「系统与配置 → 快手创作者账号」关联后再挑选视频");
+      setEspError("当前创作者账号尚未关联磁力金牛账户，请前往「系统设置 → 快手创作者账号」关联后再挑选视频");
       return;
     }
 
@@ -356,7 +359,7 @@ export function CreatorVisibilityPage() {
 
   const handleOpenDeletePreview = async () => {
     if (!selectedAccountId) {
-      showToast("请先在「系统与配置」绑定并选择一个创作者账号", "warning");
+      showToast("请先在「系统设置」绑定并选择一个创作者账号", "warning");
       return;
     }
     if (activeTargetIds.length === 0) {
@@ -438,9 +441,7 @@ export function CreatorVisibilityPage() {
         data-tour="visibility-header"
         className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
       >
-        <div>
-          <h1 className="text-2xl font-extrabold text-[var(--text-main)]">视频可见性管理</h1>
-        </div>
+        <WorkspaceTitle>视频可见性</WorkspaceTitle>
         <PermissionGate perm={PERMS.SYS_CREATOR_READ}>
           <button
             type="button"
@@ -448,63 +449,13 @@ export function CreatorVisibilityPage() {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl theme-btn-secondary text-sm cursor-pointer shrink-0"
           >
             <Settings className="w-4 h-4 text-[var(--accent-3)]" />
-            前往系统与配置管理账号
+            管理账号
           </button>
         </PermissionGate>
       </div>
 
-      {/* Brand Filter Bar */}
-      {brands.length > 0 && (
-        <div className="glass-panel rounded-2xl px-4 py-3 border border-[var(--border-subtle)] flex items-center gap-2 flex-wrap">
-          <span className="text-xs font-semibold text-[var(--text-muted)] shrink-0 mr-1">
-            品牌：
-          </span>
-          {showAllBrandsPill && (
-            <button
-              type="button"
-              onClick={() => {
-                setBrandFilterId(null);
-                setLogsPage(1);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                brandFilterId === null
-                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                  : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-              }`}
-            >
-              全部
-            </button>
-          )}
-          {brands.map((brand) => {
-            const active = brandFilterId === brand.id;
-            const monogram = (brand.logo_text || brand.name.slice(0, 1) || "品").slice(0, 2);
-            const badgeColor = brand.accent_color || "var(--accent-1)";
-            return (
-              <button
-                key={brand.id}
-                type="button"
-                onClick={() => {
-                  setBrandFilterId(brand.id);
-                  setLogsPage(1);
-                }}
-                className={`inline-flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                  active
-                    ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                    : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-                }`}
-              >
-                <span
-                  className="w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0"
-                  style={{ backgroundColor: badgeColor }}
-                >
-                  {monogram}
-                </span>
-                <span>{brand.name}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <BrandSelect brands={brands} value={brandFilterId} allowAll={showAllBrandsPill}
+        onChange={id => { setBrandFilterId(id); setLogsPage(1); }} />
 
       <PermissionGate perm={PERMS.VISIBILITY_RECOVER_DELETE}>
         {pendingDeleteRecovery && pendingDeleteRecovery.total > 0 && (
@@ -531,7 +482,7 @@ export function CreatorVisibilityPage() {
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-[var(--tone-rose-text)]" />
-            同步主页并批量删除工作台
+            批量删除
           </h2>
           <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-0.5">
             <button
@@ -544,7 +495,7 @@ export function CreatorVisibilityPage() {
               }`}
             >
               <Film className="w-3.5 h-3.5" />
-              从磁力金牛视频库挑选
+              金牛视频库
             </button>
             <button
               type="button"
@@ -556,7 +507,7 @@ export function CreatorVisibilityPage() {
               }`}
             >
               <ListChecks className="w-3.5 h-3.5" />
-              手动粘贴素材 ID
+              粘贴素材 ID
             </button>
           </div>
         </div>
@@ -564,7 +515,7 @@ export function CreatorVisibilityPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
           <div className="lg:col-span-6">
             <label className="block text-xs text-[var(--text-muted)] mb-1">
-              当前执行创作者账号
+              创作者账号
             </label>
             <div className="flex items-center gap-2">
               <select
@@ -575,7 +526,7 @@ export function CreatorVisibilityPage() {
               >
                 {accounts.length === 0 ? (
                   <option value="">
-                    {accountsLoading ? "加载账号中..." : "尚未配置创作者账号，请前往「系统与配置」添加"}
+                    {accountsLoading ? "加载账号中..." : "未绑定创作者账号"}
                   </option>
                 ) : (
                   accounts.map((a) => {
@@ -585,7 +536,7 @@ export function CreatorVisibilityPage() {
                       <option key={a.id} value={a.id}>
                         {bName ? `[${bName}] ` : ""}
                         {a.label} ({a.nickname || a.kuaishou_uid || a.status})
-                        {a.oauth_account_name ? ` · 金牛:${a.oauth_account_name}` : ""}
+                        {a.oauth_account_name ? ` 金牛:${a.oauth_account_name}` : ""}
                       </option>
                     );
                   })
@@ -710,7 +661,7 @@ export function CreatorVisibilityPage() {
             {accounts.length === 0 && !accountsLoading ? (
               <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-inset)] p-8 text-center space-y-2">
                 <div className="text-xs text-[var(--text-muted)]">
-                  尚未绑定快手创作者账号，请先前往「系统与配置 → 快手创作者账号」扫码或粘贴 Cookie 添加
+                  尚未绑定快手创作者账号，请先前往「系统设置 → 快手创作者账号」扫码或粘贴 Cookie 添加
                 </div>
                 <PermissionGate perm={PERMS.SYS_CREATOR_READ}>
                   <button
@@ -719,7 +670,7 @@ export function CreatorVisibilityPage() {
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg theme-btn-secondary text-xs cursor-pointer"
                   >
                     <Settings className="w-3.5 h-3.5" />
-                    前往系统与配置
+                    系统设置
                   </button>
                 </PermissionGate>
               </div>
@@ -733,7 +684,7 @@ export function CreatorVisibilityPage() {
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg theme-btn-secondary text-xs cursor-pointer"
                   >
                     <Settings className="w-3.5 h-3.5" />
-                    前往系统与配置关联
+                    系统设置关联
                   </button>
                 </PermissionGate>
               </div>
@@ -743,7 +694,7 @@ export function CreatorVisibilityPage() {
                 className="rounded-xl border border-[var(--border-subtle)] overflow-hidden"
               >
                 <div ref={espListRef} className="overflow-x-auto max-h-[420px]">
-                  <table className="w-full text-left border-collapse">
+                  <RecordTable className="w-full text-left border-collapse">
                     <thead className="sticky top-0 z-10 bg-[var(--modal-bg)]">
                       <tr className="theme-table-head text-xs">
                         <th className="py-2.5 px-3 w-9">
@@ -854,7 +805,7 @@ export function CreatorVisibilityPage() {
                         })
                       )}
                     </tbody>
-                  </table>
+                  </RecordTable>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 px-3 py-2 border-t border-[var(--border-subtle)]">
@@ -930,7 +881,7 @@ export function CreatorVisibilityPage() {
       <GlassCard data-tour="visibility-logs" className="overflow-hidden">
         <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <h3 className="text-base font-bold text-[var(--text-main)]">
-            视频删除操作记录（已同步素材台账）
+            执行记录
           </h3>
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -973,7 +924,7 @@ export function CreatorVisibilityPage() {
           </div>
         </div>
         <div ref={logsListRef} className="max-h-[60vh] overflow-auto">
-          <table className="w-full text-left border-collapse">
+          <RecordTable className="w-full text-left border-collapse">
             <thead className="sticky top-0 z-10 bg-[var(--modal-bg)]">
               <tr className="theme-table-head text-xs">
                 <th className="py-3 px-4 whitespace-nowrap">时间</th>
@@ -1053,7 +1004,7 @@ export function CreatorVisibilityPage() {
                 })
               )}
             </tbody>
-          </table>
+          </RecordTable>
         </div>
         {logsTotal > 0 && (
           <div className="px-3 py-2 border-t border-[var(--border-subtle)]">
@@ -1073,7 +1024,7 @@ export function CreatorVisibilityPage() {
         title={deleteResult ? "批量删除执行结果" : "批量删除前预检与高危二次确认"}
         subtitle={
           previewData
-            ? `操作账号：${previewData.creator_account_label} · 共 ${previewData.total} 条`
+            ? `操作账号：${previewData.creator_account_label} 共 ${previewData.total} 条`
             : undefined
         }
         maxWidthClass="max-w-3xl"
@@ -1337,7 +1288,7 @@ export function CreatorVisibilityPage() {
                       </span>
                       {renderActionBadge(it.action)}
                       <StatusBadge variant={it.account_active ? "emerald" : "rose"}>
-                        {it.creator_account_label} · {it.account_active ? "已恢复" : "未恢复"}
+                        {it.creator_account_label} {it.account_active ? "已恢复" : "未恢复"}
                       </StatusBadge>
                     </div>
                     {it.error_message && (

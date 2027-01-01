@@ -223,7 +223,7 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
             {[shot, null].map(n => <button key={n ?? "full"} type="button" aria-pressed={scope === n}
               className={"flex-1 rounded-xl p-3 " + (scope === n ? "theme-btn-primary" : "theme-btn-secondary")}
               disabled={pending} onClick={() => setWhole(n == null)}>
-              {n ? "当前第 " + n + " 镜" : originals.length ? "整片 · 仅普通镜头" : "整片"}</button>)}
+              {n ? "当前第 " + n + " 镜" : originals.length ? "整片 仅普通镜头" : "整片"}</button>)}
           </div>
           {unsaved ? <p>请先保存切点，再提交去字幕任务。</p>
             : retained || cleanSeconds < 0.0001 ? <p className="text-sm theme-text-muted">
@@ -239,7 +239,7 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
             </ModalActions>}
           </>}
         </>}
-        {error && <button className="text-rose-500" type="button" onClick={retry}>{error} · 重试</button>}
+        {error && <button className="text-rose-500" type="button" onClick={retry}>{error} 重试</button>}
         {!!jobs.length && <div className="border-t border-[var(--border-subtle)] pt-2 space-y-1">
           {jobs.map(item => <div key={item.id} className="flex items-center gap-3 py-1 flex-wrap">
             <span className="mr-auto">{item.shot ? "第 " + item.shot + " 镜" : "整片"}</span>
@@ -258,13 +258,13 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
       <div className="clip-view-switch" role="group" aria-label="预览画面">
         <button type="button" aria-pressed={!showFull} onClick={() => setShowFull(false)}>原片</button>
         {job?.trial && <button type="button" aria-haspopup="dialog"
-          onClick={() => { preview.pause(); setClip("trial"); }}>试片 · 第 {job.trial.shot} 镜</button>}
+          onClick={() => { preview.pause(); setClip("trial"); }}>试片 第 {job.trial.shot} 镜</button>}
         <button type="button" aria-pressed={showFull} aria-haspopup="dialog" onClick={openClean}
           disabled={!job || (!editable && !jobs.length)}>
           {((showFull && !output.ready) || running) && <LoaderCircle size={12} className="animate-spin" />}
-          本地去字幕{running ? " · " + progressLabel(running) : hasReady ? " · 可预览" : ""}</button>
+          本地去字幕{running ? " " + progressLabel(running) : hasReady ? " 可预览" : ""}</button>
       </div>
-      {error && <button type="button" className="clip-link" onClick={retry}>{error} · 重试</button>}
+      {error && <button type="button" className="clip-link" onClick={retry}>{error} 重试</button>}
     </div>}
     <button type="button" className="clip-screen" data-view={active ? "clean" : "original"} onClick={() => preview.toggle(cut)}
       aria-label={preview.playing ? "暂停预览" : "播放预览"} disabled={!preview.ready}>

@@ -134,7 +134,8 @@ def _sources(db: Session, user: User, brand_id: int | None = None):
         .group_by(ClipJob.source_id)
     )
     stmt = (
-        select(ClipSource, ClipJob, ClipRevision, Brand.name, Brand.accent_color, BrandSpu.name, User.display_name)
+        select(ClipSource, ClipJob, ClipRevision, Brand.name, Brand.accent_color, BrandSpu.name,
+               User.display_name, User.avatar_path)
         .join(Brand, ClipSource.brand_id == Brand.id)
         .join(BrandSpu, and_(BrandSpu.id == ClipSource.spu_id, BrandSpu.brand_id == Brand.id))
         .join(User, ClipSource.created_by == User.id)
@@ -158,10 +159,11 @@ def _one(db: Session, user: User, source_id: int, *, ready: bool = False):
 
 
 def _summary(row, user) -> ClipSourceOut:
-    source, job, revision, brand_name, brand_color, spu_name, creator_name = row
+    source, job, revision, brand_name, brand_color, spu_name, creator_name, avatar_path = row
     return ClipSourceOut(
         id=source.id, brand_id=source.brand_id, spu_id=source.spu_id,
         brand_name=brand_name, brand_color=brand_color, spu_name=spu_name, creator_name=creator_name,
+        creator_avatar_url=f"/api/v1/auth/avatars/{avatar_path}" if avatar_path else None,
         platform_code=(getattr(source, "platform_code", None) or "kuaishou"),
         created_by=source.created_by, created_at=source.created_at.replace(tzinfo=timezone.utc),
         original_name=source.original_name, size_bytes=source.size_bytes,

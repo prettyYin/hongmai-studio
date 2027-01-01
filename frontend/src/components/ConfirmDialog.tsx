@@ -84,7 +84,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
       {children}
       {state?.open && (
         <div
-          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[var(--backdrop-bg)] backdrop-blur-md animate-[fadeIn_120ms_ease-out]"
+          className="hm-overlay fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[var(--backdrop-bg)] backdrop-blur-md animate-[fadeIn_120ms_ease-out]"
           role="dialog"
           aria-modal="true"
           aria-label={state.title}

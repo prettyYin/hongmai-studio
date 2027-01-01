@@ -1,8 +1,8 @@
+import { BrandMark } from "@/components/BrandMark";
 import React, { useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Activity, ArrowRight, Lock, User } from "lucide-react";
-import { AuroraBackground } from "@/components/AuroraBackground";
+import { Lock, User } from "lucide-react";
 import { PasswordInput } from "@/components/PasswordInput";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { useAuth } from "@/lib/auth";
@@ -41,8 +41,8 @@ export function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 relative overflow-hidden">
-      <AuroraBackground />
+    <div className="hm-login min-h-dvh flex items-center justify-center p-4 relative overflow-hidden">
+
 
       <div className="fixed top-4 right-4 z-20">
         <ThemeSwitcher variant="pill" />
@@ -55,43 +55,36 @@ export function LoginPage() {
         className="relative z-10 w-full max-w-md rounded-3xl theme-card backdrop-blur-2xl p-8"
       >
         <div className="flex flex-col items-center text-center mb-8">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[var(--accent-1)] to-[var(--accent-3)] flex items-center justify-center shadow-[0_0_28px_var(--glow-1)] mb-4">
-            <Activity className="w-7 h-7 text-[var(--text-on-accent)]" />
-          </div>
-          <span className="text-[11px] uppercase tracking-[3px] text-[var(--accent-3)] font-semibold">
-            HONGMAI · STUDIO
-          </span>
-          <h1 className="text-2xl font-extrabold mt-2 brand-gradient-text">
-            红脉工坊
-          </h1>
+          <BrandMark large />
+          <h1 className="text-2xl font-bold mt-4">红脉工坊</h1>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
-              运营账号
+            <label htmlFor="username" className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
+              账号
             </label>
             <div className="relative">
               <User className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                autoComplete="username"
+                id="username" autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="请输入用户名"
+                placeholder="请输入账号"
                 className="w-full pl-10 pr-4 py-3 rounded-xl theme-input text-sm"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
-              登录密码
+            <label htmlFor="password" className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
+              密码
             </label>
             <PasswordInput
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
+              id="password" autoComplete="current-password"
               placeholder="请输入密码"
               leftIcon={<Lock className="w-4 h-4 text-[var(--text-muted)]" />}
               inputClassName="py-3 rounded-xl theme-input text-sm"
@@ -109,8 +102,7 @@ export function LoginPage() {
             disabled={submitting}
             className="w-full py-3 rounded-xl theme-btn-primary font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
           >
-            <span>{submitting ? "正在登录..." : "安全登录"}</span>
-            <ArrowRight className="w-4 h-4" />
+            <span>{submitting ? "正在登录..." : "登录"}</span>
           </button>
         </form>
       </motion.div>

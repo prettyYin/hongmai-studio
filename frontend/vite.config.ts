@@ -36,6 +36,16 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react(), tailwindcss(), previewCacheHeadersPlugin()],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            motion: ["framer-motion"],
+            react: ["react", "react-dom", "react-router-dom"],
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),

@@ -355,12 +355,12 @@ export function CreatorAccountsPanel({
                     </StatusBadge>
                   </div>
                   <div className="text-[11px] text-[var(--text-muted)] mt-1 truncate">
-                    {acc.nickname ? `${acc.nickname} · ` : ""}
+                    {acc.nickname ? `${acc.nickname} ` : ""}
                     UID: {acc.kuaishou_uid || "—"}
                     {acc.oauth_account_name || acc.advertiser_id
-                      ? ` · 金牛：${acc.oauth_account_name || acc.advertiser_id}`
-                      : " · 未关联金牛账户"}
-                    {acc.last_checked_at ? ` · 检测 ${formatDateTime(acc.last_checked_at)}` : ""}
+                      ? ` 金牛：${acc.oauth_account_name || acc.advertiser_id}`
+                      : " 未关联金牛账户"}
+                    {acc.last_checked_at ? ` 检测 ${formatDateTime(acc.last_checked_at)}` : ""}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">

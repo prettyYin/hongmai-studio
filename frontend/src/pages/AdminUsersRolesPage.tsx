@@ -1,3 +1,6 @@
+import { FilterPanel } from "@/components/FilterPanel";
+import { RecordTable } from "@/components/RecordTable";
+import { WorkspaceTitle, WorkspaceTabs } from "@/components/Layout";
 import React, { useCallback, useEffect, useState } from "react";
 import { Eye, Globe, KeyRound, LockKeyhole, Pencil, Plus, Power, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Trash2, UserPlus, Users } from "lucide-react";
 import { Pagination } from "@/components/Pagination";
@@ -341,7 +344,20 @@ export function AdminUsersRolesPage() {
   return (
     <div className="space-y-5 theme-text-main [&_button:enabled]:cursor-pointer">
       <div data-tour="users-header" className="flex items-center gap-2 flex-wrap">
-        <h1 className="mr-auto font-extrabold text-xl sm:text-2xl">用户与权限</h1>
+        <WorkspaceTitle>用户与权限</WorkspaceTitle>
+        <WorkspaceTabs><div data-tour="users-tabs" className="glass-panel inline-flex gap-1 p-1 rounded-2xl max-sm:w-full flex-wrap">
+          {([["users", "用户列表", Users], ["roles", "角色权限", ShieldCheck], ["scopes", "平台与作用域", Globe]] as const).map(([key, label, Icon]) => (
+            <button key={key} type="button" onClick={() => setTab(key)} aria-pressed={tab === key}
+              className={"flex items-center justify-center gap-1.5 h-9 px-4 rounded-xl text-sm font-semibold max-sm:flex-1 whitespace-nowrap " +
+                (tab === key ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
+                  : "theme-text-muted hover:text-[var(--text-main)]")}>
+              <Icon size={16} />{label}
+              {tab === key && !loading && (
+                <span className="px-1.5 text-[11px] tabular-nums rounded-full bg-white/20">{resultCount}</span>
+              )}
+            </button>
+          ))}
+        </div></WorkspaceTabs>
         <button type="button" aria-label="刷新" title="刷新" disabled={loading} onClick={() => void loadAll()}
           className="inline-flex items-center justify-center gap-1.5 rounded-xl theme-btn-secondary px-3.5 py-2 text-sm disabled:opacity-60 max-sm:w-9 max-sm:!px-0">
           <RefreshCw size={16} className={loading ? "animate-spin" : ""} /><span className="max-sm:hidden">刷新</span>
@@ -356,19 +372,6 @@ export function AdminUsersRolesPage() {
       </div>
 
       <div className="flex items-center gap-3 flex-wrap justify-between">
-        <div data-tour="users-tabs" className="glass-panel inline-flex gap-1 p-1 rounded-2xl max-sm:w-full flex-wrap">
-          {([["users", "用户列表", Users], ["roles", "角色权限", ShieldCheck], ["scopes", "平台与作用域策略", Globe]] as const).map(([key, label, Icon]) => (
-            <button key={key} type="button" onClick={() => setTab(key)} aria-pressed={tab === key}
-              className={"flex items-center justify-center gap-1.5 h-9 px-4 rounded-xl text-sm font-semibold max-sm:flex-1 whitespace-nowrap " +
-                (tab === key ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
-                  : "theme-text-muted hover:text-[var(--text-main)]")}>
-              <Icon size={16} />{label}
-              {tab === key && !loading && (
-                <span className="px-1.5 text-[11px] tabular-nums rounded-full bg-white/20">{resultCount}</span>
-              )}
-            </button>
-          ))}
-        </div>
         {!showingScopes && (
         <div className="flex grow justify-end items-center gap-2 min-w-0 max-sm:w-full">
           <label className="relative flex-1 min-w-0 sm:basis-44 sm:max-w-60">
@@ -385,7 +388,7 @@ export function AdminUsersRolesPage() {
         )}
       </div>
       {!showingScopes && (
-      <div id="admin-filters" hidden={!expanded[showingUsers ? "users" : "roles"]}>
+      <FilterPanel id="admin-filters" open={expanded[showingUsers ? "users" : "roles"]} close={() => setExpanded(prev => ({ ...prev, [showingUsers ? "users" : "roles"]: false }))} reset={resetFilter}>
         <div className="flex flex-wrap items-center gap-2">
           {showingUsers ? <>
             <select className={selectStyle} aria-label="分配角色" value={userFilter.role}
@@ -425,7 +428,7 @@ export function AdminUsersRolesPage() {
             </select>
           </>}
         </div>
-      </div>
+      </FilterPanel>
       )}
 
       <div data-tour="users-content">
@@ -434,14 +437,12 @@ export function AdminUsersRolesPage() {
           <GlassCard className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4 border-b border-[var(--border-subtle)]">
               <div>
-                <h2 className="text-base font-bold">平台权限上限策略</h2>
-                <p className="text-xs theme-text-muted mt-0.5">
-                  配置每个平台的权限边界（默认快手不限制，抖音等新平台仅剪辑全开 + 其余菜单仅查看）；支持自由新增平台。
-                </p>
+                <h2 className="text-base font-bold">平台权限上限</h2>
+
               </div>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-sm text-left">
+              <RecordTable className="w-full text-sm text-left">
                 <thead className="theme-table-head text-xs">
                   <tr>
                     <th className="py-3 px-5 font-semibold">平台</th>
@@ -465,7 +466,7 @@ export function AdminUsersRolesPage() {
                       <td className="px-3 font-mono text-xs theme-text-muted">{p.code}</td>
                       <td className="px-3">
                         {p.restrict_permissions ? (
-                          <StatusBadge variant="amber">已设上限 · {p.allowed_permissions.length} 项权限</StatusBadge>
+                          <StatusBadge variant="amber">已设上限 {p.allowed_permissions.length} 项权限</StatusBadge>
                         ) : (
                           <StatusBadge variant="emerald">不限制（保持角色权限）</StatusBadge>
                         )}
@@ -495,13 +496,13 @@ export function AdminUsersRolesPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </RecordTable>
             </div>
           </GlassCard>
 
           <GlassCard className="overflow-hidden">
             <div className="px-5 py-4 border-b border-[var(--border-subtle)]">
-              <h2 className="text-base font-bold">品牌权限上限策略</h2>
+              <h2 className="text-base font-bold">品牌权限上限</h2>
               <p className="text-xs theme-text-muted mt-0.5">
                 可选限制某品牌下账号的操作上限；未启用时默认不限制，若同时归属多品牌则同维度取并集、跨平台与品牌取交集。
               </p>
@@ -517,7 +518,7 @@ export function AdminUsersRolesPage() {
                   </div>
                   <div className="flex items-center gap-3">
                     {b.restrict_permissions ? (
-                      <StatusBadge variant="amber">已设上限 · {b.allowed_permissions?.length ?? 0} 项权限</StatusBadge>
+                      <StatusBadge variant="amber">已设上限 {b.allowed_permissions?.length ?? 0} 项权限</StatusBadge>
                     ) : (
                       <StatusBadge variant="emerald">不限制</StatusBadge>
                     )}
@@ -733,7 +734,7 @@ export function AdminUsersRolesPage() {
                         {role.code === "super_admin" ? <LockKeyhole size={16} /> : <ShieldCheck size={18} />}
                       </div>
                       <div className="min-w-0">
-                        <div className="font-semibold truncate md:max-w-56 xl:max-w-sm" title={role.name + " · " + role.code}>{role.name}</div>
+                        <div className="font-semibold truncate md:max-w-56 xl:max-w-sm" title={role.name + " " + role.code}>{role.name}</div>
                         <div className="text-xs mt-1 truncate theme-text-muted md:max-w-56 xl:max-w-sm" title={role.description || role.code}>
                           {role.description || role.code}
                         </div>
@@ -773,7 +774,7 @@ export function AdminUsersRolesPage() {
       <Modal
         open={userModalOpen}
         onClose={() => setUserModalOpen(false)}
-        title={editingUser ? `编辑用户 · ${editingUser.username}` : "创建运营用户"}
+        title={editingUser ? `编辑用户 ${editingUser.username}` : "创建运营用户"}
       >
         <form onSubmit={handleSaveUser} className="space-y-4">
           {!editingUser && (

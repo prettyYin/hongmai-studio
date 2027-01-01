@@ -1,8 +1,9 @@
+import { MediaImage } from "@/components/MediaImage";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Columns2, Download, Film, FolderOpen, GitBranch, LayoutGrid, ListChecks, LoaderCircle, Play, Trash2, X } from "lucide-react";
 import { Pagination } from "@/components/Pagination";
-import { DEFAULT_PAGE_SIZE, PAGE_SIZES, pageCount } from "@/lib/pagination";
+import { CLIP_PAGE_SIZES, pageCount } from "@/lib/pagination";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { Modal } from "@/components/Modal";
@@ -15,7 +16,7 @@ import { percent, studio, type Output } from "@/lib/clipStudio";
 import { ClipCardMetrics } from "@/components/clip-lab/ClipCardMetrics";
 import { ProgressBar, Waiting } from "@/components/clip-lab/ClipProgress";
 import { outputBanner, outputProgress } from "@/lib/clipProgress";
-import { ClipHeader, clipButton as button, clipField as input, clipSelect as select, useClipBrands } from "@/components/clip-lab/ClipHeader";
+import { ClipHeader, clipGrid, clipButton as button, clipField as input, clipSelect as select, useClipBrands } from "@/components/clip-lab/ClipHeader";
 
 const states = { ready: "已生成", processing: "生成中", queued: "等待生成", failed: "生成失败", cancelled: "已取消" };
 const finished = (row: Output) => !["queued","processing"].includes(row.status);
@@ -25,6 +26,7 @@ const duration = (seconds: number) => Math.floor(seconds / 60) + ":" + String(Ma
 
 function Media({ id, video = false }: { id: number; video?: boolean }) {
   const [url, setUrl] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState("");
   const placeholder = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -44,13 +46,20 @@ function Media({ id, video = false }: { id: number; video?: boolean }) {
       observer.observe(placeholder.current);
     } else load();
     return () => { observer?.disconnect(); ctrl.abort(); if (link) URL.revokeObjectURL(link); };
-  }, [id, video]);
-  if (error) return video ? <span className="text-xs">{error}</span> : <Film size={24} className="theme-text-muted" />;
+  }, [id, video, attempt]);
+  if (error) return video ? <div role="status" className="grid place-items-center gap-3 py-8 text-sm">
+    {error}
+    <button type="button" className="theme-btn-secondary px-3 py-2 rounded-lg" onClick={() => {
+      setUrl("");
+      setError("");
+      setAttempt(n => n + 1);
+    }}>重新加载</button>
+  </div> : <Film size={24} className="theme-text-muted" />;
   if (!url) return <span ref={placeholder} className="grid size-full place-items-center">
     {video ? <Waiting>正在载入视频</Waiting> : <LoaderCircle size={18} className="motion-safe:animate-spin" />}
   </span>;
-  return video ? <video controls autoPlay playsInline className="w-full max-h-[68vh] bg-black" src={url} /> :
-    <img src={url} alt="" className="absolute inset-0 size-full object-cover object-[50%_25%] motion-safe:transition-transform duration-300 motion-safe:group-hover:scale-105" />;
+  return video ? <video controls autoPlay playsInline className="w-full max-h-[68vh] bg-black" src={url} onError={() => setError("成片暂时无法播放")} /> :
+    <MediaImage fallback={<Film size={18} />} src={url} alt="" className="absolute inset-0 size-full object-contain motion-safe:transition-transform duration-300 motion-safe:group-hover:scale-105" />;
 }
 
 export function ClipOutputsPage() {
@@ -58,7 +67,7 @@ export function ClipOutputsPage() {
   const { search, state } = useLocation();
   const navigation = useNavigationType();
   const { batch = "", brandId, productId, scope, page: requestedPage, pageSize: requestedSize, view, filters, ...savedFilters } = Object.fromEntries(params);
-  const pageSize = PAGE_SIZES.find(size => size === Number(requestedSize)) ?? DEFAULT_PAGE_SIZE;
+  const pageSize = CLIP_PAGE_SIZES.find(size => size === Number(requestedSize)) ?? CLIP_PAGE_SIZES[0];
   const brand = Number(brandId) || null;
   const product = Number(productId) || null;
   const mine = scope ? scope === "mine" : undefined;
@@ -78,7 +87,7 @@ export function ClipOutputsPage() {
       if (map.has(o.batch)) continue;
       const count = batches.get(o.batch)?.total ?? 1;
       const ts = o.time.slice(5, 16).replace("T", " ").replace("-", "/");
-      map.set(o.batch, `${ts} · ${o.product || o.name} · ${count} 条`);
+      map.set(o.batch, `${ts} ${o.product || o.name} ${count} 条`);
     }
     return map;
   }, [items, batches]);
@@ -200,14 +209,14 @@ export function ClipOutputsPage() {
     setParams({
       ...(!flat && { view: "batch" }),
       ...(more && { filters: "open" }),
-      ...(pageSize !== DEFAULT_PAGE_SIZE && { pageSize: String(pageSize) }),
+      ...(pageSize !== CLIP_PAGE_SIZES[0] && { pageSize: String(pageSize) }),
     }, { replace: true });
   }
   const pages = pageCount(visible.length, pageSize);
   const page = Math.max(1, Math.min(pages, Math.floor(Number(requestedPage)) || 1));
   const pageItems = flat ? visible.slice((page - 1) * pageSize, page * pageSize) : visible;
   function turnPage(next: number, size: number) {
-    update({ page: next === 1 ? null : next, pageSize: size === DEFAULT_PAGE_SIZE ? null : size }, false);
+    update({ page: next === 1 ? null : next, pageSize: size === CLIP_PAGE_SIZES[0] ? null : size }, false);
   }
   const chosen = visible.filter(o => selected.includes(o.id));
   const grouped = new Map<string,Output[]>();
@@ -220,14 +229,14 @@ export function ClipOutputsPage() {
     setSelected(old => add ? Array.from(new Set([...old,...ids])) : old.filter(id => !ids.includes(id)));
   };
   function list(rows: Output[]) {
-    return <div className="grid grid-cols-2 min-[34rem]:grid-cols-3 md:grid-cols-4 min-[76rem]:grid-cols-5 gap-2.5 sm:gap-3">
+    return <div className={clipGrid}>
       {rows.map(o => {
         const ready = o.status === "ready";
         const jobAction = o.status === "queued" ? "cancel" : o.status === "failed" ? "retry" : null;
         const title = o.filename || o.product || o.name;
         const origin = { outputs: { search, opened, id: o.id } };
         const date = o.time.replace("T"," ").slice(0,16);
-        const details = [o.parent && "迭代自 #" + o.parent, o.name, o.author, date].filter(Boolean).join(" · ");
+        const details = [o.brand, o.product, o.parent && "迭代自 #" + o.parent, o.name, o.author, date].filter(Boolean).join(" ");
         const selectedHere = selecting && selected.includes(o.id);
         const link = "flex flex-1 items-center justify-center gap-1 hover:bg-[var(--surface-hover)]";
         return <article key={o.id} id={"output-" + o.id}
@@ -238,7 +247,7 @@ export function ClipOutputsPage() {
               className="absolute top-3 right-3 size-5 accent-[var(--accent-1)]" onChange={e => selectAll([o],e.target.checked)} />
           </label>}
           <div inert={selecting}>
-            <div className="relative aspect-square sm:aspect-[10/9] overflow-hidden bg-[var(--surface-inset)]">
+            <div className="relative aspect-square rounded-xl overflow-hidden bg-[var(--surface-inset)]">
               {ready ? <button type="button" className="group absolute inset-0 grid size-full place-items-center"
                 aria-label={"预览成片 #" + o.id} onClick={() => setPreview(o)}>
                 <Media id={o.id} />
@@ -263,12 +272,13 @@ export function ClipOutputsPage() {
                 className="absolute top-2 right-2 grid place-items-center size-7 rounded-lg bg-black/55 text-white hover:bg-rose-600"
                 disabled={busy} onClick={() => remove([o.id])}><Trash2 size={15} /></button>}
             <div className="@container flex flex-col gap-1 p-2.5">
-              <button type="button" className="flex h-9 items-start text-left text-[13px] leading-[18px] font-semibold enabled:hover:text-[var(--accent-1)]"
+              <button type="button" className="flex items-start text-left text-sm leading-[20px] font-semibold enabled:hover:text-[var(--accent-1)]"
                 title={title} disabled={!ready} onClick={() => setPreview(o)}>
                 <span className="line-clamp-2 wrap-anywhere text-balance">{title}</span>
               </button>
+              {o.product && title !== o.product && <span className="truncate text-[13px] theme-text-secondary" title={details}>{o.product}</span>}
               <div className="flex items-center gap-1.5 text-xs theme-text-muted tabular-nums" title={details}>
-                <span className="truncate flex-1">{o.author}<span className="hidden @min-[175px]:inline"> · {date.slice(5,10)}</span></span>
+                <span className="truncate flex-1">{o.author}<span className="hidden @min-[175px]:inline"> {date.slice(5,10)}</span></span>
                 <span className="shrink-0">原片重复度 <strong className="theme-text-accent font-semibold">{percent(o.repeat)}</strong></span>
               </div>
               <div className="mt-1 flex h-8 items-center gap-1.5">
@@ -377,7 +387,7 @@ export function ClipOutputsPage() {
     </section>}
     {flat ? <div>
       {list(pageItems)}
-      {visible.length > 0 && <Pagination name="成片" page={page} pageSize={pageSize} total={visible.length}
+      {visible.length > 0 && <Pagination sizes={CLIP_PAGE_SIZES} name="成片" page={page} pageSize={pageSize} total={visible.length}
         loading={loading} onChange={turnPage} />}
     </div> : Array.from(grouped).map(([key,rows]) => <section key={key} className="space-y-3">
       <div className="glass-panel px-4 py-3 flex gap-3 items-center rounded-xl text-sm">
@@ -386,7 +396,7 @@ export function ClipOutputsPage() {
         <button aria-expanded={opened.includes(key)} className="flex flex-1 min-w-0 gap-3 items-center flex-wrap" onClick={() => setOpened(old => old.includes(key) ? old.filter(k => k !== key) : [...old,key])}>
           {opened.includes(key) ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
           <strong className="truncate" title={rows[0].name}>{rows[0].name}</strong>
-          <span className="theme-text-muted text-xs" title={key}>{rows[0].author} · {rows[0].time.replace("T"," ").slice(0,16)}</span>
+          <span className="theme-text-muted text-xs" title={key}>{rows[0].author} {rows[0].time.replace("T"," ").slice(0,16)}</span>
           <span className="theme-text-accent ml-auto tabular-nums">已生成 {batches.get(key)?.completed} / {batches.get(key)?.total} 条</span>
         </button>
       </div>
@@ -395,7 +405,7 @@ export function ClipOutputsPage() {
     {preview && <Modal open title={preview.filename || "预览成片"} onClose={() => setPreview(undefined)}>
       <Media id={preview.id} video />
       <p className="mt-3 text-xs theme-text-muted break-all">
-        {preview.parent && "迭代自 #" + preview.parent + " · "}原片 {preview.name} · {preview.author} · {preview.time.replace("T"," ").slice(0,16)}
+        {preview.parent && "迭代自 #" + preview.parent + " "}原片 {preview.name} {preview.author} {preview.time.replace("T"," ").slice(0,16)}
       </p>
     </Modal>}
   </div>;

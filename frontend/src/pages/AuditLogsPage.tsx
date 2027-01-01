@@ -1,5 +1,7 @@
+import { RecordTable } from "@/components/RecordTable";
+import { WorkspaceTitle } from "@/components/Layout";
 import React, { useCallback, useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, FileSearch, RefreshCw, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw, Search } from "lucide-react";
 import { DateRangePicker } from "@/components/DateRangePicker";
 import { Pagination } from "@/components/Pagination";
 import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
@@ -90,12 +92,7 @@ export function AuditLogsPage() {
         data-tour="audit-header"
         className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
       >
-        <div>
-          <h1 className="text-2xl font-extrabold text-[var(--text-main)] flex items-center gap-2">
-            <FileSearch className="w-6 h-6 text-[var(--accent-3)]" />
-            全量操作审计日志
-          </h1>
-        </div>
+        <WorkspaceTitle>操作日志</WorkspaceTitle>
         <button
           type="button"
           onClick={() => void loadLogs()}
@@ -171,7 +168,7 @@ export function AuditLogsPage() {
       {/* Table */}
       <GlassCard data-tour="audit-table" className="overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <RecordTable className="w-full text-left border-collapse">
             <thead>
               <tr className="theme-table-head text-xs">
                 <th className="py-3 px-4 w-8" />
@@ -202,6 +199,11 @@ export function AuditLogsPage() {
                   return (
                     <React.Fragment key={log.id}>
                       <tr
+                        aria-expanded={isOpen}
+                        tabIndex={0}
+                        onKeyDown={e => {
+                          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setExpandedId(isOpen ? null : log.id); }
+                        }}
                         onClick={() => setExpandedId(isOpen ? null : log.id)}
                         className="hover:bg-[var(--surface-hover)] cursor-pointer transition-colors"
                       >
@@ -272,7 +274,7 @@ export function AuditLogsPage() {
                 })
               )}
             </tbody>
-          </table>
+          </RecordTable>
         </div>
 
       </GlassCard>

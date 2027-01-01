@@ -55,7 +55,7 @@ export function useCatalogDelete(kind: "sources" | "assets", items: Item[] | und
       <button disabled={busy} onClick={() => setSelection(undefined)}>取消</button>
     </div> :
     <button className="inline-flex items-center gap-1.5 text-sm h-10 px-3 rounded-xl theme-btn-secondary"
-      onClick={() => setSelection([])}><ListChecks size={16} />批量选择</button>);
+      aria-label="批量选择" title="批量选择" onClick={() => setSelection([])}><ListChecks size={16} />批量选择</button>);
   const check = (item: Item, name: string) => selection && allowed(item) &&
     <label className="absolute inset-0 z-10 cursor-pointer rounded-2xl has-[:checked]:ring-2 ring-inset ring-[var(--accent-1)]">
       <input type="checkbox" className="absolute top-3 right-3 size-5 accent-[var(--accent-1)]"

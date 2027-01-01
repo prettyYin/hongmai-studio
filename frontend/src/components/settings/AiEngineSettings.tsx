@@ -93,7 +93,7 @@ export function AiEngineSettings() {
         model: model.trim(),
         api_key: apiKey.trim() || undefined,
       });
-      const msg = `连通成功 · ${res.model} · ${res.elapsed_ms}ms`;
+      const msg = `连通成功 ${res.model} ${res.elapsed_ms}ms`;
       setTestInfo(msg);
       showToast(msg, "success");
     } catch (e) {
@@ -110,7 +110,7 @@ export function AiEngineSettings() {
     setMkInfo("");
     try {
       const res = await clipApi.testMediaKit();
-      const msg = `AI MediaKit 鉴权通过 · ${res.elapsed_ms}ms`;
+      const msg = `AI MediaKit 鉴权通过 ${res.elapsed_ms}ms`;
       setMkInfo(msg);
       showToast(msg, "success");
     } catch (e) {
@@ -127,12 +127,12 @@ export function AiEngineSettings() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Sparkles size={18} className="theme-text-accent" />
-          <h2 className="text-base font-semibold">红脉工坊 v1.0 · AI 多模态拆片引擎</h2>
+          <h2 className="text-base font-semibold">红脉工坊 v1.0 AI 多模态拆片引擎</h2>
         </div>
         {cfg && (
           <span className="text-xs px-2.5 py-1 rounded-full border border-[var(--border-subtle)] theme-text-muted">
             当前来源：{cfg.source === "db" ? "系统设置" : cfg.source === "env" ? "环境变量" : "本地文件"}
-            {cfg.api_key_configured ? ` · 密钥 ${cfg.api_key_masked}` : " · 未配置密钥"}
+            {cfg.api_key_configured ? ` 密钥 ${cfg.api_key_masked}` : " 未配置密钥"}
           </span>
         )}
       </div>
@@ -196,9 +196,9 @@ export function AiEngineSettings() {
             <div className="font-medium theme-text-main">火山 AI MediaKit（原料库分层无痕去字幕引擎）</div>
             <div className="theme-text-muted">
               {cfg.mediakit_configured
-                ? `已配置密钥 ${cfg.mediakit_key_masked} · 来源：${cfg.mediakit_source === "db" ? "系统设置" : cfg.mediakit_source === "env" ? "环境变量" : "本地 ai_mediakit.txt"}`
+                ? `已配置密钥 ${cfg.mediakit_key_masked} 来源：${cfg.mediakit_source === "db" ? "系统设置" : cfg.mediakit_source === "env" ? "环境变量" : "本地 ai_mediakit.txt"}`
                 : "未配置 ai_mediakit.txt / MEDIAKIT_API_KEY"}
-              {cfg.mediakit_endpoint ? ` · ${cfg.mediakit_endpoint}` : ""}
+              {cfg.mediakit_endpoint ? ` ${cfg.mediakit_endpoint}` : ""}
             </div>
           </div>
           <div className="flex items-center gap-2">

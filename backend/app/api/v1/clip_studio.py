@@ -463,7 +463,7 @@ def plan_source(source_id: int, data: Request, user: Reader, db: DB, result: int
 
 @router.post("/{source_id}/batches")
 def submit(source_id: int, data: Batch, user: Exporter, db: DB):
-    source, _, _, brand, _, product, _ = _one(db, user, source_id, ready=True)
+    source, _, _, brand, _, product = _one(db, user, source_id, ready=True)[:6]
     if source.removed_at and not data.parent:
         raise HTTPException(409, "原片已从原片库删除")
     _require_script(db, source)

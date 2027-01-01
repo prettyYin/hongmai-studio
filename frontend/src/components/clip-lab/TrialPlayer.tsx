@@ -105,7 +105,7 @@ export function TrialPlayer({ source, shot, trial, jobId, initialFrame, onDismis
   const [frame, setFrame] = useState(() => initialFrame >= start && initialFrame < end ? initialFrame - start : 0);
   const ratio = source.width / source.height;
   const engine = "ProPainter";
-  const label = engine + " · 第 " + shot + " 镜";
+  const label = engine + " 第 " + shot + " 镜";
 
   useEffect(() => {
     const box = dialog.current!;
@@ -203,7 +203,7 @@ export function TrialPlayer({ source, shot, trial, jobId, initialFrame, onDismis
               ? document.exitFullscreen() : panel.current?.requestFullscreen())?.catch(() => {})}><Maximize size={15} /></button>}
         </div>
         {trial && <div className="clip-trial-stats">
-          <span>{trial.device?.replace("NVIDIA GeForce ", "") || "ProPainter"} · {trial.input_width} × {trial.input_height}</span>
+          <span>{trial.device?.replace("NVIDIA GeForce ", "") || "ProPainter"} {trial.input_width} × {trial.input_height}</span>
           <span>推理 {duration(trial.times.inference)}　总用时 {duration(trial.times.total)}</span>
         </div>}
       </footer>

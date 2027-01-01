@@ -1,3 +1,5 @@
+import { mediaUrl, type RefreshMedia } from "@/lib/mediaRefresh";
+import { MediaImage } from "./MediaImage";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Film, Play, X } from "lucide-react";
@@ -7,7 +9,7 @@ interface VideoPreviewCellProps {
   photoName?: string | null;
   coverUrl?: string | null;
   videoUrl?: string | null;
-  onRequestRefreshMedia?: (photoId: string) => void;
+  onRequestRefreshMedia?: RefreshMedia;
   onOpenModal: () => void;
 }
 
@@ -23,7 +25,7 @@ export function VideoPreviewCell({
   const enterTimerRef = useRef<number | null>(null);
   const leaveTimerRef = useRef<number | null>(null);
   const [hoverBox, setHoverBox] = useState<{ top: number; left: number } | null>(null);
-  const [imgFailed, setImgFailed] = useState(false);
+  const playable = mediaUrl(videoUrl, window.location.origin);
 
   const clearTimers = useCallback(() => {
     if (enterTimerRef.current !== null) {
@@ -36,9 +38,6 @@ export function VideoPreviewCell({
     }
   }, []);
 
-  useEffect(() => {
-    setImgFailed(false);
-  }, [coverUrl]);
 
   useEffect(() => {
     return () => clearTimers();
@@ -90,7 +89,7 @@ export function VideoPreviewCell({
   return (
     <>
       <button
-        ref={cellRef}
+        aria-label={"预览 " + (photoName || photoId)} ref={cellRef}
         type="button"
         onClick={(e) => {
           e.stopPropagation();
@@ -101,16 +100,9 @@ export function VideoPreviewCell({
         onMouseLeave={handleMouseLeave}
         className="relative w-11 h-16 rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-inset)] flex items-center justify-center group/vid shrink-0 cursor-pointer hover:border-[var(--accent-1)] transition-all"
       >
-        {coverUrl && !imgFailed ? (
-          <img
-            src={coverUrl}
-            alt={photoName || photoId}
-            onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover group-hover/vid:scale-105 transition-transform duration-200"
-          />
-        ) : (
-          <Film className="w-4 h-4 text-[var(--text-muted)]" />
-        )}
+        <MediaImage src={coverUrl} alt={photoName || photoId} fallback={<Film className="w-4 h-4 text-[var(--text-muted)]" />}
+          onFailure={() => void onRequestRefreshMedia?.(photoId)}
+          className="w-full h-full object-contain transition-transform duration-200" />
         <span className="absolute inset-0 bg-black/25 group-hover/vid:bg-black/40 transition-colors flex items-center justify-center">
           <span className="w-5 h-5 rounded-full bg-black/65 border border-white/40 text-white flex items-center justify-center">
             <Play className="w-2.5 h-2.5 fill-white ml-0.5" />
@@ -133,10 +125,10 @@ export function VideoPreviewCell({
             className="fixed z-[130] w-[248px] rounded-2xl overflow-hidden border border-[var(--border-subtle)] bg-black shadow-2xl pointer-events-auto"
           >
             <div className="relative aspect-[9/16] bg-black flex items-center justify-center">
-              {videoUrl ? (
+              {playable ? (
                 <video
-                  src={videoUrl}
-                  poster={coverUrl || undefined}
+                  src={playable}
+                  poster={mediaUrl(coverUrl, window.location.origin)}
                   muted
                   autoPlay
                   loop
@@ -146,10 +138,10 @@ export function VideoPreviewCell({
                   className="w-full h-full object-contain"
                 />
               ) : (
-                <img
+                <MediaImage fallback={<Film className="text-white/60" />}
                   src={coverUrl || ""}
                   alt={photoName || photoId}
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain"
                 />
               )}
             </div>
@@ -167,7 +159,7 @@ interface VideoPlayerModalProps {
   photoName?: string | null;
   coverUrl?: string | null;
   videoUrl?: string | null;
-  onRequestRefreshMedia?: (photoId: string) => void;
+  onRequestRefreshMedia?: RefreshMedia;
 }
 
 export function VideoPlayerModal({
@@ -181,20 +173,18 @@ export function VideoPlayerModal({
 }: VideoPlayerModalProps) {
   useEffect(() => {
     if (!open) return;
-    if (!videoUrl && onRequestRefreshMedia) {
-      onRequestRefreshMedia(photoId);
-    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, photoId, videoUrl, onRequestRefreshMedia, onClose]);
+  }, [open, onClose]);
 
   if (!open) return null;
 
   return createPortal(
     <div
+      role="dialog" aria-modal="true" aria-label={photoName || "视频预览"}
       className="fixed inset-0 z-[150] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={onClose}
     >
@@ -211,32 +201,44 @@ export function VideoPlayerModal({
           <X className="w-4 h-4" />
         </button>
 
-        {videoUrl ? (
-          <video
-            src={videoUrl}
-            poster={coverUrl || undefined}
-            controls
-            autoPlay
-            playsInline
-            onError={() => onRequestRefreshMedia?.(photoId)}
-            className="max-h-full max-w-full object-contain"
-          />
-        ) : coverUrl ? (
-          <div className="flex flex-col items-center gap-3 p-6">
-            <img
-              src={coverUrl}
-              alt={photoName || photoId}
-              className="max-h-[65vh] rounded-xl object-contain"
-            />
-            <span className="text-xs text-white/60">
-              正在尝试获取可播放视频地址，如暂不可用可点击封面刷新...
-            </span>
-          </div>
-        ) : (
-          <div className="text-sm text-white/70">暂无可用视频地址</div>
-        )}
+        <Playback key={JSON.stringify([photoId, videoUrl])} id={photoId}
+          src={mediaUrl(videoUrl, window.location.origin)} poster={mediaUrl(coverUrl, window.location.origin)}
+          refresh={onRequestRefreshMedia} />
       </div>
     </div>,
     document.body
   );
+}
+
+function Playback({ id, src, poster, refresh }: {
+  id: string; src?: string; poster?: string; refresh?: RefreshMedia;
+}) {
+  const [state, setState] = useState<"play" | "loading" | "failed" | "denied">(src ? "play" : "loading");
+  const attempted = useRef(false);
+  const retry = useCallback(async (manual = false) => {
+    if (!manual && attempted.current) {
+      setState("failed");
+      return;
+    }
+    attempted.current = true;
+    setState("loading");
+    const result = await refresh?.(id, manual);
+    if (result === "denied") setState("denied");
+    // A new address remounts this player. A manual retry also reloads an unchanged URL.
+    else setState(manual && src ? "play" : "failed");
+  }, [id, src, refresh]);
+  useEffect(() => {
+    if (!src && !attempted.current) void retry();
+  }, [src, retry]);
+
+  if (state === "play" && src) return <video src={src} poster={poster}
+    controls autoPlay playsInline onError={() => void retry()} className="max-h-full max-w-full object-contain" />;
+
+  return <div className="flex flex-col items-center gap-4 text-white p-5 text-sm">
+    <MediaImage src={poster} alt="" fallback={<Film size={36} />} className="max-h-[50dvh] rounded-xl object-contain" />
+    <span role="status">{state === "loading" ? "正在刷新视频" :
+      state === "denied" ? "暂无权限刷新视频" : "视频暂时无法播放"}</span>
+    {state !== "loading" && <button type="button" className="theme-btn-primary px-5 py-2 rounded-xl"
+      onClick={() => void retry(true)}>重新加载</button>}
+  </div>;
 }

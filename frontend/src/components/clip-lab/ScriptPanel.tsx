@@ -104,7 +104,7 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
   const ready = data?.status === "ready";
   const hasSpeech = ready && all.some(isSpoken);
   const controls = data?.status === "processing" && source.width && source.height && source.fps
-    ? <span className="text-xs theme-text-muted">{source.width} × {source.height} · {Number(source.fps.toFixed(2))} fps</span>
+    ? <span className="text-xs theme-text-muted">{source.width} × {source.height} {Number(source.fps.toFixed(2))} fps</span>
     : ready && (hasSpeech || data.separated) && <div className="clip-script-tools">
     {data.separated && <select aria-label="试听音轨" value={sound.track} onChange={(e) => sound.select(e.target.value as AudioTrack)}>
       <option value="original">原声</option><option value="vocals">人声</option><option value="music">伴奏</option>
@@ -122,7 +122,7 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
       <select aria-label="文稿范围" value={range.key} onChange={(event) => setScope(event.target.value)}>
         {ranges.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
       </select>
-      {rows.length > 0 && <span>口播 · {rows.length} 句</span>}
+      {rows.length > 0 && <span>口播 {rows.length} 句</span>}
       <button className="clip-link ml-auto" type="button" disabled={!rows.length} aria-label="复制文稿" title="复制当前范围文稿"
         onClick={async () => {
           try {
@@ -139,7 +139,7 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
 
   const selected = editing == null ? null : all[editing];
   const modal = selected && <Modal open title="编辑口播" onClose={() => !saving && setEditing(undefined)}
-      subtitle={timecode(selected.start_ms) + " – " + timecode(selected.end_ms) + " · " + origin[selected.origin]}>
+      subtitle={timecode(selected.start_ms) + " – " + timecode(selected.end_ms) + " " + origin[selected.origin]}>
       <textarea className="clip-edit-line" autoFocus value={draft} aria-label="编辑文稿" maxLength={500}
         onChange={(e) => setDraft(e.target.value)} />
       <p className="text-xs text-[var(--text-muted)]">编辑仅更新这句话的文字，原声和切点保持不变。</p>
@@ -206,7 +206,7 @@ export function ShotScript({ lines, source, preview, at, lastFrame, detail, load
         const active = at != null && at >= start && at < end;
         const playing = active && preview.playing;
         return <div className="clip-line" key={index} aria-current={active}>
-          <button type="button" className="clip-line-text" title={origin[line.origin] + " · " + timecode(start) + " – " + timecode(end)}
+          <button type="button" className="clip-line-text" title={origin[line.origin] + " " + timecode(start) + " – " + timecode(end)}
             onClick={() => seek(start)}>
             <time>{timecode(start, false)}</time><span>{words(line)}</span>
           </button>
@@ -228,7 +228,7 @@ export function ShotScript({ lines, source, preview, at, lastFrame, detail, load
         const separator = prev && !/[，。！？、…,.!?~～]$/.test(words(prev)) ? "，" : "";
         return <span key={index}>
           {separator}<span className="clip-phrase" role="button" tabIndex={0} aria-current={index === current}
-            title={origin[line.origin] + " · " + timecode(start) + " – " + timecode(end)}
+            title={origin[line.origin] + " " + timecode(start) + " – " + timecode(end)}
             onClick={() => seek(start)} onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();

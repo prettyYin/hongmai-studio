@@ -84,13 +84,14 @@ def _one(db, user, asset_id):
     return row
 
 
-def _item(asset: Asset, source: ClipSource) -> LibraryItem:
+def _item(asset: Asset, source: ClipSource, spu_name: str | None = None) -> LibraryItem:
     profile = asset.profile if isinstance(asset.profile, dict) else {}
     return LibraryItem(
         id=asset.id,
         source_id=source.id,
         created_by=source.created_by,
         original_name=source.original_name,
+        spu_name=spu_name,
         platform_code=(getattr(source, "platform_code", None) or "kuaishou"),
         usage_count=asset.usage_count,
         original=asset.original,
@@ -189,7 +190,7 @@ def browse(
     if words:
         stmt = stmt.where(_matches(Asset, words))
 
-    ordered_stmt = stmt.order_by(
+    ordered_stmt = stmt.add_columns(BrandSpu.name).order_by(
         Asset.source_id.desc(),
         case((Asset.kind == "framework", 0), (Asset.kind == "group", 1), else_=2),
         Asset.start_frame,
@@ -208,9 +209,9 @@ def browse(
         return (bool(prof.get("clean_edition")), int(a.duration_ms or 0), -int(a.id or 0))
 
     # Fold active assets sharing (kind, visual_group_id) into 1 primary card
-    grouped_buckets: dict[tuple[str, str], list[tuple[Asset, ClipSource]]] = {}
+    grouped_buckets: dict[tuple[str, str], list[tuple[Asset, ClipSource, str]]] = {}
     first_pos: dict[tuple[str, str], int] = {}
-    ungrouped: list[tuple[int, tuple[Asset, ClipSource]]] = []
+    ungrouped: list[tuple[int, tuple[Asset, ClipSource, str]]] = []
     for pos, pair in enumerate(all_rows):
         a = pair[0]
         vg = str((a.profile or {}).get("visual_group_id") or "") if isinstance(a.profile, dict) else ""
@@ -230,7 +231,7 @@ def browse(
         winner = max(peers, key=_primary_rank)
         item = _item(*winner)
         item.variant_count = len(peers)
-        item.variant_durations_ms = sorted(int(a.duration_ms or 0) for a, _ in peers)
+        item.variant_durations_ms = sorted(int(a.duration_ms or 0) for a, _, _ in peers)
         folded_entries.append((first_pos[key], item))
 
     folded_entries.sort(key=lambda t: t[0])

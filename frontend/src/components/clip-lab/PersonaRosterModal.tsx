@@ -383,7 +383,7 @@ export function PersonaRosterModal({
                       )}
                     </div>
                     <div className="text-xs theme-text-muted tabular-nums">
-                      已传 {p.sample_count} 张肖像 · {p.voice_count ?? 0} 段音色
+                      已传 {p.sample_count} 张肖像 {p.voice_count ?? 0} 段音色
                     </div>
                   </div>
                 )}

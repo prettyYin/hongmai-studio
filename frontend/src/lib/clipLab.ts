@@ -17,6 +17,7 @@ export interface ClipSource {
   created_at: string
   created_by: number
   creator_name: string
+  creator_avatar_url?: string | null
   status: 'queued' | 'processing' | 'ready' | 'failed'
   progress: number // 0–100
   error: string | null

@@ -246,8 +246,8 @@ export function NotificationBell() {
     if (!btnRef.current) return;
     const rect = btnRef.current.getBoundingClientRect();
     setCoords({
-      top: Math.round(rect.bottom + 8),
-      right: Math.max(12, Math.round(window.innerWidth - rect.right)),
+      top: Math.round(rect.bottom + 10),
+      right: Math.max(12, Math.min(window.innerWidth - 402, window.innerWidth - rect.right)),
     });
   }, []);
 
@@ -379,8 +379,8 @@ export function NotificationBell() {
         createPortal(
           <div
             ref={panelRef}
-            style={{ top: `${coords.top}px`, right: `${coords.right}px` }}
-            className="fixed z-[90] w-[390px] max-w-[calc(100vw-24px)] rounded-2xl bg-[var(--modal-bg)] border border-[var(--border-strong)] shadow-2xl overflow-hidden"
+            style={{ ...coords, maxHeight: window.innerHeight - coords.top - 12 }}
+            className="fixed max-h-[85dvh] !overflow-y-auto z-[90] w-[390px] max-w-[calc(100vw-24px)] rounded-2xl bg-[var(--modal-bg)] border border-[var(--border-strong)] shadow-2xl overflow-hidden"
           >
             {/* Header */}
             <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">

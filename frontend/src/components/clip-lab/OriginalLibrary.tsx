@@ -5,7 +5,7 @@ import { Modal, ModalActions, ModalButton } from "@/components/Modal";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import { clipApi, type ClipDetail, type OriginalItem } from "@/lib/clipLab";
-import { sectionNames, shotRange, typeTint } from "./RecommendationList";
+import { SectionTag, sectionNames, shotRange, typeTint } from "./RecommendationList";
 import type { Preview } from "./usePreview";
 
 const title = (s: OriginalItem) => sectionNames[s.kind];
@@ -100,7 +100,7 @@ function LibraryDialog({ source, frame, onClose }: { source: ClipDetail; frame: 
       <div className="clip-original-video">
         {url ? <video src={url} controls playsInline aria-label="原片段预览" />
           : selected.ready ? !error && <LoaderCircle className="animate-spin" />
-          : <button type="button" className="clip-link" onClick={() => setAttempt(n => n+1)}>原片段尚未就绪 · 刷新</button>}
+          : <button type="button" className="clip-link" onClick={() => setAttempt(n => n+1)}>原片段尚未就绪 刷新</button>}
       </div>
       <div className="min-w-0 flex flex-col gap-3">
         <strong>本片素材</strong>
@@ -108,7 +108,7 @@ function LibraryDialog({ source, frame, onClose }: { source: ClipDetail; frame: 
           {mine.map(item => <button key={key(item)} type="button" className="clip-original-row" style={typeTint[item.kind]}
             disabled={busy} aria-pressed={target === item} onClick={() => { setTarget(key(item)); setCandidate(""); }}>
             <span className="tabular-nums">{number(item)}</span>
-            <span className="clip-badge clip-group-tag">{title(item)}</span>
+            <SectionTag kind={item.kind} />
             <span className="ml-auto text-xs tabular-nums">{seconds(item.duration_ms)}</span>
           </button>)}
         </div>
@@ -119,12 +119,12 @@ function LibraryDialog({ source, frame, onClose }: { source: ClipDetail; frame: 
             onChange={e => setCandidate(e.target.value)}>
             <option value="">{choices.length ? "保留本片素材" : "其他成片暂无同类型素材"}</option>
             {choices.map(item => <option key={key(item)} value={key(item)}>
-              {number(item)} · {seconds(item.duration_ms)} · {name(item)}
+              {number(item)} {seconds(item.duration_ms)} {name(item)}
             </option>)}
           </select>
         </label>
         <div className="text-xs leading-5 theme-text-muted break-all">
-          {selected.original_name} · {number(selected)} · {seconds(selected.duration_ms)}
+          {selected.original_name} {number(selected)} {seconds(selected.duration_ms)}
           {candidate && <p>替换后成片时长约 {seconds(source.duration_ms - target.duration_ms + candidate.duration_ms)}</p>}
         </div>
         <ModalActions className="mt-auto">

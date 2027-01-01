@@ -1,5 +1,6 @@
 (function () {
   var valid = [
+    "hongmai",
     "crimson-aurora",
     "obsidian-gold",
     "cyber-neon",
@@ -9,9 +10,9 @@
   ];
   try {
     var saved = localStorage.getItem("ks_ops_theme");
-    var theme = valid.indexOf(saved) !== -1 ? saved : "crimson-aurora";
+    var theme = valid.indexOf(saved) !== -1 ? saved : "hongmai";
     document.documentElement.setAttribute("data-theme", theme);
   } catch (e) {
-    document.documentElement.setAttribute("data-theme", "crimson-aurora");
+    document.documentElement.setAttribute("data-theme", "hongmai");
   }
 })();

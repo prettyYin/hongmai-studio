@@ -9,6 +9,7 @@ class LibraryItem(BaseModel):
     created_by: int
     source_id: int
     original_name: str
+    spu_name: str | None = None
     platform_code: str = "kuaishou"
     kind: Literal["framework", "group", "shot", "one_take", "kol", "interview", "promo", "demo", "part", "fragment"]
     v1_meta: dict | None = None

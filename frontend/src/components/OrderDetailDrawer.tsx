@@ -206,7 +206,8 @@ export function OrderDetailDrawer({
             initial={{ x: "100%" }}
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
-            transition={{ type: "spring", stiffness: 320, damping: 32 }}
+            transition={{ duration: 0.26, ease: "easeOut" }}
+            role="dialog" aria-modal="true" aria-label="素材详情"
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-2xl h-full theme-drawer border-l flex flex-col shadow-2xl"
           >
@@ -230,6 +231,7 @@ export function OrderDetailDrawer({
                       {material.brand_name}
                     </span>
                   )}
+                  {material.spu_name && <span className="text-sm font-medium">{material.spu_name}</span>}
                   {material.oauth_account_name && (
                     <span className="text-xs px-2 py-0.5 rounded-full border badge-sky">
                       {material.oauth_account_name}

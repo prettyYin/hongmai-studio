@@ -59,6 +59,7 @@ class ClipSourceOut(BaseModel):
     created_at: datetime
     created_by: int
     creator_name: str
+    creator_avatar_url: str | None = None
     status: ClipStatus
     progress: int
     error: str | None

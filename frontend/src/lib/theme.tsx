@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 
 export type ThemeId =
+  | "hongmai"
   | "crimson-aurora"
   | "obsidian-gold"
   | "cyber-neon"
@@ -18,14 +19,22 @@ export interface ThemeDefinition {
 }
 
 export const THEME_STORAGE_KEY = "ks_ops_theme";
-export const DEFAULT_THEME: ThemeId = "crimson-aurora";
+export const DEFAULT_THEME: ThemeId = "hongmai";
 
 export const THEMES: ThemeDefinition[] = [
+  {
+    id: "hongmai",
+    name: "红脉银白",
+    englishName: "Hongmai",
+    description: "银灰与品牌红",
+    isLight: true,
+    swatches: ["#f1f2f6", "#ffffff", "#e91037"],
+  },
   {
     id: "crimson-aurora",
     name: "炽红极光",
     englishName: "Crimson Aurora",
-    description: "深曜石夜幕搭配柔绯红与暖琥珀，默认护眼旗舰风格",
+    description: "深曜石夜幕搭配柔绯红与暖琥珀",
     isLight: false,
     swatches: ["#08080e", "#f43f5e", "#fbbf24"],
   },

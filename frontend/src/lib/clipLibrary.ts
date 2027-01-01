@@ -54,6 +54,7 @@ export interface Asset {
   id: number;
   source_id: number;
   original_name: string;
+  spu_name?: string | null;
   platform_code?: string;
   kind: "framework" | "group" | "shot" | "kol" | "one_take" | "interview" | "promo" | "demo" | "part" | "fragment";
   original: boolean;

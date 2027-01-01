@@ -1,3 +1,5 @@
+import { BrandSelect } from "@/components/BrandSelect";
+import { WorkspaceTitle } from "@/components/Layout";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Bell, History, Pencil, Plus, Send, Trash2, Webhook } from "lucide-react";
 import { useConfirm } from "@/components/ConfirmDialog";
@@ -258,6 +260,8 @@ export function FeishuGroupsPage() {
     }
   };
 
+  const [groupQuery, setGroupQuery] = useState("");
+  const matched = groups.filter(group => group.name.toLowerCase().includes(groupQuery.trim().toLowerCase()));
   const showAllBrandsPill = isSuperAdmin || brands.length > 1;
 
   return (
@@ -266,9 +270,7 @@ export function FeishuGroupsPage() {
         data-tour="feishu-header"
         className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
       >
-        <div>
-          <h1 className="text-2xl font-extrabold text-[var(--text-main)]">飞书通知组管理</h1>
-        </div>
+        <WorkspaceTitle>飞书通知</WorkspaceTitle>
         <PermissionGate perm={PERMS.FEISHU_CREATE}>
           <button
             type="button"
@@ -281,65 +283,21 @@ export function FeishuGroupsPage() {
         </PermissionGate>
       </div>
 
-      {/* Brand Filter Bar */}
-      {brands.length > 0 && (
-        <div
-          data-tour="feishu-brand-filter"
-          className="glass-panel rounded-2xl px-4 py-3 border border-[var(--border-subtle)] flex items-center gap-2 flex-wrap"
-        >
-          <span className="text-xs font-semibold text-[var(--text-muted)] shrink-0 mr-1">
-            品牌：
-          </span>
-          {showAllBrandsPill && (
-            <button
-              type="button"
-              onClick={() => setBrandFilterId(null)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                brandFilterId === null
-                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                  : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-              }`}
-            >
-              全部
-            </button>
-          )}
-          {brands.map((brand) => {
-            const active = brandFilterId === brand.id;
-            const monogram = (brand.logo_text || brand.name.slice(0, 1) || "品").slice(0, 2);
-            const badgeColor = brand.accent_color || "var(--accent-1)";
-            return (
-              <button
-                key={brand.id}
-                type="button"
-                onClick={() => setBrandFilterId(brand.id)}
-                className={`inline-flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                  active
-                    ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                    : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-                }`}
-              >
-                <span
-                  className="w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0"
-                  style={{ backgroundColor: badgeColor }}
-                >
-                  {monogram}
-                </span>
-                <span>{brand.name}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <BrandSelect tour="feishu-brand-filter" brands={brands} allowAll={showAllBrandsPill}
+        value={brandFilterId} onChange={setBrandFilterId}>
+        <input className="theme-input" type="search" placeholder="搜索通知组" aria-label="搜索通知组"
+          value={groupQuery} onChange={e => setGroupQuery(e.target.value)} />
+      </BrandSelect>
 
       {loading && groups.length === 0 ? (
         <div className="text-center py-14 text-sm text-[var(--text-muted)]">加载中...</div>
-      ) : groups.length === 0 ? (
+      ) : matched.length === 0 ? (
         <GlassCard className="p-12 text-center text-sm text-[var(--text-muted)]">
-          暂无飞书通知组，请先新建通知组并绑定群机器人 Webhook
+          {groups.length ? "未找到通知组" : "暂无通知组"}
         </GlassCard>
       ) : (
-        <div data-tour="feishu-groups-list" className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {groups.map((g) => {
+        <div data-tour="feishu-groups-list" className="hm-groups">
+          {matched.map((g) => {
             const brandInfo = g.brand_id ? brandMap.get(g.brand_id) : undefined;
             const brandLabel = g.brand_name || brandInfo?.name;
 
@@ -403,13 +361,11 @@ export function FeishuGroupsPage() {
                   </div>
                 </div>
 
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-[var(--text-muted)]">
-                    绑定机器人 ({g.webhooks.length})
-                  </div>
+                <details className="hm-robots">
+                  <summary>机器人 ({g.webhooks.length})</summary>
                   {g.webhooks.length === 0 ? (
                     <div className="text-xs text-[var(--text-muted)] py-3 px-3 rounded-xl bg-[var(--surface-inset)] border border-dashed border-[var(--border-subtle)]">
-                      尚未添加 Webhook
+                      未绑定机器人
                     </div>
                   ) : (
                     g.webhooks.map((wh) => (
@@ -436,7 +392,7 @@ export function FeishuGroupsPage() {
                           </div>
                           {wh.last_test_at && (
                             <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
-                              最近测试: {formatDateTime(wh.last_test_at)} ·{" "}
+                              最近测试: {formatDateTime(wh.last_test_at)} {" "}
                                 <span
                                   className={
                                     wh.last_test_status === "success"
@@ -464,7 +420,7 @@ export function FeishuGroupsPage() {
                       </div>
                     ))
                   )}
-                </div>
+                </details>
               </GlassCard>
             );
           })}
@@ -475,7 +431,7 @@ export function FeishuGroupsPage() {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editingGroup ? `编辑通知组 · ${editingGroup.name}` : "新建飞书通知组"}
+        title={editingGroup ? `编辑通知组 ${editingGroup.name}` : "新建通知组"}
         maxWidthClass="max-w-2xl"
       >
         <form onSubmit={handleSave} className="space-y-4">
@@ -620,7 +576,7 @@ export function FeishuGroupsPage() {
       <Modal
         open={Boolean(logsGroup)}
         onClose={() => setLogsGroup(null)}
-        title={`推送记录 · ${logsGroup?.name || ""}`}
+        title={`推送记录 ${logsGroup?.name || ""}`}
         maxWidthClass="max-w-2xl"
       >
         {logsLoading ? (

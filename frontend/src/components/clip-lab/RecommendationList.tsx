@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { AudioLines, ChevronDown, Layers, LoaderCircle, Pause, Play, RefreshCw } from "lucide-react";
+import { AudioLines, Clapperboard, ChevronDown, Layers, LoaderCircle, Pause, Play, RefreshCw } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
@@ -21,18 +21,25 @@ export const sectionNames = {
   drama: "微剧情",
 };
 export const typeTint = {
-  narration: { "--group-tint": "hsl(217 91% 60%)" } as CSSProperties,
+  narration: { "--group-tint": "#1261db" } as CSSProperties,
   interview: { "--group-tint": "hsl(193 90% 48%)" } as CSSProperties,
   promo: { "--group-tint": "hsl(28 96% 56%)" } as CSSProperties,
   kol: { "--group-tint": "hsl(169 79% 47%)" } as CSSProperties,
-  one_take: { "--group-tint": "hsl(258 90% 66%)" } as CSSProperties,
-  drama: { "--group-tint": "hsl(344 85% 58%)" } as CSSProperties,
+  one_take: { "--group-tint": "hsl(344 85% 58%)" } as CSSProperties,
+  drama: { "--group-tint": "#8138d6" } as CSSProperties,
 };
+export function SectionTag({ kind }: { kind: keyof typeof sectionNames }) {
+  const Icon = kind === "narration" ? AudioLines : kind === "drama" ? Clapperboard : null;
+  return <span className="clip-badge clip-group-tag" style={typeTint[kind]} data-kind={kind}>
+    {Icon && <Icon aria-hidden size={16} />}{sectionNames[kind]}
+  </span>;
+}
+
 export const shotRange = (g: ShotRange) => g.first_shot + "~" + g.last_shot;
 const score = (s: number | null) => s == null ? "—" : s.toFixed(3);
 
 type DisplayGroup = Recommendation & Fold;
-export const foldTitle = (g: Fold) => shotRange(g) + (g.kind === "action" ? "" : " · " + sectionNames[g.kind]);
+export const foldTitle = (g: Fold) => shotRange(g) + (g.kind === "action" ? "" : " " + sectionNames[g.kind]);
 
 export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: boolean, segments: Segment[]) {
   const { can } = useAuth();
@@ -159,7 +166,7 @@ export function GroupLabels({ state, preview, source }: {
   const inGroup = state.visibleGroups.some(g => shot >= g.first_shot && shot <= g.last_shot);
   const message = blocked ? "切点保存后更新分组" : error || (!data ? "正在读取分组" :
     data.status === "queued" ? "已加入本地分析队列" :
-    running ? "本地声纹与口播分析中 · " + data.progress + "%" :
+    running ? "本地声纹与口播分析中 " + data.progress + "%" :
     data.stale ? "切点已改动，仅展示边界仍匹配的段落" :
     data.status === "missing" ? "尚未分析分组" : data.message);
   return <>
@@ -198,7 +205,7 @@ export function GroupLabels({ state, preview, source }: {
               <span className="clip-badge clip-group-tag">{g.category === "exclude" ? names.exclude : groupName}</span>
             </div>
             <div className="mt-1 text-xs text-[var(--text-muted)] tabular-nums">
-              {timecode(start)} – {timecode(end)} · {((end - start) / 1000).toFixed(2)} 秒
+              {timecode(start)} – {timecode(end)} {((end - start) / 1000).toFixed(2)} 秒
             </div>
           </div>
         </div>
@@ -215,17 +222,17 @@ export function GroupLabels({ state, preview, source }: {
           }}>查看子片段</button>}
         </div>
         <details>
-          <summary><AudioLines size={14} />判断依据{g.matches.length > 0 && " · 发现相似片段"}
-            {g.category && " · 已标注"}<ChevronDown size={14} /></summary>
+          <summary><AudioLines size={14} />判断依据{g.matches.length > 0 && " 发现相似片段"}
+            {g.category && " 已标注"}<ChevronDown size={14} /></summary>
           <div className="clip-group-evidence">
-            <p>{g.cues.join(" · ")} · 人声占比 {Math.round(g.speech_ratio * 100)}%</p>
+            <p>{g.cues.join(" ")} 人声占比 {Math.round(g.speech_ratio * 100)}%</p>
             <p>口播转写（可能有误）<br />「{g.opening}」 … 「{g.closing}」</p>
-            <p className="tabular-nums">声纹相似度 · 入点 {score(g.start_score)}　段内中位 {score(g.inner_score)}　出点 {score(g.end_score)}<br />
-              第二模型复核 · 入点 {score(g.start_check)}　出点 {score(g.end_check)}</p>
+            <p className="tabular-nums">声纹相似度 入点 {score(g.start_score)}　段内中位 {score(g.inner_score)}　出点 {score(g.end_score)}<br />
+              第二模型复核 入点 {score(g.start_check)}　出点 {score(g.end_check)}</p>
             <p>相似度越高，音色越接近。人物身份仅采用开发者标注。</p>
             {g.matches.map((m) => <Link key={m.source_id + "-" + m.first_shot} to={"/clip-lab/review/" + m.source_id}
               className="block truncate text-[var(--accent-1)]" title={m.original_name}>
-              相似片段 · 第 {m.first_shot}～{m.last_shot} 镜 · {m.original_name}
+              相似片段 第 {m.first_shot}～{m.last_shot} 镜 {m.original_name}
             </Link>)}
             {state.editable && <LabelForm key={g.category + "-" + g.person} group={g} state={state} />}
           </div>

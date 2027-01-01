@@ -1,5 +1,5 @@
 import React from "react";
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { ConfirmProvider } from "@/components/ConfirmDialog";
 import { ClipUploadQueue } from "@/components/ClipUploadQueue";
 import { Layout } from "@/components/Layout";
@@ -8,22 +8,23 @@ import { ToastProvider } from "@/components/Toast";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { PERMS, SYSTEM_ANY_READ_PERMS } from "@/lib/permissions";
 import { ThemeProvider } from "@/lib/theme";
-import { AdminUsersRolesPage } from "@/pages/AdminUsersRolesPage";
-import { AuditLogsPage } from "@/pages/AuditLogsPage";
-import { BrandsSpuPage } from "@/pages/BrandsSpuPage";
-import { CommentLibraryPage } from "@/pages/CommentLibraryPage";
-import { ClipSourcesPage } from "@/pages/ClipSourcesPage";
-import { ClipLibraryPage } from "@/pages/ClipLibraryPage";
-import { ClipRemixPage } from "@/pages/ClipRemixPage";
-import { ClipOutputsPage } from "@/pages/ClipOutputsPage";
-import { ClipReviewPage } from "@/pages/ClipReviewPage";
-import { CreatorVisibilityPage } from "@/pages/CreatorVisibilityPage";
 import { DashboardPage } from "@/pages/DashboardPage";
-import { FeishuGroupsPage } from "@/pages/FeishuGroupsPage";
-import { LiveMonitorPage } from "@/pages/LiveMonitorPage";
 import { LoginPage } from "@/pages/LoginPage";
-import { MaterialsLedgerPage } from "@/pages/MaterialsLedgerPage";
-import { SystemSettingsPage } from "@/pages/SystemSettingsPage";
+
+const AdminUsersRolesPage = React.lazy(() => import("@/pages/AdminUsersRolesPage").then(m => ({ default: m.AdminUsersRolesPage })));
+const AuditLogsPage = React.lazy(() => import("@/pages/AuditLogsPage").then(m => ({ default: m.AuditLogsPage })));
+const BrandsSpuPage = React.lazy(() => import("@/pages/BrandsSpuPage").then(m => ({ default: m.BrandsSpuPage })));
+const CommentLibraryPage = React.lazy(() => import("@/pages/CommentLibraryPage").then(m => ({ default: m.CommentLibraryPage })));
+const ClipSourcesPage = React.lazy(() => import("@/pages/ClipSourcesPage").then(m => ({ default: m.ClipSourcesPage })));
+const ClipLibraryPage = React.lazy(() => import("@/pages/ClipLibraryPage").then(m => ({ default: m.ClipLibraryPage })));
+const ClipRemixPage = React.lazy(() => import("@/pages/ClipRemixPage").then(m => ({ default: m.ClipRemixPage })));
+const ClipOutputsPage = React.lazy(() => import("@/pages/ClipOutputsPage").then(m => ({ default: m.ClipOutputsPage })));
+const ClipReviewPage = React.lazy(() => import("@/pages/ClipReviewPage").then(m => ({ default: m.ClipReviewPage })));
+const CreatorVisibilityPage = React.lazy(() => import("@/pages/CreatorVisibilityPage").then(m => ({ default: m.CreatorVisibilityPage })));
+const FeishuGroupsPage = React.lazy(() => import("@/pages/FeishuGroupsPage").then(m => ({ default: m.FeishuGroupsPage })));
+const LiveMonitorPage = React.lazy(() => import("@/pages/LiveMonitorPage").then(m => ({ default: m.LiveMonitorPage })));
+const MaterialsLedgerPage = React.lazy(() => import("@/pages/MaterialsLedgerPage").then(m => ({ default: m.MaterialsLedgerPage })));
+const SystemSettingsPage = React.lazy(() => import("@/pages/SystemSettingsPage").then(m => ({ default: m.SystemSettingsPage })));
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -39,6 +40,13 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
     return <Navigate to="/login" replace state={{ clipLab: location.pathname }} />;
   }
   return <>{children}</>;
+}
+
+function ClipWorkspace() {
+  const { isPureViewer } = useAuth();
+  // The source, library and output APIs exclude demo visitors even with read access.
+  if (isPureViewer) return <Navigate to="/" replace />;
+  return <RequirePermission perm={PERMS.CLIP_LAB_READ}><Outlet /></RequirePermission>;
 }
 
 function ClipReviewRoute() {
@@ -65,22 +73,14 @@ export function App() {
                 }
               >
                 <Route index element={<DashboardPage />} />
-                <Route path="clip-lab" element={<Navigate to="/clip-lab/sources" replace />} />
-                <Route path="clip-lab/sources" element={
-                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipSourcesPage /></RequirePermission>
-                } />
-                <Route path="clip-lab/library" element={
-                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipLibraryPage /></RequirePermission>
-                } />
-                <Route path="clip-lab/review/:sourceId" element={
-                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipReviewRoute /></RequirePermission>
-                } />
-                <Route path="clip-lab/outputs" element={
-                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipOutputsPage /></RequirePermission>
-                } />
-                <Route path="clip-lab/remix/:sourceId/:jobId?" element={
-                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipRemixPage /></RequirePermission>
-                } />
+                <Route path="clip-lab" element={<ClipWorkspace />}>
+                  <Route index element={<Navigate to="/clip-lab/sources" replace />} />
+                  <Route path="sources" element={<ClipSourcesPage />} />
+                  <Route path="library" element={<ClipLibraryPage />} />
+                  <Route path="review/:sourceId" element={<ClipReviewRoute />} />
+                  <Route path="outputs" element={<ClipOutputsPage />} />
+                  <Route path="remix/:sourceId/:jobId?" element={<ClipRemixPage />} />
+                </Route>
                 <Route
                   path="live"
                   element={

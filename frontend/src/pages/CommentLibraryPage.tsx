@@ -1,3 +1,4 @@
+import { WorkspaceTitle } from "@/components/Layout";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
@@ -44,6 +45,7 @@ export function CommentLibraryPage() {
   const [filterBrandId, setFilterBrandId] = useState<number | null>(null);
   const [filterSpuId, setFilterSpuId] = useState<number | null>(null);
 
+  const [groupSearch, setGroupSearch] = useState("");
   const [groups, setGroups] = useState<CommentGroup[]>([]);
   const [filterPackageType, setFilterPackageType] = useState<"" | PackageType>("");
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
@@ -531,17 +533,15 @@ export function CommentLibraryPage() {
   };
 
 
+  const matchingGroups = groups.filter(g => g.name.toLowerCase().includes(groupSearch.trim().toLowerCase()));
+
   return (
     <div className="space-y-5">
       <div
         data-tour="comments-header"
         className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
       >
-        <div>
-          <h1 className="text-2xl font-extrabold text-[var(--text-main)]">
-            包装内容管理库
-          </h1>
-        </div>
+        <WorkspaceTitle>包装内容库</WorkspaceTitle>
         <PermissionGate perm={PERMS.COMMENT_CREATE}>
           <button
             type="button"
@@ -555,7 +555,9 @@ export function CommentLibraryPage() {
       </div>
 
       {/* Brand & SPU Cascade Filter Bar */}
-      <div data-tour="comments-brand-filter">
+      <div data-tour="comments-brand-filter" className="hm-filters">
+        <input type="search" className="theme-input" placeholder="搜索分组" aria-label="搜索分组"
+          value={groupSearch} onChange={e => setGroupSearch(e.target.value)} />
         <BrandSpuFilterBar
           brandId={filterBrandId}
           spuId={filterSpuId}
@@ -599,12 +601,12 @@ export function CommentLibraryPage() {
               <div className="text-xs text-[var(--text-muted)] py-6 text-center">
                 加载分组中...
               </div>
-            ) : groups.length === 0 ? (
+            ) : matchingGroups.length === 0 ? (
               <div className="text-xs text-[var(--text-muted)] py-6 text-center border border-dashed border-[var(--border-subtle)] rounded-xl">
-                当前筛选下暂无分组
+                暂无分组
               </div>
             ) : (
-              groups.map((g) => {
+              matchingGroups.map((g) => {
                 const active = g.id === selectedGroupId;
                 return (
                   <div
@@ -803,7 +805,7 @@ export function CommentLibraryPage() {
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-base font-bold text-[var(--text-main)]">
-                      {selectedGroup.name} · 评论列表 ({itemsTotal})
+                      {selectedGroup.name} 评论列表 ({itemsTotal})
                     </h3>
                     {selectedGroup.brand_name && (
                       <span className="text-[11px] px-2 py-0.5 rounded-full border badge-violet font-medium">
@@ -1131,7 +1133,7 @@ export function CommentLibraryPage() {
       <Modal
         open={groupModalOpen}
         onClose={() => setGroupModalOpen(false)}
-        title={editingGroup ? `编辑评论内容分组 · ${editingGroup.name}` : "新建评论内容分组"}
+        title={editingGroup ? `编辑评论内容分组 ${editingGroup.name}` : "新建评论内容分组"}
       >
         <form onSubmit={handleSaveGroup} className="space-y-4">
           <div>

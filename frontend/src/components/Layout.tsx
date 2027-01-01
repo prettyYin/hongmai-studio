@@ -1,8 +1,9 @@
+import { createPortal } from "react-dom";
+import { BrandMark } from "@/components/BrandMark";
 import React, { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { AnimatePresence, motion } from "framer-motion";
+
 import {
-  Activity,
   Bell,
   Compass,
   EyeOff,
@@ -18,7 +19,7 @@ import {
   Tags,
   X,
 } from "lucide-react";
-import { AuroraBackground } from "@/components/AuroraBackground";
+
 import { ForcePasswordResetModal } from "@/components/ForcePasswordResetModal";
 import { AnnouncementBell } from "@/components/AnnouncementBell";
 import { NotificationBell } from "@/components/NotificationBell";
@@ -44,24 +45,24 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: "/", label: "总览看板", icon: <LayoutDashboard className="w-4 h-4" />, section: "main" },
+  { to: "/", label: "总览", icon: <LayoutDashboard className="w-4 h-4" />, section: "main" },
   {
     to: "/live",
-    label: "直播间监控",
+    label: "直播监控",
     icon: <Radio className="w-4 h-4" />,
     perm: PERMS.LIVE_READ,
     section: "main",
   },
   {
     to: "/feishu",
-    label: "飞书通知组",
+    label: "飞书通知",
     icon: <Bell className="w-4 h-4" />,
     perm: PERMS.FEISHU_READ,
     section: "main",
   },
   {
     to: "/materials",
-    label: "素材与包装台账",
+    label: "素材台账",
     icon: <Layers className="w-4 h-4" />,
     perm: [PERMS.MATERIAL_READ, PERMS.ORDER_READ, PERMS.AUTOMATION_READ],
     section: "main",
@@ -82,7 +83,7 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     to: "/visibility",
-    label: "视频可见性管理",
+    label: "视频可见性",
     icon: <EyeOff className="w-4 h-4" />,
     perm: PERMS.VISIBILITY_READ,
     section: "main",
@@ -103,14 +104,14 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     to: "/admin/audit",
-    label: "操作审计日志",
+    label: "操作日志",
     icon: <FileSearch className="w-4 h-4" />,
     perm: PERMS.AUDIT_READ,
     section: "admin",
   },
   {
     to: "/admin/settings",
-    label: "系统与配置",
+    label: "系统设置",
     icon: <Settings className="w-4 h-4" />,
     perm: SYSTEM_ANY_READ_PERMS,
     section: "admin",
@@ -122,20 +123,18 @@ export function Layout() {
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const visibleMain = NAV_ITEMS.filter((n) => n.section === "main" && can(n.perm));
+  const visibleMain = NAV_ITEMS.filter((n) => n.section === "main" && can(n.perm) && !(isPureViewer && n.perm === PERMS.CLIP_LAB_READ));
   const visibleAdmin = NAV_ITEMS.filter((n) => n.section === "admin" && can(n.perm));
   const mustResetPassword = Boolean(user?.must_change_password && !isPureViewer);
 
   const currentTourKey = resolveTourKey(location.pathname);
-  const compactHeader = location.pathname.startsWith("/clip-lab/") ||
-    location.pathname === "/materials" || location.pathname === "/admin/users" || location.pathname === "/admin/settings";
   const [tourOpen, setTourOpen] = useState(false);
   const [tourRunId, setTourRunId] = useState(0);
 
   useEffect(() => {
     setTourOpen(false);
     if (!user?.id || !currentTourKey || mustResetPassword) return;
-    if (hasSeenPageTour(user.id, currentTourKey)) return;
+    if (currentTourKey === "clip" || hasSeenPageTour(user.id, currentTourKey)) return;
 
     const timer = window.setTimeout(() => {
       setTourRunId((n) => n + 1);
@@ -157,225 +156,84 @@ export function Layout() {
     setTourOpen(true);
   }, [currentTourKey]);
 
-  const renderNavContent = (onNavigate?: () => void) => (
-    <div className="flex flex-col h-full">
-      {/* Brand Header */}
-      <div className="px-5 py-5 border-b border-[var(--border-subtle)] flex items-center gap-3">
-        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[var(--accent-1)] to-[var(--accent-3)] flex items-center justify-center shadow-[0_0_20px_var(--glow-1)] shrink-0">
-          <Activity className="w-5 h-5 text-[var(--text-on-accent)]" />
-        </div>
-        <div className="min-w-0">
-          <div className="text-sm font-bold tracking-wide text-[var(--text-main)] truncate">
-            红脉工坊
-          </div>
-          <div className="text-[10px] tracking-[1.8px] uppercase text-[var(--text-muted)]">
-            HONGMAI
-          </div>
-        </div>
-      </div>
+  const [heading, setHeading] = useState<HTMLHeadingElement | null>(null);
+  const [tabs, setTabs] = useState<HTMLDivElement | null>(null);
+  const [compact, setCompact] = useState(false);
+  const closeButton = React.useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const previous = document.activeElement;
+    closeButton.current?.focus();
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !document.querySelector('[role="dialog"]')) setMobileOpen(false);
+    };
+    const wide = window.matchMedia("(min-width: 1024px)");
+    const close = () => setMobileOpen(false);
+    wide.addEventListener("change", close);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("keydown", escape);
+      wide.removeEventListener("change", close);
+      if (previous instanceof HTMLElement) previous.focus();
+    };
+  }, [mobileOpen]);
 
-      {/* Nav Links */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
-        <div className="space-y-1">
-          <div className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            业务中枢
-          </div>
-          {visibleMain.map((item) => {
-            const active = item.to === "/" ? location.pathname === "/"
-              : item.to === "/clip-lab/sources"
-                ? location.pathname.startsWith("/clip-lab/")
-                : location.pathname.startsWith(item.to);
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                onClick={onNavigate}
-                className={`relative flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                  active
-                    ? "text-[var(--text-main)] font-semibold"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)]"
-                }`}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="sidebar-active"
-                    transition={{ type: "spring", stiffness: 360, damping: 32 }}
-                    className="absolute inset-0 rounded-xl bg-[var(--surface-hover)] border border-[var(--border-strong)] shadow-[0_0_16px_var(--glow-1)]"
-                  />
-                )}
-                <span className="relative z-10 flex items-center gap-3">
-                  <span className={active ? "text-[var(--accent-1)]" : ""}>{item.icon}</span>
-                  <span>{item.label}</span>
-                  {item.badge && (
-                    <span className="badge-crimson rounded-full border px-1.5 text-[10px] font-bold leading-4 tracking-wide">
-                      {item.badge}
-                    </span>
-                  )}
-                </span>
-              </NavLink>
-            );
-          })}
-        </div>
-
-        {visibleAdmin.length > 0 && (
-          <div className="space-y-1">
-            <div className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              系统管理
-            </div>
-            {visibleAdmin.map((item) => {
-              const active = location.pathname.startsWith(item.to);
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  onClick={onNavigate}
-                  className={`relative flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                    active
-                      ? "text-[var(--text-main)] font-semibold"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)]"
-                  }`}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="sidebar-active"
-                      transition={{ type: "spring", stiffness: 360, damping: 32 }}
-                      className="absolute inset-0 rounded-xl bg-[var(--surface-hover)] border border-[var(--border-strong)] shadow-[0_0_16px_var(--glow-1)]"
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-3">
-                    <span className={active ? "text-[var(--accent-1)]" : ""}>{item.icon}</span>
-                    <span>{item.label}</span>
-                  </span>
-                </NavLink>
-              );
-            })}
-          </div>
-        )}
-      </nav>
-
-      {/* Theme Switcher */}
-      <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--surface-alt)]">
-        <ThemeSwitcher variant="sidebar" />
-      </div>
-    </div>
-  );
-
+  const toggle = () => window.matchMedia("(min-width: 1024px)").matches
+    ? setCompact(value => !value)
+    : setMobileOpen(true);
+  const shortcuts: Record<string, string> = { "/": "总览", "/live": "直播", "/materials": "台账", "/clip-lab/sources": "剪辑" };
+  function link(item: NavItem, short = false) {
+    const active = item.to === "/clip-lab/sources" ? location.pathname.startsWith("/clip-lab/") : location.pathname === item.to;
+    return <NavLink key={item.to} to={item.to} title={item.label} aria-label={item.label}
+      className={active ? "is-current" : ""} onClick={() => setMobileOpen(false)}>
+      {item.icon}<span>{short ? shortcuts[item.to] : item.label}</span>
+    </NavLink>;
+  }
   return (
-    <div className="min-h-dvh flex text-[var(--text-main)] relative">
-      <AuroraBackground />
-
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 z-30 border-r border-[var(--border-subtle)] bg-[var(--sidebar-bg)] backdrop-blur-xl">
-        {renderNavContent()}
+    <div className="hm-shell" data-compact={compact} data-open={mobileOpen}>
+      {mobileOpen && <div className="hm-scrim" onClick={() => setMobileOpen(false)} />}
+      <aside className="hm-rail" aria-label="工作区">
+        <div className="hm-brand">
+          <BrandMark /><strong>红脉工坊</strong>
+          <button type="button" ref={closeButton} aria-label="关闭菜单" onClick={() => setMobileOpen(false)}><X /></button>
+        </div>
+        <nav aria-label="主导航">
+          {visibleMain.map(n => link(n))}
+          {visibleAdmin.length > 0 && <h2>系统管理</h2>}
+          {visibleAdmin.map(n => link(n))}
+        </nav>
+        <div className="hm-tools"><ThemeSwitcher variant="compact" /></div>
       </aside>
-
-      {/* Mobile Topbar */}
-      <div className="lg:hidden fixed top-0 inset-x-0 z-30 h-14 px-4 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--sidebar-bg)] backdrop-blur-xl">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[var(--accent-1)] to-[var(--accent-3)] flex items-center justify-center">
-            <Activity className="w-4 h-4 text-[var(--text-on-accent)]" />
+      <div className="hm-work" inert={mobileOpen}>
+        <header className="hm-topbar">
+          <div className="hm-heading">
+            <button type="button" onClick={toggle} title="切换侧边栏" aria-label="切换侧边栏"><Menu size={21} /></button>
+            <h1 ref={setHeading} />
           </div>
-          <span className={`font-bold text-sm text-[var(--text-main)] ${compactHeader ? "max-[430px]:sr-only" : ""}`}>红脉工坊</span>
-        </div>
-        <div className={`flex items-center gap-2 ${compactHeader ? "max-[375px]:gap-1" : ""}`}>
-          {currentTourKey && (
-            <button
-              type="button"
-              onClick={handleStartTour}
-              title="新手引导"
-              aria-label="新手引导"
-              className="p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition cursor-pointer"
-            >
-              <Compass className="w-4 h-4 text-[var(--accent-3)]" />
-            </button>
-          )}
-          {!isPureViewer ? (
-            <>
-              <AnnouncementBell />
-              <NotificationBell />
-            </>
-          ) : (
-            <span className="px-2 py-1 rounded-full text-[10px] font-medium border badge-amber">
-              演示访客 · 只读
-            </span>
-          )}
-          <UserProfileMenu compact={compactHeader} />
-          <ThemeSwitcher variant="compact" />
-          <button
-            type="button"
-            onClick={() => setMobileOpen(true)}
-            className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--text-main)] cursor-pointer"
-            aria-label="打开菜单"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
-        </div>
+          <div ref={setTabs} className="hm-tabs" />
+          <div data-tour="topbar-actions" className="hm-account">
+            {currentTourKey && <button type="button" title="新手引导" aria-label="新手引导"
+              className="hm-guide" onClick={handleStartTour}><Compass /></button>}
+            {isPureViewer ? <span>只读</span> : <><AnnouncementBell /><NotificationBell /></>}
+            <div className="hm-profile"><UserProfileMenu onTour={currentTourKey ? handleStartTour : undefined} /></div>
+          </div>
+        </header>
+        <HeaderSlots.Provider value={{ heading, tabs }}>
+          <PageViewport className="hm-main">
+            <div className="hm-page" key={location.pathname} data-route={location.pathname}>
+              <PageBoundary>
+                <React.Suspense fallback={<div className="hm-loading" role="status">加载中</div>}>
+                  <Outlet />
+                </React.Suspense>
+              </PageBoundary>
+            </div>
+          </PageViewport>
+        </HeaderSlots.Provider>
+        <nav className="hm-dock" aria-label="快捷导航">
+          {visibleMain.filter(n => shortcuts[n.to]).map(n => link(n, true))}
+          <button type="button" onClick={toggle}><Menu /><span>全部</span></button>
+        </nav>
       </div>
-
-      {/* Mobile Drawer */}
-      <AnimatePresence>
-        {mobileOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="lg:hidden fixed inset-0 z-50 bg-[var(--backdrop-bg)] backdrop-blur-sm"
-            onClick={() => setMobileOpen(false)}
-          >
-            <motion.aside
-              initial={{ x: -280 }}
-              animate={{ x: 0 }}
-              exit={{ x: -280 }}
-              transition={{ type: "spring", stiffness: 320, damping: 30 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-68 h-full bg-[var(--drawer-bg)] border-r border-[var(--border-subtle)] relative"
-            >
-              <button
-                type="button"
-                onClick={() => setMobileOpen(false)}
-                className="absolute top-4 right-4 p-1.5 rounded-lg bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
-                aria-label="关闭菜单"
-              >
-                <X className="w-4 h-4" />
-              </button>
-              {renderNavContent(() => setMobileOpen(false))}
-            </motion.aside>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Main Content */}
-      <PageViewport className="flex-1 lg:pl-64 pt-14 lg:pt-0 relative z-10 min-w-0">
-        <div
-          data-tour="topbar-actions"
-          className="hidden lg:flex max-w-7xl mx-auto px-8 pt-4 -mb-3 justify-end items-center gap-3"
-        >
-          {currentTourKey && (
-            <button
-              type="button"
-              onClick={handleStartTour}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-inset)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-main)] transition cursor-pointer"
-            >
-              <Compass className="w-3.5 h-3.5 text-[var(--accent-3)]" />
-              <span>新手引导</span>
-            </button>
-          )}
-          {!isPureViewer ? (
-            <>
-              <AnnouncementBell />
-              <NotificationBell />
-            </>
-          ) : (
-            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium border badge-amber">
-              演示访客 · 只读
-            </span>
-          )}
-          <UserProfileMenu />
-        </div>
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
-          <Outlet />
-        </div>
-      </PageViewport>
 
       {mustResetPassword && <ForcePasswordResetModal />}
       <OnboardingTour
@@ -386,4 +244,31 @@ export function Layout() {
       />
     </div>
   );
+}
+
+
+// A stale asset after a release must not leave the user without navigation.
+class PageBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <div className="hm-loading" role="alert">
+      页面加载失败
+      <button className="theme-btn-secondary px-4 py-2" onClick={() => window.location.reload()}>重新加载</button>
+    </div>;
+  }
+}
+
+// Pages own their title and tab state, the workspace owns their fixed positions.
+const HeaderSlots = React.createContext<{ heading: HTMLElement | null; tabs: HTMLElement | null } | null>(null);
+
+export function WorkspaceTitle({ children }: { children: React.ReactNode }) {
+  const slots = React.useContext(HeaderSlots);
+  return slots ? slots.heading && createPortal(children, slots.heading) : <h1>{children}</h1>;
+}
+
+export function WorkspaceTabs({ children }: { children: React.ReactNode }) {
+  const slots = React.useContext(HeaderSlots);
+  return slots ? slots.tabs && createPortal(children, slots.tabs) : children;
 }

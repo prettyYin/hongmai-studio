@@ -1,8 +1,9 @@
+import { WorkspaceTitle } from "@/components/Layout";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
-  ArrowUpRight,
+  Scissors,
   Bell,
   Clock,
   EyeOff,
@@ -40,7 +41,7 @@ const itemVariants = {
 };
 
 export function DashboardPage() {
-  const { user, can } = useAuth();
+  const { can, isPureViewer } = useAuth();
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
@@ -119,19 +120,19 @@ export function DashboardPage() {
       accent: "badge-emerald",
     },
     {
-      label: "台账素材总数",
+      label: "台账素材",
       value: can(PERMS.MATERIAL_READ) ? String(materialsTotal) : "—",
       icon: <Layers className="w-5 h-5" />,
       accent: "badge-amber",
     },
     {
-      label: "进行中包装单",
+      label: "进行中订单",
       value: can(PERMS.ORDER_READ) ? String(pendingOrdersCount) : "—",
       icon: <PackageCheck className="w-5 h-5" />,
       accent: "badge-sky",
     },
     {
-      label: "嗨创账户总余额",
+      label: "嗨创余额",
       value: can([PERMS.MATERIAL_READ, PERMS.ORDER_READ, PERMS.AUTOMATION_READ])
         ? formatBalance(yunyekaInfo?.userBalance)
         : "—",
@@ -142,22 +143,28 @@ export function DashboardPage() {
 
   const shortcuts = [
     {
-      label: "直播间监控看板",
+      label: "直播监控",
       to: "/live",
       icon: <Radio className="w-5 h-5 text-[var(--tone-emerald-text)]" />,
       visible: can(PERMS.LIVE_READ),
     },
     {
-      label: "飞书通知组管理",
+      label: "飞书通知",
       to: "/feishu",
       icon: <Bell className="w-5 h-5 text-[var(--tone-amber-text)]" />,
       visible: can(PERMS.FEISHU_READ),
     },
     {
-      label: "素材查短链与包装",
+      label: "素材台账",
       to: "/materials",
       icon: <Layers className="w-5 h-5 text-[var(--accent-1)]" />,
       visible: can([PERMS.MATERIAL_READ, PERMS.ORDER_READ, PERMS.AUTOMATION_READ]),
+    },
+    {
+      label: "剪辑工作台",
+      to: "/clip-lab/sources",
+      icon: <Scissors className="w-5 h-5" />,
+      visible: !isPureViewer && can(PERMS.CLIP_LAB_READ),
     },
     {
       label: "包装内容库",
@@ -166,7 +173,7 @@ export function DashboardPage() {
       visible: can(PERMS.COMMENT_READ),
     },
     {
-      label: "视频可见性管理",
+      label: "视频可见性",
       to: "/visibility",
       icon: <EyeOff className="w-5 h-5 text-[var(--accent-3)]" />,
       visible: can(PERMS.VISIBILITY_READ),
@@ -174,17 +181,13 @@ export function DashboardPage() {
   ].filter((s) => s.visible);
 
   return (
-    <div className="space-y-8">
+    <div className="hm-overview space-y-5">
       {/* Header */}
       <div
         data-tour="dashboard-header"
         className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
       >
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-[var(--text-main)]">
-            欢迎回来，{user?.display_name || user?.username}
-          </h1>
-        </div>
+        <WorkspaceTitle>总览</WorkspaceTitle>
         <button
           type="button"
           onClick={() => void loadDashboard()}
@@ -192,7 +195,7 @@ export function DashboardPage() {
           className="inline-flex items-center gap-2 px-4 py-2 rounded-xl theme-btn-secondary text-sm self-start sm:self-auto cursor-pointer"
         >
           <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-          刷新总览
+          刷新
         </button>
       </div>
 
@@ -238,23 +241,9 @@ export function DashboardPage() {
         >
           {shortcuts.map((s) => (
             <motion.div key={s.to} variants={itemVariants}>
-              <GlassCard
-                hoverable
-                onClick={() => navigate(s.to)}
-                className="p-5 cursor-pointer group"
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-xl bg-[var(--surface-alt)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0">
-                      {s.icon}
-                    </div>
-                    <div className="text-base font-bold text-[var(--text-main)] whitespace-nowrap truncate">
-                      {s.label}
-                    </div>
-                  </div>
-                  <ArrowUpRight className="w-4 h-4 text-[var(--text-muted)] group-hover:text-[var(--text-main)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
-                </div>
-              </GlassCard>
+              <button className="hm-shortcut" type="button" onClick={() => navigate(s.to)}>
+                {s.icon}{s.label}
+              </button>
             </motion.div>
           ))}
         </motion.div>
@@ -267,7 +256,7 @@ export function DashboardPage() {
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
                 <Radio className="w-4 h-4 text-[var(--tone-emerald-text)]" />
-                直播间实时状态
+                直播动态
               </h3>
               <button
                 type="button"
@@ -287,6 +276,8 @@ export function DashboardPage() {
                     onClick={() => window.open(r.live_url, "_blank", "noopener,noreferrer")}
                     className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] cursor-pointer transition-colors"
                   >
+                    {r.avatar_url && <img alt="" className="hm-room-image" src={r.avatar_url} referrerPolicy="no-referrer"
+                      onError={e => { e.currentTarget.hidden = true; }} />}
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-[var(--text-main)] truncate">
                         {r.anchor_name}
@@ -308,7 +299,7 @@ export function DashboardPage() {
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
                 <Clock className="w-4 h-4 text-[var(--accent-3)]" />
-                最近包装订单
+                近期订单
               </h3>
               <button
                 type="button"
@@ -334,7 +325,7 @@ export function DashboardPage() {
                           素材ID: {o.photo_id}
                         </span>
                         <span className="text-xs text-[var(--text-muted)]">
-                          ({getPackagingKindLabel(o.packaging_kind, o.package_type)} ·{" "}
+                          ({getPackagingKindLabel(o.packaging_kind, o.package_type)} {" "}
                           {o.order_num || o.comment_count}条)
                         </span>
                       </div>

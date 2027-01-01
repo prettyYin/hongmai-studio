@@ -254,6 +254,7 @@
     --badge-violet-border: rgba(139, 92, 246, 0.42);
   }
 
+  [data-theme="hongmai"],
   [data-theme="porcelain-light"] {
     color-scheme: light;
     --bg-primary: #f4f6fb;

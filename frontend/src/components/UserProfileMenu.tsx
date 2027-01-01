@@ -27,7 +27,7 @@ const ROLE_LABELS: Record<string, string> = {
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
-export function UserProfileMenu({ compact = false }: { compact?: boolean }) {
+export function UserProfileMenu({ compact = false, onTour }: { compact?: boolean; onTour?: () => void }) {
   const {
     user,
     isPureViewer,
@@ -71,8 +71,8 @@ export function UserProfileMenu({ compact = false }: { compact?: boolean }) {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
     setMenuPos({
-      top: Math.round(rect.bottom + 8),
-      right: Math.max(12, Math.round(window.innerWidth - rect.right)),
+      top: Math.round(rect.bottom + 10),
+      right: Math.max(8, window.innerWidth - rect.right),
     });
   };
 
@@ -226,7 +226,7 @@ export function UserProfileMenu({ compact = false }: { compact?: boolean }) {
       ? createPortal(
           <div
             ref={menuRef}
-            style={{ top: menuPos.top, right: menuPos.right }}
+            style={{ top: menuPos.top, right: menuPos.right, maxHeight: window.innerHeight - menuPos.top - 12, overflowY: "auto" }}
             className="fixed z-[120] w-64 rounded-2xl bg-[var(--modal-bg)] border border-[var(--border-strong)] shadow-2xl overflow-hidden"
           >
             <div className="px-4 py-3.5 border-b border-[var(--border-subtle)] flex items-center gap-3">
@@ -258,6 +258,8 @@ export function UserProfileMenu({ compact = false }: { compact?: boolean }) {
             </div>
 
             <div className="p-1.5 space-y-0.5">
+              {onTour && <button className="hm-mobile-guide w-full text-left px-3 py-2 rounded-xl text-sm"
+                type="button" onClick={() => { setMenuOpen(false); onTour(); }}>新手引导</button>}
               {!isPureViewer && (
                 <>
                   <button
@@ -296,7 +298,7 @@ export function UserProfileMenu({ compact = false }: { compact?: boolean }) {
   return (
     <>
       <button
-        ref={triggerRef}
+        aria-label="个人菜单" aria-expanded={menuOpen} ref={triggerRef}
         type="button"
         onClick={() => setMenuOpen((v) => !v)}
         className="inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-inset)] hover:bg-[var(--surface-hover)] transition cursor-pointer max-w-[180px]"

@@ -311,7 +311,7 @@ export function UnifiedShotEditModal({
       onClose={() => void handleCancel()}
       closeDisabled={busy}
       title={"编辑 " + label}
-      subtitle={`${levelNames[level]} · 原槽位 ${seconds(slotMs / 1000)}`}
+      subtitle={`${levelNames[level]} 原槽位 ${seconds(slotMs / 1000)}`}
       maxWidthClass="max-w-[580px]"
       footer={
         tab === "video" ? (

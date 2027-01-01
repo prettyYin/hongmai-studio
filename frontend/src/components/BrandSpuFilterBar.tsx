@@ -1,6 +1,5 @@
+import { productSelection } from "@/lib/workspaceFilters";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { BrandFilterRow } from "@/components/BrandFilterRow";
 import { api, unwrapList } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { BrandTreeItem } from "@/types/api";
@@ -62,84 +61,37 @@ export function BrandSpuFilterBar({
     }
   }, [loading, isSuperAdmin, tree, brandId, onChange]);
 
-  const showAllBrandsPill = isSuperAdmin || tree.length > 1;
-  const selectedBrand = brandId !== null ? tree.find((b) => b.id === brandId) ?? null : null;
+  if (!loading && !tree.length && !children) return null;
+  return <div className={"hm-scope " + className} data-compact={singleRow}>
+    {(loading || tree.length > 0) && <ProductScope tree={tree} fixed={!isSuperAdmin && tree.length === 1}
+      loading={loading} brandId={brandId} spuId={spuId} onChange={onChange} />}
+    {children}
+  </div>;
+}
 
-  const showBrands = loading || tree.length > 0;
-  if (!showBrands && !children) {
-    return null;
-  }
+type ScopeProps = Pick<BrandSpuFilterBarProps, "brandId" | "spuId" | "onChange"> & {
+  tree: BrandTreeItem[];
+  fixed: boolean;
+  loading?: boolean;
+};
 
-  return (
-    <div
-      className={`glass-panel rounded-2xl px-4 py-3 space-y-2.5 border border-[var(--border-subtle)] ${className}`}
-    >
-      {showBrands && <BrandFilterRow
-        brands={tree}
-        brandId={brandId}
-        loading={loading}
-        singleRow={singleRow}
-        showAll={showAllBrandsPill}
-        onChange={(id) => onChange(id, null)}
-      />}
-
-      {/* Row 2: SPUs under selected brand */}
-      <AnimatePresence initial={false}>
-        {selectedBrand && (
-          <motion.div
-            key={`spu-row-${selectedBrand.id}`}
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-            className="overflow-hidden"
-          >
-            <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-semibold text-[var(--text-muted)] shrink-0 mr-1">
-                商品：
-              </span>
-
-              <button
-                type="button"
-                onClick={() => onChange(selectedBrand.id, null)}
-                className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                  spuId === null
-                    ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                    : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-                }`}
-              >
-                全部
-              </button>
-
-              {selectedBrand.spus.length === 0 ? (
-                <span className="text-xs text-[var(--text-muted)] px-1">
-                  暂无商品
-                </span>
-              ) : (
-                selectedBrand.spus.map((spu) => {
-                  const active = spuId === spu.id;
-                  return (
-                    <button
-                      key={spu.id}
-                      type="button"
-                      title={spu.description || spu.name}
-                      onClick={() => onChange(selectedBrand.id, spu.id)}
-                      className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                        active
-                          ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                          : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      {spu.name}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-      {children}
-    </div>
-  );
+export function ProductScope({ tree, fixed, loading, brandId, spuId, onChange }: ScopeProps) {
+  const groups = brandId === null ? tree : tree.filter(brand => brand.id === brandId);
+  return <div className="hm-products">
+    <select className="theme-select" value={brandId ?? ""} disabled={loading || fixed}
+      aria-label="品牌" onChange={e => onChange(e.target.value ? Number(e.target.value) : null, null)}>
+      {(!fixed || brandId === null) && <option value="">{loading ? "加载中" : "全部品牌"}</option>}
+      {tree.map(brand => <option key={brand.id} value={brand.id}>{brand.name}</option>)}
+    </select>
+    <select className="theme-select" aria-label="商品" value={spuId ?? ""} disabled={loading}
+      onChange={e => {
+        const choice = productSelection(tree, brandId, e.target.value ? Number(e.target.value) : null);
+        onChange(choice.brand, choice.product);
+      }}>
+      <option value="">全部商品</option>
+      {groups.map(brand => brand.spus.length > 0 && <optgroup key={brand.id} label={brand.name}>
+        {brand.spus.map(item => <option key={item.id} value={item.id} title={item.description || item.name}>{item.name}</option>)}
+      </optgroup>)}
+    </select>
+  </div>;
 }

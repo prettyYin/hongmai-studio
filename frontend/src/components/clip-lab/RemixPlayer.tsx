@@ -193,10 +193,10 @@ export function RemixPlayer({ sourceId, onScriptEnabled, plan, tree, onShot, rea
   return <section className="glass-panel rounded-2xl overflow-hidden min-w-0">
     <header className="flex justify-between flex-wrap items-center px-4 py-3 gap-2 text-sm">
       <h2 className="font-medium">{ready ? "同步对照" : "原片预览"}</h2>
-      <span className="theme-text-muted text-xs">{ready ? movieLabel + "声音 · " : ""}原片第 {index} 帧</span>
+      <span className="theme-text-muted text-xs">{ready ? movieLabel + "声音 " : ""}原片第 {index} 帧</span>
     </header>
     <div className="flex bg-black/95 relative h-[clamp(220px,calc(100dvh-370px),680px)] max-lg:h-[42vh]">
-      {failure ? <button className="text-sm m-auto text-white/90" onClick={() => { playback.retry(); setRetry(n => n+1); }}>{failure} · 重试</button> :
+      {failure ? <button className="text-sm m-auto text-white/90" onClick={() => { playback.retry(); setRetry(n => n+1); }}>{failure} 重试</button> :
         !urls.length ? <span className="m-auto text-white/75 inline-flex items-center gap-2 text-sm">
           <LoaderCircle className="animate-spin" size={18} />正在载入预览…</span> :
           urls.map((url, i) => <div className="flex-1 min-w-0 relative" key={url}>
@@ -225,8 +225,8 @@ export function RemixPlayer({ sourceId, onScriptEnabled, plan, tree, onShot, rea
       <div ref={strip} className="relative mx-2 h-4 rounded overflow-hidden">
         {track.blocks.map(({ row, start, end }) => {
           const locked = pinned.includes(row.start_frame);
-          const label = shotLabel(row) + (locked ? " · 已固定" : "");
-          return <button key={row.start_frame} title={label + " · " + row.name} aria-label={"定位" + label}
+          const label = shotLabel(row) + (locked ? " 已固定" : "");
+          return <button key={row.start_frame} title={label + " " + row.name} aria-label={"定位" + label}
             style={{ left: start, width: end - start, backgroundImage: locked ? pinPattern : undefined,
               boxShadow: end - start >= 2 ? "inset -1px 0 var(--bg-secondary)" : undefined }}
             className={"absolute inset-y-0 hover:opacity-70 " + (locked || selection.has(row.start_frame) ?

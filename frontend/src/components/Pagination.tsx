@@ -25,6 +25,7 @@ interface Props {
   name: string;
   page: number;
   pageSize: number;
+  sizes?: readonly number[];
   total: number;
   onChange: (page: number, pageSize: number) => void;
   loading?: boolean;
@@ -35,7 +36,7 @@ interface Props {
 
 const arrow = "theme-btn-secondary inline-flex shrink-0 items-center justify-center rounded-xl w-9 h-9 disabled:opacity-40 enabled:cursor-pointer";
 
-export function Pagination({ name, page, pageSize, total, onChange, loading, inline, showTotal, scrollRef }: Props) {
+export function Pagination({ name, page, pageSize, sizes = PAGE_SIZES, total, onChange, loading, inline, showTotal, scrollRef }: Props) {
   const viewport = useContext(PageContext);
   const pages = pageCount(total, pageSize);
   const current = Math.min(page, pages);
@@ -58,7 +59,7 @@ export function Pagination({ name, page, pageSize, total, onChange, loading, inl
       {showTotal && <span className="hidden sm:inline pl-1 whitespace-nowrap theme-text-muted">共 {total} 条</span>}
       <select aria-label={"每页" + name + "数量"} className="theme-select min-w-0 text-xs h-9 rounded-xl px-2 cursor-pointer"
         value={pageSize} disabled={loading} onChange={e => change(1, Number(e.target.value))}>
-        {PAGE_SIZES.map(size => <option key={size} value={size}>{size} 条/页</option>)}
+        {sizes.map(size => <option key={size} value={size}>{size} 条/页</option>)}
       </select>
       <button type="button" className={arrow} disabled={loading || current <= 1} title="上一页" aria-label="上一页"
         onClick={() => change(current - 1)}><ChevronLeft size={14} /></button>

@@ -148,7 +148,7 @@ export function ReplyProgressBar({ order, onOrderUpdated }: ReplyProgressBarProp
       <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)] pt-1">
         <span className="inline-flex items-center gap-1.5">
           <RefreshCw className="w-3.5 h-3.5 text-[var(--accent-1)]" />
-          文评落地轮询中 · 第 {task.poll_attempts}/{task.max_poll_attempts} 轮（4小时内追踪）
+          文评落地轮询中 第 {task.poll_attempts}/{task.max_poll_attempts} 轮（4小时内追踪）
         </span>
         <PermissionGate perm={PERMS.ORDER_REPLY}>
           <button

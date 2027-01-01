@@ -52,7 +52,7 @@ function BatchProgress({ batch, uploading, onFilter }: { batch: Batch; uploading
     <div className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
       <button className="flex flex-wrap gap-2 items-center" aria-expanded={visible} onClick={() => setExpanded(!visible)}>
         <FolderUp size={17} className="theme-text-accent" />
-        {batch.product} · {uploading ? <>
+        {batch.product} {uploading ? <>
           上传中 <span className="theme-text-accent tabular-nums">{percent}%</span>
           <span className="theme-text-muted tabular-nums">{resolved.length} / {total} 条</span>
           {errors > 0 && <span className="text-[var(--badge-rose-text)]">{errors} 条失败</span>}
@@ -144,11 +144,11 @@ export function SourceImport({ tree, selectedBrand, selectedSpu, memoryKey, init
         (dragging ? "border-[var(--accent-1)] bg-[var(--surface-hover)]" : "border-[var(--border-strong)]")}>
       <UploadCloud size={28} className="theme-text-accent" />
       <span className="text-sm">拖入视频，或<span className="theme-text-accent">选择文件</span></span>
-      <span className="text-xs theme-text-muted @max-3xs:min-h-8">{material ? "可多选 · 自动切割和入库，可在入库记录中校对" : "可多选 · 分析完成后即可一键生成"}</span>
+      <span className="text-xs theme-text-muted @max-3xs:min-h-8">{material ? "可多选 自动切割和入库，可在入库记录中校对" : "可多选 分析完成后即可一键生成"}</span>
     </button>
     {files.length > 0 && <>
       <div className="flex justify-between text-xs theme-text-muted mb-1">
-        <span>已选 {files.length} 条 · {formatBytes(files.reduce((sum, f) => sum + f.size, 0))}</span>
+        <span>已选 {files.length} 条 {formatBytes(files.reduce((sum, f) => sum + f.size, 0))}</span>
         <button onClick={() => setFiles([])}>清空</button>
       </div>
       <div className="max-h-44 overflow-auto">

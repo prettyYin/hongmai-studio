@@ -1,3 +1,7 @@
+import { createMediaRefresh } from "@/lib/mediaRefresh";
+import { MediaImage } from "@/components/MediaImage";
+import { FilterPanel } from "@/components/FilterPanel";
+import { WorkspaceTitle, WorkspaceTabs } from "@/components/Layout";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { createPortal } from "react-dom";
@@ -30,7 +34,9 @@ import {
 } from "lucide-react";
 import { AuthImage } from "@/components/AuthImage";
 import { AutoPackagingTab } from "@/components/AutoPackagingTab";
-import { BrandFilterRow } from "@/components/BrandFilterRow";
+import { ProductScope } from "@/components/BrandSpuFilterBar";
+import { MaterialBrowser } from "@/components/MaterialBrowser";
+import { Table2, PanelRight } from "lucide-react";
 import { DateRangePicker } from "@/components/DateRangePicker";
 import { FilterActions } from "@/components/FilterActions";
 import { Pagination } from "@/components/Pagination";
@@ -277,7 +283,7 @@ interface PrioritizedGroup {
 
 export function MaterialsLedgerPage() {
   const { showToast } = useToast();
-  const { user, can } = useAuth();
+  const { user, can, isPureViewer } = useAuth();
   const isSuperAdmin = Boolean(user?.roles?.includes("super_admin"));
   const [searchParams] = useSearchParams();
 
@@ -324,6 +330,8 @@ export function MaterialsLedgerPage() {
   // Brand & Account Cascade Filter
   const [brandTree, setBrandTree] = useState<BrandTreeItem[]>([]);
   const [oauthAccounts, setOauthAccounts] = useState<OAuthAccountOption[]>([]);
+  const [filterSpuId, setFilterSpuId] = useState<number | null>(null);
+  const [tableMode, setTableMode] = useState(false);
   const [filterBrandId, setFilterBrandId] = useState<number | null>(null);
   const [filterAccountId, setFilterAccountId] = useState<number | null>(null);
 
@@ -354,7 +362,19 @@ export function MaterialsLedgerPage() {
     cover_url?: string | null;
     video_url?: string | null;
   } | null>(null);
-  const mediaRequestedRef = React.useRef<Set<string>>(new Set());
+  const handleRequestRefreshMedia = React.useMemo(() => createMediaRefresh(async (photo_ids) => {
+    if (isPureViewer) return;
+    const rows = await api.post<MaterialRecord[]>("/api/v1/materials/batch-refresh-media", { photo_ids });
+    const media = new Map(rows.map(row => [row.photo_id, row]));
+    function merge<T extends { photo_id: string; cover_url?: string | null; video_url?: string | null }>(row: T): T {
+      const updated = media.get(row.photo_id);
+      if (!updated) return row;
+      return { ...row, cover_url: updated.cover_url || row.cover_url, video_url: updated.video_url || row.video_url };
+    }
+    setMaterials(prev => prev.map(merge));
+    setDrawerMaterial(prev => prev && merge(prev));
+    setVideoModalMat(prev => prev && merge(prev));
+  }), [user?.id, isPureViewer]);
   const renamePollCountRef = React.useRef<number>(0);
 
   // Busy states
@@ -590,7 +610,9 @@ export function MaterialsLedgerPage() {
     };
   }, [isSuperAdmin]);
 
+  const latestList = useRef(0);
   const loadMaterials = useCallback(async (opts?: { silent?: boolean }) => {
+    const requestId = ++latestList.current;
     const silent = Boolean(opts?.silent);
     if (!silent) {
       setLoading(true);
@@ -605,6 +627,7 @@ export function MaterialsLedgerPage() {
         photo_id: searchField === "photo_id" && q ? q : undefined,
         photo_name: searchField === "photo_name" && q ? q : undefined,
         brand_id: filterBrandId ?? undefined,
+        spu_id: filterSpuId ?? undefined,
         oauth_account_id: filterAccountId ?? undefined,
         packaging_status: filterPackaged || undefined,
         rename_status: filterRename || undefined,
@@ -612,47 +635,22 @@ export function MaterialsLedgerPage() {
         import_start_date: filterImportStartDate || undefined,
         import_end_date: filterImportEndDate || undefined,
       });
+      if (requestId !== latestList.current) return;
       const { items, total: t } = unwrapList(res);
       setMaterials(items);
       setTotal(t);
       setDrawerMaterial((prev) =>
         prev ? items.find((m) => m.id === prev.id || m.photo_id === prev.photo_id) ?? prev : null
       );
-      const missingMediaIds = items
-        .filter((m) => (!m.cover_url || !m.video_url) && !mediaRequestedRef.current.has(m.photo_id))
-        .map((m) => m.photo_id);
-      if (missingMediaIds.length > 0) {
-        missingMediaIds.forEach((id) => mediaRequestedRef.current.add(id));
-        void api
-          .post<MaterialRecord[]>("/api/v1/materials/batch-refresh-media", {
-            photo_ids: missingMediaIds,
-          })
-          .then((hydrated) => {
-            if (!Array.isArray(hydrated) || hydrated.length === 0) return;
-            const byId = new Map(hydrated.map((h) => [h.photo_id, h]));
-            setMaterials((prev) => prev.map((row) => byId.get(row.photo_id) ?? row));
-            setVideoModalMat((prev) => {
-              if (!prev) return prev;
-              const hit = byId.get(prev.photo_id);
-              return hit
-                ? {
-                    ...prev,
-                    cover_url: hit.cover_url ?? prev.cover_url,
-                    video_url: hit.video_url ?? prev.video_url,
-                  }
-                : prev;
-            });
-          })
-          .catch(() => {
-            // silent best-effort hydration
-          });
+      for (const item of items) {
+        if (!item.cover_url || !item.video_url) void handleRequestRefreshMedia(item.photo_id);
       }
     } catch (err) {
-      if (!silent) {
+      if (requestId === latestList.current && !silent) {
         showToast(err instanceof Error ? err.message : "加载素材台账失败", "error");
       }
     } finally {
-      if (!silent) {
+      if (requestId === latestList.current) {
         setLoading(false);
       }
     }
@@ -662,12 +660,14 @@ export function MaterialsLedgerPage() {
     searchField,
     searchQuery,
     filterBrandId,
+    filterSpuId,
     filterAccountId,
     filterPackaged,
     filterRename,
     filterVisibility,
     filterImportStartDate,
     filterImportEndDate,
+    handleRequestRefreshMedia,
     showToast,
   ]);
 
@@ -723,7 +723,7 @@ export function MaterialsLedgerPage() {
 
   useEffect(() => {
     setSelectedPhotoIds(new Set());
-  }, [page, pageSize, searchField, searchQuery, filterBrandId, filterAccountId, filterPackaged, filterRename, filterVisibility, filterImportStartDate, filterImportEndDate]);
+  }, [page, pageSize, searchField, searchQuery, filterBrandId, filterSpuId, filterAccountId, filterPackaged, filterRename, filterVisibility, filterImportStartDate, filterImportEndDate]);
 
   const loadOauthAccounts = useCallback(async (brandId?: number | null) => {
     try {
@@ -763,31 +763,6 @@ export function MaterialsLedgerPage() {
   useEffect(() => {
     void loadActiveOrderCount();
   }, [loadActiveOrderCount]);
-
-  const handleRequestRefreshMedia = useCallback(async (photoId: string) => {
-    if (mediaRequestedRef.current.has(`single:${photoId}`)) return;
-    mediaRequestedRef.current.add(`single:${photoId}`);
-    try {
-      const hydrated = await api.post<MaterialRecord[]>("/api/v1/materials/batch-refresh-media", {
-        photo_ids: [photoId],
-      });
-      if (Array.isArray(hydrated) && hydrated[0]) {
-        const hit = hydrated[0];
-        setMaterials((prev) => prev.map((row) => (row.photo_id === photoId ? hit : row)));
-        setVideoModalMat((prev) =>
-          prev && prev.photo_id === photoId
-            ? {
-                ...prev,
-                cover_url: hit.cover_url ?? prev.cover_url,
-                video_url: hit.video_url ?? prev.video_url,
-              }
-            : prev
-        );
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
 
   const [retryingOrderIds, setRetryingOrderIds] = useState<Set<number>>(() => new Set());
 
@@ -1047,12 +1022,12 @@ export function MaterialsLedgerPage() {
         matSpuId != null &&
         g.spu_id === matSpuId
       ) {
-        return { group: g, priority: 1, suffix: " · ★ 本商品" };
+        return { group: g, priority: 1, suffix: " ★ 本商品" };
       }
       if (matBrandId != null && g.brand_id === matBrandId && g.spu_id == null) {
-        return { group: g, priority: 2, suffix: " · 品牌通用" };
+        return { group: g, priority: 2, suffix: " 品牌通用" };
       }
-      return { group: g, priority: 3, suffix: " · 全品牌通用" };
+      return { group: g, priority: 3, suffix: " 全品牌通用" };
     });
 
     prioritized.sort((a, b) => a.priority - b.priority || a.group.id - b.group.id);
@@ -2522,6 +2497,16 @@ export function MaterialsLedgerPage() {
     });
   };
 
+  const copyPhotoId = async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(id);
+      showToast("素材 ID 已复制", "info");
+    } catch {
+      showToast("复制失败，请检查剪贴板权限", "error");
+    }
+  };
+
   const copyShortUrl = (e: React.MouseEvent, url?: string | null) => {
     e.stopPropagation();
     if (!url) return;
@@ -2537,7 +2522,7 @@ export function MaterialsLedgerPage() {
   const canClearBrand = isSuperAdmin || brandTree.length > 1;
   const ledgerFiltered = Boolean(
     searchQuery || filterPackaged || filterRename || filterVisibility || filterImportStartDate || filterImportEndDate ||
-    (canClearBrand && filterBrandId !== null) || filterAccountId !== null
+    (canClearBrand && filterBrandId !== null) || filterSpuId !== null || filterAccountId !== null
   );
   const ordersFiltered = Boolean(
     orderSearch || orderFilterType || orderFilterStatus || orderFilterSource || orderFilterStartDate || orderFilterEndDate
@@ -2545,6 +2530,7 @@ export function MaterialsLedgerPage() {
 
   const resetLedgerFilters = () => {
     if (canClearBrand) setFilterBrandId(null);
+    setFilterSpuId(null);
     setFilterAccountId(null);
     setSearchQuery("");
     setFilterPackaged("");
@@ -2572,11 +2558,75 @@ export function MaterialsLedgerPage() {
         data-tour="materials-header"
         className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
       >
-        <div>
-          <h1 className="text-2xl font-extrabold text-[var(--text-main)]">
-            素材短链与包装台账
-          </h1>
-        </div>
+        <WorkspaceTitle>素材台账</WorkspaceTitle>
+        <WorkspaceTabs><div
+          data-tour="materials-tabs"
+          className="inline-flex items-center gap-1.5 p-1 rounded-2xl glass-panel border border-[var(--border-subtle)]
+            max-sm:w-full max-sm:gap-1 max-sm:[&>button]:flex-1 max-sm:[&>button]:justify-center max-sm:[&>button]:px-1
+            max-sm:[&>button]:whitespace-nowrap max-sm:[&>button]:text-xs max-sm:[&_svg]:hidden"
+        >
+          <PermissionGate perm={PERMS.MATERIAL_READ}>
+            <button
+              type="button"
+              aria-pressed={activeTab === "ledger"}
+              onClick={() => setActiveTab("ledger")}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                activeTab === "ledger"
+                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              台账
+            </button>
+          </PermissionGate>
+          <PermissionGate perm={PERMS.ORDER_READ}>
+            <button
+              type="button"
+              aria-pressed={activeTab === "orders"}
+              onClick={() => setActiveTab("orders")}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                activeTab === "orders"
+                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              }`}
+            >
+              <ClipboardList className="w-4 h-4" />
+              包装订单
+              {activeOrderCount > 0 && (
+                <span
+                  title={`当前进行中订单（执行中 + 待确认）：${activeOrderCount} 笔`}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                    activeTab === "orders"
+                      ? "bg-white/20 text-white"
+                      : "bg-[var(--badge-amber-bg)] text-[var(--tone-amber-text)] border border-[var(--badge-amber-border)]"
+                  }`}
+                >
+                  {activeOrderCount}
+                </span>
+              )}
+            </button>
+          </PermissionGate>
+          <PermissionGate perm={PERMS.AUTOMATION_READ}>
+            <button
+              type="button"
+              aria-pressed={activeTab === "automation"}
+              onClick={() => {
+                setActiveTab("automation");
+                void loadPackagingDeps();
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                activeTab === "automation"
+                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              }`}
+            >
+              <Bot className="w-4 h-4" />
+              自动化规则
+            </button>
+          </PermissionGate>
+        </div></WorkspaceTabs>
+
         <div className="flex items-center gap-2.5 flex-wrap">
           <button
             type="button"
@@ -2607,11 +2657,12 @@ export function MaterialsLedgerPage() {
           <PermissionGate perm={PERMS.MATERIAL_CREATE}>
             <button
               type="button"
+              aria-label="金牛导入" title="金牛导入"
               onClick={() => void openEspLibraryModal()}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl theme-btn-secondary text-sm font-medium cursor-pointer"
             >
               <Film className="w-4 h-4 text-[var(--accent-1)]" />
-              从金牛视频库挑选导入
+              金牛导入
             </button>
             <button
               type="button"
@@ -2619,7 +2670,7 @@ export function MaterialsLedgerPage() {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl theme-btn-primary text-sm font-semibold cursor-pointer"
             >
               <FileSearch className="w-4 h-4" />
-              批量查短链 / 录入素材
+              导入素材
             </button>
           </PermissionGate>
         </div>
@@ -2627,71 +2678,6 @@ export function MaterialsLedgerPage() {
 
       {/* Top Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          data-tour="materials-tabs"
-          className="inline-flex items-center gap-1.5 p-1 rounded-2xl glass-panel border border-[var(--border-subtle)]
-            max-sm:w-full max-sm:gap-1 max-sm:[&>button]:flex-1 max-sm:[&>button]:justify-center max-sm:[&>button]:px-1
-            max-sm:[&>button]:whitespace-nowrap max-sm:[&>button]:text-xs max-sm:[&_svg]:hidden"
-        >
-          <PermissionGate perm={PERMS.MATERIAL_READ}>
-            <button
-              type="button"
-              onClick={() => setActiveTab("ledger")}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-                activeTab === "ledger"
-                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-              }`}
-            >
-              <Layers className="w-4 h-4" />
-              素材台账
-            </button>
-          </PermissionGate>
-          <PermissionGate perm={PERMS.ORDER_READ}>
-            <button
-              type="button"
-              onClick={() => setActiveTab("orders")}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-                activeTab === "orders"
-                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-              }`}
-            >
-              <ClipboardList className="w-4 h-4" />
-              包装订单中心
-              {activeOrderCount > 0 && (
-                <span
-                  title={`当前进行中订单（执行中 + 待确认）：${activeOrderCount} 笔`}
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                    activeTab === "orders"
-                      ? "bg-white/20 text-white"
-                      : "bg-[var(--badge-amber-bg)] text-[var(--tone-amber-text)] border border-[var(--badge-amber-border)]"
-                  }`}
-                >
-                  {activeOrderCount}
-                </span>
-              )}
-            </button>
-          </PermissionGate>
-          <PermissionGate perm={PERMS.AUTOMATION_READ}>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab("automation");
-                void loadPackagingDeps();
-              }}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-                activeTab === "automation"
-                  ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-              }`}
-            >
-              <Bot className="w-4 h-4" />
-              自动化规则
-            </button>
-          </PermissionGate>
-        </div>
-
         {activeTab !== "automation" && (
           <div data-tour="materials-filters" className="flex grow min-w-0 items-center justify-end gap-2 max-sm:w-full">
             <div className="flex flex-1 sm:basis-56 sm:max-w-72 min-w-0 h-9 items-stretch rounded-xl border border-[var(--border-subtle)] bg-[var(--input-bg)] overflow-hidden focus-within:border-[var(--accent-1)] transition-colors">
@@ -2733,6 +2719,14 @@ export function MaterialsLedgerPage() {
                 />
               </label>
             </div>
+            {!isOrders && brandTree.length > 0 && <ProductScope
+              tree={brandTree} brandId={filterBrandId} spuId={filterSpuId} fixed={!canClearBrand}
+              onChange={(brand, spu) => {
+                if (brand !== filterBrandId) setFilterAccountId(null);
+                setFilterBrandId(brand);
+                setFilterSpuId(spu);
+                setPage(1);
+              }} />}
             <FilterActions
               controls={isOrders ? "order-filters" : "ledger-filters"}
               expanded={isOrders ? orderFiltersOpen : ledgerFiltersOpen}
@@ -2754,8 +2748,13 @@ export function MaterialsLedgerPage() {
                   <span className="max-sm:hidden">{syncingOrders ? "刷新中..." : "刷新包装进度"}</span>
                 </button>
               </PermissionGate>
-            ) : (
-              <button
+            ) : <>
+              <button type="button" className="theme-btn-secondary h-9 w-9 shrink-0 grid place-items-center"
+                title={tableMode ? "分栏预览" : "明细表格"} aria-label={tableMode ? "分栏预览" : "明细表格"}
+                onClick={() => { setTableMode(!tableMode); setColConfigOpen(false); }}>
+                {tableMode ? <PanelRight size={17} /> : <Table2 size={17} />}
+              </button>
+              {tableMode && <button
                 ref={colConfigBtnRef}
                 type="button"
                 onClick={() => setColConfigOpen((prev) => !prev)}
@@ -2770,8 +2769,8 @@ export function MaterialsLedgerPage() {
                 {colPrefs.hidden.length > 0 && (
                   <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--accent-1)]" />
                 )}
-              </button>
-            )}
+              </button>}
+            </>}
           </div>
         )}
       </div>
@@ -2799,73 +2798,15 @@ export function MaterialsLedgerPage() {
             )}
           </PermissionGate>
 
-          {/* Brand & Account Cascade Filter Bar */}
-          {brandTree.length > 0 && (
-            <div className="glass-panel rounded-2xl px-4 py-3 space-y-2.5 border border-[var(--border-subtle)]">
-              <BrandFilterRow
-                singleRow
-                brands={brandTree}
-                brandId={filterBrandId}
-                showAll={canClearBrand}
-                onChange={(id) => {
-                  setFilterBrandId(id);
-                  setFilterAccountId(null);
-                  setPage(1);
-                }}
-              />
-
-              {filterBrandId !== null && (
-                <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-semibold text-[var(--text-muted)] shrink-0 mr-1">
-                    账户：
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFilterAccountId(null);
-                      setPage(1);
-                    }}
-                    className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                      filterAccountId === null
-                        ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                        : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-                    }`}
-                  >
-                    全部
-                  </button>
-                  {filterBrandAccounts.length === 0 ? (
-                    <span className="text-xs text-[var(--text-muted)] px-1">
-                      暂无已授权快手账户
-                    </span>
-                  ) : (
-                    filterBrandAccounts.map((acc) => {
-                      const active = filterAccountId === acc.id;
-                      return (
-                        <button
-                          key={acc.id}
-                          type="button"
-                          onClick={() => {
-                            setFilterAccountId(acc.id);
-                            setPage(1);
-                          }}
-                          className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                            active
-                              ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] border-transparent shadow-sm"
-                              : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]"
-                          }`}
-                        >
-                          {acc.account_name}
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div id="ledger-filters" hidden={!ledgerFiltersOpen}>
+          <FilterPanel id="ledger-filters" open={ledgerFiltersOpen} close={() => setLedgerFiltersOpen(false)} reset={resetLedgerFilters}>
             <div className="flex flex-wrap items-center gap-2">
+              {filterBrandId !== null && (
+                <select value={filterAccountId ?? ""} aria-label="关联账户" className="theme-select h-9 max-w-full px-2 text-sm"
+                  onChange={e => { setFilterAccountId(e.target.value ? Number(e.target.value) : null); setPage(1); }}>
+                  <option value="">全部账户</option>
+                  {filterBrandAccounts.map(acc => <option key={acc.id} value={acc.id}>{acc.account_name}</option>)}
+                </select>
+              )}
               <select
                 aria-label="包装状态"
                 value={filterPackaged}
@@ -2926,7 +2867,7 @@ export function MaterialsLedgerPage() {
                 className="min-w-0 max-w-full"
               />
             </div>
-          </div>
+          </FilterPanel>
 
           {colConfigOpen &&
             colConfigPos &&
@@ -3045,10 +2986,10 @@ export function MaterialsLedgerPage() {
 
       {/* Batch Action Bar */}
       {selectedPhotoIds.size > 0 && (
-        <GlassCard className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap border-[var(--accent-1)]/40">
+        <GlassCard className="hm-batch px-4 py-3 flex items-center justify-between gap-3 flex-wrap border-[var(--accent-1)]/40">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-main)]">
             <CheckSquare className="w-4 h-4 text-[var(--accent-1)]" />
-            已选择 {selectedPhotoIds.size} 条素材
+            已选 {selectedPhotoIds.size} 条
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <PermissionGate perm={PERMS.ORDER_CREATE}>
@@ -3109,7 +3050,15 @@ export function MaterialsLedgerPage() {
         </GlassCard>
       )}
 
-      {/* Ledger Table */}
+      {!tableMode && materials.length === 0 ? (
+        <div role="status" className="hm-loading" data-tour="materials-table">
+          {loading ? "加载中" : ledgerFiltered ? "未找到素材" : "暂无素材"}
+        </div>
+      ) : !tableMode ? (
+        <MaterialBrowser rows={materials} selected={selectedPhotoIds} all={allPageSelected} onToggle={toggleSelectPhotoId}
+          onAll={toggleSelectAllPage} onDetails={setDrawerMaterial} onPlay={setVideoModalMat} onCopy={copyShortUrl}
+          onCopyId={copyPhotoId} onRefresh={handleRequestRefreshMedia} onPackage={openWorkbench} />
+      ) : (
       <GlassCard data-tour="materials-table" className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -3193,7 +3142,7 @@ export function MaterialsLedgerPage() {
                     colSpan={visibleColumns.length + 1}
                     className="py-12 text-center text-[var(--text-muted)]"
                   >
-                    暂无素材记录，可点击右上角「批量查短链 / 录入素材」或「从金牛视频库挑选导入」添加
+                    暂无素材
                   </td>
                 </tr>
               ) : (
@@ -3213,7 +3162,7 @@ export function MaterialsLedgerPage() {
                               photoName={m.photo_name}
                               coverUrl={m.cover_url}
                               videoUrl={m.video_url}
-                              onRequestRefreshMedia={(pid) => void handleRequestRefreshMedia(pid)}
+                              onRequestRefreshMedia={handleRequestRefreshMedia}
                               onOpenModal={() =>
                                 setVideoModalMat({
                                   photo_id: m.photo_id,
@@ -3235,11 +3184,7 @@ export function MaterialsLedgerPage() {
                               <span>{m.photo_id}</span>
                               <button
                                 type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void navigator.clipboard.writeText(m.photo_id);
-                                  showToast("素材ID已复制", "info");
-                                }}
+                                onClick={(e) => copyPhotoId(e, m.photo_id)}
                                 className="p-0.5 rounded hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--accent-1)] cursor-pointer"
                                 title="复制素材ID"
                               >
@@ -3385,8 +3330,8 @@ export function MaterialsLedgerPage() {
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     {statusBadge}
                                     <span className="text-[11px] text-[var(--text-muted)] whitespace-nowrap">
-                                      共{tot}单 · 成{succ}
-                                      {fail > 0 ? ` · 败${fail}` : ""}
+                                      共{tot}单 成{succ}
+                                      {fail > 0 ? ` 败${fail}` : ""}
                                     </span>
                                   </div>
                                   {isPackagedStatus && completedKindEntries.length > 0 && (
@@ -3444,7 +3389,7 @@ export function MaterialsLedgerPage() {
                             className="py-3.5 px-4 whitespace-nowrap text-xs"
                             title={
                               ms
-                                ? `消耗 ¥${Number(ms.cost_total ?? 0).toFixed(2)} | GMV ¥${Number(ms.gmv ?? 0).toFixed(2)} | ROI ${Number(ms.roi ?? 0).toFixed(2)} | 订单 ${ms.order_count ?? 0} | 曝光 ${ms.impressions ?? 0} | 点击 ${ms.clicks ?? 0} | CTR ${Number(ms.ctr ?? 0).toFixed(2)}% | CVR ${Number(ms.cvr ?? 0).toFixed(2)}% | CPM ¥${Number(ms.cpm ?? 0).toFixed(2)} | 3s完播 ${Number(ms.play_3s_rate ?? 0).toFixed(2)}% | 5s完播 ${Number(ms.play_5s_rate ?? 0).toFixed(2)}% | 完播 ${Number(ms.play_end_rate ?? 0).toFixed(2)}%${ms.start_date && ms.end_date ? ` (${ms.start_date} ~ ${ms.end_date})` : ""}${m.metrics_updated_at ? ` · 更新于 ${formatDateTime(m.metrics_updated_at)}` : ""}`
+                                ? `消耗 ¥${Number(ms.cost_total ?? 0).toFixed(2)} | GMV ¥${Number(ms.gmv ?? 0).toFixed(2)} | ROI ${Number(ms.roi ?? 0).toFixed(2)} | 订单 ${ms.order_count ?? 0} | 曝光 ${ms.impressions ?? 0} | 点击 ${ms.clicks ?? 0} | CTR ${Number(ms.ctr ?? 0).toFixed(2)}% | CVR ${Number(ms.cvr ?? 0).toFixed(2)}% | CPM ¥${Number(ms.cpm ?? 0).toFixed(2)} | 3s完播 ${Number(ms.play_3s_rate ?? 0).toFixed(2)}% | 5s完播 ${Number(ms.play_5s_rate ?? 0).toFixed(2)}% | 完播 ${Number(ms.play_end_rate ?? 0).toFixed(2)}%${ms.start_date && ms.end_date ? ` (${ms.start_date} ~ ${ms.end_date})` : ""}${m.metrics_updated_at ? ` 更新于 ${formatDateTime(m.metrics_updated_at)}` : ""}`
                                 : "暂无投放指标快照"
                             }
                           >
@@ -3454,7 +3399,7 @@ export function MaterialsLedgerPage() {
                                   消耗 ¥{Number(ms.cost_total ?? 0).toFixed(2)}
                                 </div>
                                 <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                                  GMV ¥{Number(ms.gmv ?? 0).toFixed(2)} · ROI {Number(ms.roi ?? 0).toFixed(2)}
+                                  GMV ¥{Number(ms.gmv ?? 0).toFixed(2)} ROI {Number(ms.roi ?? 0).toFixed(2)}
                                 </div>
                               </div>
                             ) : (
@@ -3549,12 +3494,13 @@ export function MaterialsLedgerPage() {
         </div>
 
       </GlassCard>
+      )}
       <Pagination name="素材" showTotal page={page} pageSize={pageSize} total={total} loading={loading}
         onChange={(next, size) => { setPage(next); setPageSize(size); }} />
         </>
       ) : activeTab === "orders" ? (
         <div className="space-y-4">
-          <div id="order-filters" hidden={!orderFiltersOpen}>
+          <FilterPanel id="order-filters" open={orderFiltersOpen} close={() => setOrderFiltersOpen(false)} reset={resetOrderFilters}>
             <div className="flex flex-wrap items-center gap-2">
               <select
                 aria-label="包装类型"
@@ -3625,7 +3571,7 @@ export function MaterialsLedgerPage() {
                 <option value="manual">手动下单</option>
               </select>
             </div>
-          </div>
+          </FilterPanel>
 
           {/* Order Center List (Grouped by Material ID) */}
           {ordersLoading && orderGroups.length === 0 ? (
@@ -3634,7 +3580,7 @@ export function MaterialsLedgerPage() {
             </GlassCard>
           ) : orderGroups.length === 0 ? (
             <GlassCard className="p-12 text-center text-sm text-[var(--text-muted)]">
-              当前条件下暂无包装订单记录
+              暂无订单
             </GlassCard>
           ) : (
             <div className="space-y-4">
@@ -3649,7 +3595,7 @@ export function MaterialsLedgerPage() {
                 );
 
                 return (
-                  <GlassCard key={grp.material_id} className="p-4 space-y-3">
+                  <GlassCard key={grp.material_id} className="hm-order p-4 space-y-3">
                     {/* Material Group Summary Header */}
                     <div className="flex items-start justify-between gap-3 flex-wrap pb-3 border-b border-[var(--border-subtle)]">
                       <div className="space-y-1.5 min-w-0 flex-1">
@@ -3658,10 +3604,7 @@ export function MaterialsLedgerPage() {
                             <span>素材ID: {grp.photo_id}</span>
                             <button
                               type="button"
-                              onClick={() => {
-                                void navigator.clipboard.writeText(grp.photo_id);
-                                showToast("素材ID已复制", "info");
-                              }}
+                              onClick={(e) => copyPhotoId(e, grp.photo_id)}
                               className="text-[var(--text-muted)] hover:text-[var(--accent-1)] cursor-pointer"
                               title="复制素材ID"
                             >
@@ -3831,7 +3774,7 @@ export function MaterialsLedgerPage() {
                                 <div className="mt-0.5">
                                   下单 {formatDateTime(order.created_at)}
                                   {order.completed_at || order.confirmed_at
-                                    ? ` · 完成 ${formatDateTime(order.completed_at || order.confirmed_at)}`
+                                    ? ` 完成 ${formatDateTime(order.completed_at || order.confirmed_at)}`
                                     : ""}
                                 </div>
                               </div>
@@ -4043,7 +3986,7 @@ export function MaterialsLedgerPage() {
       <Modal
         open={lookupOpen}
         onClose={() => setLookupOpen(false)}
-        title="批量查询短链与素材信息"
+        title="导入素材"
         maxWidthClass={lookupStep === "preview" ? "max-w-3xl" : "max-w-xl"}
       >
         {lookupStep === "input" ? (
@@ -4067,7 +4010,7 @@ export function MaterialsLedgerPage() {
                   className="w-full px-3 py-2 rounded-xl theme-select text-sm disabled:opacity-75"
                 >
                   {brandTree.length > 1 && (
-                    <option value="">全部品牌（显示所有授权账户）</option>
+                    <option value="">全部品牌</option>
                   )}
                   {brandTree.length === 0 && <option value="">暂无可用品牌</option>}
                   {brandTree.map((b) => (
@@ -4184,7 +4127,7 @@ export function MaterialsLedgerPage() {
             )}
             <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
               <span>
-                共查询 {lookupPreviewItems.length} 条素材 · 请勾选需要入库并获取短链的视频
+                共查询 {lookupPreviewItems.length} 条素材 请勾选需要入库并获取短链的视频
               </span>
               <span>已选 {lookupPreviewSelected.size} 条</span>
             </div>
@@ -4213,7 +4156,7 @@ export function MaterialsLedgerPage() {
                       className="w-4 h-4 rounded accent-[var(--accent-1)] shrink-0 cursor-pointer"
                     />
                     {item.cover_url ? (
-                      <img
+                      <MediaImage fallback={<Film className="w-12 text-[var(--text-muted)]" />}
                         src={item.cover_url}
                         alt={item.photo_name || item.photo_id}
                         className="w-12 h-16 rounded-lg object-cover border border-[var(--border-subtle)] shrink-0 bg-black/20"
@@ -4307,7 +4250,7 @@ export function MaterialsLedgerPage() {
       <Modal
         open={espModalOpen}
         onClose={() => setEspModalOpen(false)}
-        title="从金牛视频库挑选导入"
+        title="金牛导入"
         footer={
           <div className="flex flex-wrap items-center justify-between gap-2">
             <ModalActions className="max-sm:ml-auto">
@@ -4409,7 +4352,7 @@ export function MaterialsLedgerPage() {
             </div>
             <div>
               <label className="block text-xs text-[var(--text-muted)] mb-1">
-                关联商品（SPU）
+                关联商品
               </label>
               <select
                 value={espSpuId}
@@ -4512,7 +4455,7 @@ export function MaterialsLedgerPage() {
                       className="w-4 h-4 rounded accent-[var(--accent-1)] shrink-0 cursor-pointer"
                     />
                     {item.cover_url ? (
-                      <img
+                      <MediaImage fallback={<Film className="w-12 text-[var(--text-muted)]" />}
                         src={item.cover_url}
                         alt={item.photo_name || item.photo_id}
                         className="w-12 h-16 rounded-lg object-cover border border-[var(--border-subtle)] shrink-0 bg-black/20"
@@ -4562,7 +4505,7 @@ export function MaterialsLedgerPage() {
       <Modal
         open={batchMetaOpen}
         onClose={() => setBatchMetaOpen(false)}
-        title={`批量设置素材归属 · 已选 ${selectedPhotoIds.size} 条`}
+        title={`批量设置素材归属 已选 ${selectedPhotoIds.size} 条`}
       >
         <form onSubmit={handleSaveBatchMeta} className="space-y-4">
           <div>
@@ -4607,7 +4550,7 @@ export function MaterialsLedgerPage() {
           </div>
           <div>
             <label className="block text-xs text-[var(--text-muted)] mb-1">
-              关联商品（SPU）
+              关联商品
             </label>
             <select
               value={batchMetaSpuId}
@@ -4638,26 +4581,20 @@ export function MaterialsLedgerPage() {
         title={deleteTargets.length > 1 ? `确认批量删除 ${deleteTargets.length} 条素材` : "确认删除素材"}
       >
         <div className="space-y-4">
-          {deleteTargets.some((m) => m.package_count > 0) && (
-            <div className="flex items-start gap-2.5 p-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-[var(--tone-rose-text)]">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <div className="font-semibold">
-                  警告：所选素材中有 {deleteTargets.filter((m) => m.package_count > 0).length} 条已存在历史包装订单记录！
-                </div>
-                <div>
-                  删除素材会同时清除其关联的包装订单与评论快照明细，且无法恢复。请确认仅在清理测试数据或废弃素材时执行。
-                </div>
-              </div>
+          <div role="alert" className="flex items-start gap-2 p-3 rounded-xl badge-rose text-sm">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              删除后无法恢复。关联的包装订单和评论快照也将删除。
+              {deleteTargets.some(m => m.package_count > 0) &&
+                <p className="font-semibold mt-1">{deleteTargets.filter(m => m.package_count > 0).length} 条素材有历史订单</p>}
             </div>
-          )}
+          </div>
           <div className="text-sm text-[var(--text-secondary)]">
-            即将删除以下素材记录：
             <div className="mt-2 max-h-36 overflow-y-auto space-y-1 rounded-xl bg-[var(--surface-inset)] p-2.5 text-xs font-mono">
               {deleteTargets.map((m) => (
                 <div key={m.photo_id} className="flex items-center justify-between gap-2">
                   <span className="truncate">
-                    {m.photo_id} {m.photo_name ? `· ${m.photo_name}` : ""}
+                    {m.photo_id} {m.photo_name ? ` ${m.photo_name}` : ""}
                   </span>
                   {m.package_count > 0 && (
                     <span className="text-[10px] px-1.5 py-0.5 rounded badge-amber shrink-0">
@@ -4683,7 +4620,7 @@ export function MaterialsLedgerPage() {
       <Modal
         open={Boolean(pkgMaterial)}
         onClose={() => !submittingOrder && setPkgMaterial(null)}
-        title={`一站式包装工作台 · 素材ID ${pkgMaterial?.photo_id || ""}`}
+        title={`一站式包装工作台 素材ID ${pkgMaterial?.photo_id || ""}`}
         maxWidthClass="max-w-4xl"
       >
         {pkgMaterial && (() => {
@@ -4817,7 +4754,7 @@ export function MaterialsLedgerPage() {
 
                 {goodsMappings.length === 0 && (
                   <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-muted)]">
-                    暂未配置嗨创商品，请先前往「系统与配置 → 嗨创商品配置」添加商品
+                    暂未配置嗨创商品，请先前往「系统设置 → 嗨创商品配置」添加商品
                   </div>
                 )}
 
@@ -4967,7 +4904,7 @@ export function MaterialsLedgerPage() {
                                 <label className="block text-xs text-[var(--text-muted)] mb-1">
                                   下单数量（范围 {gm.goods_min_num}~{gm.goods_max_num}
                                   {gm.goods_beishu && gm.goods_beishu > 1
-                                    ? ` · ${gm.goods_beishu}的倍数`
+                                    ? ` ${gm.goods_beishu}的倍数`
                                     : ""}
                                   ）
                                 </label>
@@ -5066,9 +5003,9 @@ export function MaterialsLedgerPage() {
                             <div className="text-xs text-[var(--text-muted)]">
                               限制：{gm.goods_min_num}~{gm.goods_max_num} 条
                               {gm.goods_beishu && gm.goods_beishu > 1
-                                ? ` · ${gm.goods_beishu}的倍数`
+                                ? ` ${gm.goods_beishu}的倍数`
                                 : ""}
-                              {" · "}小计{" "}
+                              {" "}小计{" "}
                               <strong className="text-[var(--accent-1)]">
                                 ¥{valInfo.cost.toFixed(2)}
                               </strong>
@@ -5409,7 +5346,7 @@ export function MaterialsLedgerPage() {
                     onChange={(e) => setSingleAutoReplyEnabled(e.target.checked)}
                     className="w-4 h-4 accent-[var(--accent-1)]"
                   />
-                  评论订单完成后自动回复预设评论
+                  完成后自动回复预设评论
                 </label>
                 <ModalActions className="ml-auto">
                   <ModalButton disabled={submittingOrder} onClick={() => setPkgMaterial(null)}>
@@ -5433,7 +5370,7 @@ export function MaterialsLedgerPage() {
       <Modal
         open={batchPkgOpen}
         onClose={() => !batchSubmitting && setBatchPkgOpen(false)}
-        title={`批量包装下单 · 已选 ${batchPkgMaterials.length} 条素材`}
+        title={`批量包装下单 已选 ${batchPkgMaterials.length} 条素材`}
         maxWidthClass="max-w-4xl"
       >
         {(() => {
@@ -5601,7 +5538,7 @@ export function MaterialsLedgerPage() {
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-semibold text-[var(--text-muted)]">
-                    选择包装方式（无默认选中，可多选组合）
+                    包装方式
                   </label>
                   <span className="text-xs text-[var(--text-muted)]">
                     已选 {batchSelectedModeKeys.length} 种
@@ -5708,7 +5645,7 @@ export function MaterialsLedgerPage() {
               {/* Per-mode batch panels */}
               {batchSelectedModeKeys.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-7 text-center text-xs text-[var(--text-muted)]">
-                  请先勾选至少一种包装方式以配置下单参数
+                  请选择包装方式
                 </div>
               ) : (
                 <div className="space-y-3.5">
@@ -5747,7 +5684,7 @@ export function MaterialsLedgerPage() {
                                 <label className="block text-xs text-[var(--text-muted)] mb-1">
                                   每条素材下单数量（{gm.goods_min_num}~{gm.goods_max_num}
                                   {gm.goods_beishu && gm.goods_beishu > 1
-                                    ? ` · ${gm.goods_beishu}的倍数`
+                                    ? ` ${gm.goods_beishu}的倍数`
                                     : ""}
                                   ）
                                 </label>
@@ -5822,7 +5759,7 @@ export function MaterialsLedgerPage() {
                               <strong className="text-[var(--text-main)]">
                                 {stats.pickableTotal}
                               </strong>{" "}
-                              条 · ¥{valInfo.costPerMaterial.toFixed(2)}/素材
+                              条 ¥{valInfo.costPerMaterial.toFixed(2)}/素材
                             </div>
                           </div>
 
@@ -6237,7 +6174,7 @@ export function MaterialsLedgerPage() {
                     onChange={(e) => setBatchAutoReplyEnabled(e.target.checked)}
                     className="w-4 h-4 accent-[var(--accent-1)]"
                   />
-                  评论订单完成后自动回复预设评论
+                  完成后自动回复预设评论
                 </label>
                 <ModalActions className="ml-auto">
                   <ModalButton disabled={batchSubmitting} onClick={() => setBatchPkgOpen(false)}>
@@ -6307,7 +6244,7 @@ export function MaterialsLedgerPage() {
         photoName={videoModalMat?.photo_name}
         coverUrl={videoModalMat?.cover_url}
         videoUrl={videoModalMat?.video_url}
-        onRequestRefreshMedia={(pid) => void handleRequestRefreshMedia(pid)}
+        onRequestRefreshMedia={handleRequestRefreshMedia}
       />
 
       {/* Creator Tag Recovery Confirmation Modal */}

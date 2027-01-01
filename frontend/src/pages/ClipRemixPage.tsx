@@ -1,3 +1,4 @@
+import { WorkspaceTitle } from "@/components/Layout";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, CircleHelp, Clapperboard, Download, Minus, Plus, RefreshCw } from "lucide-react";
@@ -332,12 +333,12 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
     finally { setSubmitting(false); }
   }
   return <div className="space-y-4 theme-text-main">
-    <header className="flex flex-wrap items-center gap-3">
+    <header className="hm-titlebar flex flex-wrap items-center gap-3">
       <Link className={secondary + " w-9 !px-0"} to={back} state={state} replace aria-label={backLabel} title={backLabel}><ArrowLeft size={17} /></Link>
       <div className="min-w-0 flex-1 basis-48 max-sm:basis-[75%]">
-        <h1 className="text-xl font-bold">{id ? "成片对照" : parent ? "迭代成片" : "智能裂变"}</h1>
+        <WorkspaceTitle>{id ? "成片对照" : parent ? "迭代成片" : "智能裂变"}</WorkspaceTitle>
         <p className="theme-text-muted text-xs truncate mt-1" title={displayName}>
-          {plan && ready && "成片 " + clock(remixClock(plan).duration) + " · "}{displayName}
+          {plan && ready && "成片 " + clock(remixClock(plan).duration) + " "}{displayName}
         </p>
       </div>
       <Link className={secondary} to="/clip-lab/outputs"><Clapperboard size={15} />裂变成片</Link>
@@ -346,7 +347,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
         <option value={0}>{id ? "回到原片" : "最近生成"}</option>
         {id && !recent.some(movie => movie.id === id) && <option value={id}>{record?.filename || "当前成片"}</option>}
         {recent.map(movie => <option key={movie.id} value={movie.id}>
-          {movie.filename || movie.description + " · " + movie.created}
+          {movie.filename || movie.description + " " + movie.created}
         </option>)}
       </select>}
       {!id && <button className={secondary} disabled={locked} onClick={reload} title="重新匹配" aria-label="重新匹配"><RefreshCw size={15} /><span className="max-sm:hidden">重新匹配</span></button>}
@@ -358,7 +359,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
     {error && <div className="badge-amber rounded-xl p-3 text-sm flex items-center flex-wrap gap-3">{error}
       {id || parent ? <Link className={secondary} to={path(source)} state={state}>回到原片</Link> :
         <button className={secondary} disabled={locked} onClick={reload}>重新匹配</button>}
-      {!id && !data && pins?.pins.map(p => <button key={p.key} className={secondary} disabled={busy} onClick={() => pin(p.key, true)}>解除固定 {p.name} · {p.key}</button>)}
+      {!id && !data && pins?.pins.map(p => <button key={p.key} className={secondary} disabled={busy} onClick={() => pin(p.key, true)}>解除固定 {p.name} {p.key}</button>)}
     </div>}
     {!error && !data && (busy || job?.status === "queued" || job?.status === "processing") &&
       <p className="theme-text-muted text-sm"><Waiting>
@@ -424,7 +425,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
         </div>}
       {limits && <Modal open title="重复度限制" onClose={() => setLimits(false)}>
         <div className="space-y-3 text-sm">
-          <p>当前重复 {seconds(value/data.scale)} · 原片 {seconds(data.total/data.scale)} · 每条约 {(data.estimate/1048576).toFixed(0)} MB</p>
+          <p>当前重复 {seconds(value/data.scale)} 原片 {seconds(data.total/data.scale)} 每条约 {(data.estimate/1048576).toFixed(0)} MB</p>
           <p>整段推荐、一镜到底、街头采访和福利促销按素材原时长播放，保留原声与字幕。重复度以最初原片时长为分母。</p>
           <p>批内成片及同原片历史未删除成片之间，可替换画面两两重合度均控制在 ≤ 40%。</p>
           <p>用户自定义替换的槽位计为已替换（0% 重复），并豁免批内与历史 40% 重合度门禁。</p>

@@ -90,7 +90,7 @@ export function ExportAction({ source, count, disabled, pause }: Props) {
         <div className="flex gap-3 items-center">
           <FileArchive size={30} className="text-[var(--accent-1)]" />
           <div>
-            <div className="font-semibold">{total.current} 个独立视频 · 版本 {version}</div>
+            <div className="font-semibold">{total.current} 个独立视频 版本 {version}</div>
             <div className="text-xs text-[var(--text-muted)] mt-1">ZIP 含 MP4 和片段清单，自动剔除 1～3 帧独立残片</div>
           </div>
         </div>

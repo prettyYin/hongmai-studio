@@ -236,7 +236,7 @@ export function SpeechRows({ editor, keys, seek }: { editor: VoiceEditor; keys: 
           onClick={() => seek(key)}
           onChange={e => change(cue, e.target.value, reference)} />
         <div className={long ? "text-amber-600" : "theme-text-muted"}>
-          {size} 字 · 预计 {(size/rate).toFixed(1)} 秒 · 建议 {Math.floor(duration*rate*1.15)} 字以内{long && "，可能超时"}
+          {size} 字 预计 {(size/rate).toFixed(1)} 秒 建议 {Math.floor(duration*rate*1.15)} 字以内{long && "，可能超时"}
         </div>
         {issue && <p className="badge-amber rounded-lg px-2 py-1">{issue}</p>}
         {speech.errors[key] && !cue.blocked && <div>

@@ -130,7 +130,7 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
                 const offset = frameTime(source, start) / source.duration_ms;
                 const size = frameTime(source, end) / source.duration_ms - offset;
                 const label = header && group ? foldTitle(group)
-                  : "镜头 " + String(shot).padStart(2, "0") + (excluded ? " · 剔除" : "");
+                  : "镜头 " + String(shot).padStart(2, "0") + (excluded ? " 剔除" : "");
                 const short = group && group.kind !== "action" ? sectionNames[group.kind] : size * totalWidth >= 38 ? label : "›";
                 return (
                   <button key={start} className={"clip-interval" + (excluded ? " short" : group ? " clip-recommendation" : "")}
@@ -149,7 +149,7 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
             {visible.slice(1).map(({ start }) => (
               <button key={start} type="button" className="clip-marker" aria-pressed={cut === start}
                 style={{ left: frameTime(source, start) / source.duration_ms * 100 + "%" }}
-                onClick={() => onInspect(start)} title={"对比切点 · 第 " + start + " 帧"}
+                onClick={() => onInspect(start)} title={"对比切点 第 " + start + " 帧"}
                 aria-label={"对比切点 " + start}>
                 <Scissors size={12} />
               </button>

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  Bot,
   Calendar,
   ChevronDown,
   ChevronUp,
@@ -266,6 +265,7 @@ export function AutoPackagingTab({
   const { showToast } = useToast();
   const confirm = useConfirm();
 
+  const [ruleQuery, setRuleQuery] = useState("");
   const [rules, setRules] = useState<AutoPackagingRule[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -814,18 +814,13 @@ export function AutoPackagingTab({
     }
   };
 
+  const matchingRules = rules.filter(rule => [rule.name, rule.brand_name, rule.spu_name]
+    .some(value => value?.toLowerCase().includes(ruleQuery.trim().toLowerCase())));
   return (
     <div className="space-y-4">
-      <GlassCard className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="space-y-1">
-          <div className="text-sm font-bold text-[var(--text-main)] flex items-center gap-2">
-            <Bot className="w-4 h-4 text-[var(--accent-1)]" />
-            自动化包装引擎
-          </div>
-          <div className="text-xs text-[var(--text-muted)]">
-            定时扫描绑定金牛账户的视频库，自动跳过已包装素材，按关键词与创建日期自动入库取短链、组合下单并打标「已包装」；评论订单完成后自动回复预设评论。
-          </div>
-        </div>
+      <div className="hm-filters">
+        <input className="theme-input" type="search" aria-label="搜索规则或商品" placeholder="搜索规则或商品"
+          value={ruleQuery} onChange={e => setRuleQuery(e.target.value)} />
         <div className="flex items-center gap-2 shrink-0">
           <PermissionGate perm={PERMS.AUTOMATION_CREATE}>
             <button
@@ -835,22 +830,20 @@ export function AutoPackagingTab({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl theme-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               <Plus className="w-3.5 h-3.5" />
-              新建自动化规则
+              新建规则
             </button>
           </PermissionGate>
         </div>
-      </GlassCard>
+      </div>
 
       {loading && rules.length === 0 ? (
         <GlassCard className="py-14 text-center text-sm text-[var(--text-muted)]">
           加载自动化规则中...
         </GlassCard>
-      ) : rules.length === 0 ? (
+      ) : matchingRules.length === 0 ? (
         <GlassCard className="py-14 text-center space-y-2">
-          <div className="text-sm text-[var(--text-muted)]">尚未配置自动化包装规则</div>
-          <div className="text-xs text-[var(--text-muted)]">
-            点击右上角「新建自动化规则」，支持先通过「试运行预览」确认命中素材后再开启自动执行。
-          </div>
+          <div className="text-sm text-[var(--text-muted)]">{rules.length ? "未找到规则" : "暂无规则"}</div>
+
         </GlassCard>
       ) : (
         <div className="relative">
@@ -861,8 +854,8 @@ export function AutoPackagingTab({
                 <div className="space-y-0.5">
                   <div className="text-xs font-bold text-[var(--text-main)]">
                     {busyAction.kind === "dry_run"
-                      ? `正在试运行预览 · ${busyAction.ruleName}`
-                      : `正在立即执行 · ${busyAction.ruleName}`}
+                      ? `正在试运行预览 ${busyAction.ruleName}`
+                      : `正在立即执行 ${busyAction.ruleName}`}
                   </div>
                   <div className="text-[11px] text-[var(--text-muted)]">
                     {busyAction.kind === "dry_run"
@@ -878,7 +871,7 @@ export function AutoPackagingTab({
               busyAction ? "pointer-events-none select-none opacity-60" : ""
             }`}
           >
-          {rules.map((rule) => {
+          {matchingRules.map((rule) => {
             const isBusy = busyRuleId === rule.id || Boolean(busyAction);
             const accNames = rule.oauth_account_ids
               .map((aid) => oauthAccounts.find((a) => a.id === aid)?.account_name || `账户#${aid}`)
@@ -1093,8 +1086,8 @@ export function AutoPackagingTab({
       <Modal
         open={editorOpen}
         onClose={() => !savingRule && setEditorOpen(false)}
-        title={editingRule ? `编辑自动化规则 · ${editingRule.name}` : "新建自动化包装规则"}
-        subtitle="新建规则默认关闭，建议先点击「试运行预览」核对命中素材与预估费用后再开启"
+        title={editingRule ? `编辑自动化规则 ${editingRule.name}` : "新建规则"}
+        subtitle="新规则默认关闭，开启前可试运行"
         maxWidthClass="max-w-4xl"
       >
         <form onSubmit={handleSaveRule} className="space-y-4">
@@ -1455,7 +1448,7 @@ export function AutoPackagingTab({
                           </span>
                         </div>
                         <span className="text-[11px] text-[var(--text-muted)] shrink-0">
-                          ¥{gm.goods_price} · {getPackagingKindLabel(gm.packaging_kind)}
+                          ¥{gm.goods_price} {getPackagingKindLabel(gm.packaging_kind)}
                         </span>
                       </label>
                     );
@@ -1496,11 +1489,11 @@ export function AutoPackagingTab({
                         <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-2">
                           <span>
                             限制：{gm.goods_min_num}~{gm.goods_max_num} 条
-                            {(gm.goods_beishu || 0) > 1 ? ` · ${gm.goods_beishu}的倍数` : ""}
+                            {(gm.goods_beishu || 0) > 1 ? ` ${gm.goods_beishu}的倍数` : ""}
                           </span>
                           {gm.requires_comments && (
                             <span>
-                              · 计划总条数：
+                              计划总条数：
                               <strong className="text-[var(--text-main)] ml-0.5">{totalAlloc}</strong> 条
                             </span>
                           )}
@@ -1641,7 +1634,7 @@ export function AutoPackagingTab({
           setDryRunResult(null);
           setDryRunRuleRef(null);
         }}
-        title={`试运行预览 · ${dryRunRuleRef?.name || ""}`}
+        title={`试运行预览 ${dryRunRuleRef?.name || ""}`}
         subtitle="本次仅扫描匹配，不会入库或扣费下单"
         maxWidthClass="max-w-5xl"
       >
@@ -1773,7 +1766,7 @@ export function AutoPackagingTab({
       <Modal
         open={Boolean(runsModalRule)}
         onClose={() => setRunsModalRule(null)}
-        title={`执行日志 · ${runsModalRule?.name || ""}`}
+        title={`执行日志 ${runsModalRule?.name || ""}`}
         maxWidthClass="max-w-3xl"
       >
         {runsLoading ? (
@@ -1803,7 +1796,7 @@ export function AutoPackagingTab({
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="text-[var(--text-secondary)]">
-                        扫描 {r.scanned_count} · 命中 {r.matched_count} · 下单 {r.ordered_material_count} 素材（{r.created_order_count} 单 / 失败 {r.failed_order_count}）
+                        扫描 {r.scanned_count} 命中 {r.matched_count} 下单 {r.ordered_material_count} 素材（{r.created_order_count} 单 / 失败 {r.failed_order_count}）
                       </span>
                       {details.length > 0 && (
                         <button
@@ -1918,9 +1911,9 @@ export function AutoPackagingTab({
 
                             {ms && (
                               <div className="text-[var(--text-muted)] tabular-nums">
-                                消耗 ¥{Number(ms.cost_total ?? 0).toFixed(2)} · GMV ¥
-                                {Number(ms.gmv ?? 0).toFixed(2)} · ROI{" "}
-                                {Number(ms.roi ?? 0).toFixed(2)} · 3s完播{" "}
+                                消耗 ¥{Number(ms.cost_total ?? 0).toFixed(2)} GMV ¥
+                                {Number(ms.gmv ?? 0).toFixed(2)} ROI{" "}
+                                {Number(ms.roi ?? 0).toFixed(2)} 3s完播{" "}
                                 {Number(ms.play_3s_rate ?? 0).toFixed(1)}%
                               </div>
                             )}
