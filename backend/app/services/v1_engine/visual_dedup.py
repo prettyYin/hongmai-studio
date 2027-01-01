@@ -562,6 +562,7 @@ def annotate_payload_visual_groups(
             ClipSource.brand_id == source.brand_id,
             ClipSource.id != source.id,
             ClipSource.deleted_at.is_(None),
+            ClipSource.removed_at.is_(None),
             ClipSource.work_key.is_not(None),
         )
     ).all()
@@ -797,6 +798,7 @@ def apply_near_duration_dedup(db, source: ClipSource, created_assets: list[ClipA
                 ClipAsset.active.is_(True),
                 ClipAsset.deleted_at.is_(None),
                 ClipSource.deleted_at.is_(None),
+                ClipSource.removed_at.is_(None),
                 ClipSource.destination == "material",
                 ClipSource.brand_id == source.brand_id,
             )
@@ -824,6 +826,7 @@ def apply_near_duration_dedup(db, source: ClipSource, created_assets: list[ClipA
                 ClipAsset.active.is_(True),
                 ClipAsset.deleted_at.is_(None),
                 ClipSource.deleted_at.is_(None),
+                ClipSource.removed_at.is_(None),
                 ClipSource.destination == "material",
                 ClipSource.brand_id == source.brand_id,
                 ClipAsset.spu_id == source.spu_id,
@@ -860,6 +863,7 @@ def backfill_all_visual_groups(db) -> dict[str, Any]:
         select(ClipSource)
         .where(
             ClipSource.deleted_at.is_(None),
+            ClipSource.removed_at.is_(None),
             ClipSource.work_key.is_not(None),
         )
         .order_by(ClipSource.brand_id, ClipSource.id)
@@ -1038,6 +1042,7 @@ def backfill_all_visual_groups(db) -> dict[str, Any]:
             .where(
                 ClipSource.brand_id == brand_id,
                 ClipSource.deleted_at.is_(None),
+                ClipSource.removed_at.is_(None),
                 ClipSource.destination == "material",
                 ClipAsset.active.is_(True),
                 ClipAsset.deleted_at.is_(None),
@@ -1068,6 +1073,7 @@ def backfill_all_visual_groups(db) -> dict[str, Any]:
             .where(
                 ClipSource.brand_id == brand_id,
                 ClipSource.deleted_at.is_(None),
+                ClipSource.removed_at.is_(None),
                 ClipSource.destination == "material",
                 ClipAsset.active.is_(True),
                 ClipAsset.deleted_at.is_(None),
@@ -1099,6 +1105,7 @@ def backfill_all_visual_groups(db) -> dict[str, Any]:
         .join(ClipSource, ClipSource.id == ClipAsset.source_id)
         .where(
             ClipSource.deleted_at.is_(None),
+            ClipSource.removed_at.is_(None),
             ClipSource.destination == "material",
             ClipAsset.active.is_(True),
             ClipAsset.deleted_at.is_(None),

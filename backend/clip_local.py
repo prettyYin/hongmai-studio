@@ -80,15 +80,35 @@ def install_access_controls(app, lan: IPv4Interface | None, public_host: str | N
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 
 
+def _resolve_mysql_url() -> str:
+    """Resolve the local MySQL 8 URL from env or ignored backend/data/clip-lab/mysql.txt."""
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if not url:
+        config_file = STATE / "mysql.txt"
+        if config_file.is_file():
+            for raw in config_file.read_text(encoding="utf-8-sig").splitlines():
+                line = raw.strip()
+                if line and not line.startswith("#"):
+                    url = line
+                    break
+    if not url or not url.startswith(("mysql+pymysql://", "mysql://")):
+        raise RuntimeError(
+            "本地 15174 已切换为统一使用 MySQL 8（不再使用 SQLite）。"
+            f"请先在本机 MySQL 8 创建独立开发库（如 hongmai_studio_dev），并将 "
+            "mysql+pymysql://<user>:<pass>@127.0.0.1:3306/hongmai_studio_dev?charset=utf8mb4 "
+            f"写入 {STATE / 'mysql.txt'}（或设置环境变量 DATABASE_URL）。"
+        )
+    return url
+
+
 def configure() -> None:
     from cryptography.fernet import Fernet
 
     STATE.mkdir(parents=True, exist_ok=True)
     MEDIA.mkdir(parents=True, exist_ok=True)
+    mysql_url = _resolve_mysql_url()
     settings = STATE / "secrets.json"
     if not settings.exists():
-        if (STATE / "app.db").exists():
-            raise RuntimeError("Restore the local secrets.json before restarting the existing database.")
         with settings.open("x", encoding="utf-8") as file:
             json.dump({
                 "fernet": Fernet.generate_key().decode("ascii"),
@@ -97,7 +117,7 @@ def configure() -> None:
             }, file)
     keys = json.loads(settings.read_text(encoding="utf-8"))
     login = STATE / "login.txt"
-    if not login.exists() and not (STATE / "app.db").exists():
+    if not login.exists():
         login.write_text("Username: admin\nInitial password: " + keys["password"] + "\n", encoding="utf-8")
     os.environ.update(
         APP_ENV="development", DEBUG="false", CLIP_LAB_DEV="true",
@@ -106,7 +126,7 @@ def configure() -> None:
         CLIP_FRAMEWORK_SUGGESTIONS=os.environ.get("CLIP_FRAMEWORK_SUGGESTIONS", "true"),
         CLIP_SCRIPTS=os.environ.get("CLIP_SCRIPTS", "true"),
         CLIP_CLEAN=os.environ.get("CLIP_CLEAN", "true"),
-        DATABASE_URL="sqlite:///" + (STATE / "app.db").as_posix(),
+        DATABASE_URL=mysql_url,
         UPLOAD_DIR=str(STATE / "uploads"), CLIP_MEDIA_ROOT=str(MEDIA),
         FERNET_KEY=keys["fernet"], JWT_SECRET_KEY=keys["jwt"],
         INITIAL_ADMIN_USERNAME="admin", INITIAL_ADMIN_PASSWORD=keys["password"],
@@ -150,7 +170,7 @@ def web_server(lan: IPv4Interface | None, public_host: str | None, worker_alive)
 
     @app.get("/__clip_lab", include_in_schema=False)
     def check_local() -> dict:
-        return {"name": "hongmai-clip-lab", "port": PORT, "brand": "红脉工坊", "worker": worker_alive()}
+        return {"name": "hongmai-clip-lab", "port": PORT, "brand": "红脉工坊", "database": "mysql", "worker": worker_alive()}
 
     @app.get("/{path:path}", include_in_schema=False)
     def ui(path: str) -> FileResponse:

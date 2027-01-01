@@ -41,7 +41,8 @@ FACE_CLUSTER_THRESHOLD = 0.46
 FACE_DEDUP_THRESHOLD = 0.92
 MAX_VOICE_EMBEDDINGS_PER_PERSONA = 3
 VOICE_EMBEDDING_DIM = 192
-VOICE_MATCH_THRESHOLD = 0.78
+VOICE_MATCH_THRESHOLD = 0.65
+VOICE_MATCH_MARGIN = 0.08
 VOICE_DEDUP_THRESHOLD = 0.96
 VOICE_SAMPLE_RATE = 16000
 VOICE_MIN_ACTIVE_SEC = 1.8
@@ -567,6 +568,7 @@ def match_speakers_against_roster_voices(
     speech_cues: list[dict[str, Any]],
     *,
     threshold: float = VOICE_MATCH_THRESHOLD,
+    min_margin: float = VOICE_MATCH_MARGIN,
 ) -> dict[str, dict[str, Any]]:
     """Match MediaKit speaker clusters in one video against roster ERes2NetV2 voiceprints."""
     with_voices = [p for p in roster if (getattr(p, "voice_embeddings", None) or [])]
@@ -613,15 +615,25 @@ def match_speakers_against_roster_voices(
         vec = extract_voice_embedding_from_pcm(np.concatenate(chunks))
         if not vec:
             continue
-        best_p = None
-        best_score = -1.0
+        per_persona: list[tuple[float, Any]] = []
         for p in with_voices:
-            for v_emb in (getattr(p, "voice_embeddings", None) or []):
-                sc = cosine_similarity(vec, v_emb)
-                if sc > best_score:
-                    best_score = sc
-                    best_p = p
-        if best_p is not None and best_score >= threshold:
+            p_best = max(
+                (cosine_similarity(vec, v_emb) for v_emb in (getattr(p, "voice_embeddings", None) or [])),
+                default=-1.0,
+            )
+            if p_best > -1.0:
+                per_persona.append((p_best, p))
+        if not per_persona:
+            continue
+        per_persona.sort(key=lambda x: x[0], reverse=True)
+        best_score, best_p = per_persona[0]
+        second_score = per_persona[1][0] if len(per_persona) >= 2 else -1.0
+        margin_ok = len(per_persona) < 2 or (best_score - second_score) >= min_margin
+        if best_score >= threshold and margin_ok:
+            logger.info(
+                "声纹命中说话人 Speaker %s -> %s（分数 %.3f，第二名 %.3f，阈值 %.2f）",
+                spk, best_p.name, best_score, second_score if len(per_persona) >= 2 else 0.0, threshold,
+            )
             hits[spk] = {
                 "name": str(best_p.name),
                 "persona_role": str(best_p.persona_role),
@@ -629,6 +641,11 @@ def match_speakers_against_roster_voices(
                 "source": "voiceprint",
                 "status": str(getattr(best_p, "status", "active") or "active"),
             }
+        elif best_score >= threshold:
+            logger.info(
+                "声纹候选分差过小未命中 Speaker %s -> %s（分数 %.3f，第二名 %.3f，最小分差 %.2f）",
+                spk, best_p.name, best_score, second_score, min_margin,
+            )
     return hits
 
 

@@ -12,8 +12,9 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-# Ensure deterministic test secrets exist in-memory before importing app.config
+# Ensure deterministic test secrets & offline SQLite URL exist in-memory before importing app.config
 os.environ.setdefault("APP_ENV", "development")
+os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("FERNET_KEY", Fernet.generate_key().decode("ascii"))
 os.environ.setdefault("JWT_SECRET_KEY", "test-jwt-secret-key-for-automated-tests-only-32bytes")
 os.environ.setdefault("INITIAL_ADMIN_USERNAME", "admin")

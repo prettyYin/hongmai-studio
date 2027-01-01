@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import (
+    ClipAsset,
     ClipJob,
     ClipLibraryImport,
     ClipRevision,
@@ -212,15 +213,24 @@ def finish_upload(db: Session, upload: ClipUpload) -> ClipUploaded:
                 db.add(ClipJob(source_id=source.id, kind="analyze", created_by=upload.created_by))
                 needs_file_write = True
                 write_target = target
-        elif source.deleted_at is not None:
-            # Case A: Soft-deleted source -> restore and queue fresh analysis if not already running.
+        elif source.deleted_at is not None or source.removed_at is not None:
+            # Any logically deleted or removed source is treated as nonexistent:
+            # restore the row (unique constraint), clear stale assets, and ALWAYS queue fresh analysis.
+            now = utcnow_naive()
             source.deleted_at = None
             source.deleted_by = None
             source.removed_at = None
             source.original_name = upload.original_name
             source.created_by = upload.created_by
-            source.created_at = utcnow_naive()
+            source.created_at = now
             source.size_bytes = upload.size_bytes
+            source.platform_code = (getattr(upload, "platform_code", None) or "kuaishou")
+            source.work_key = None
+            db.execute(
+                update(ClipAsset)
+                .where(ClipAsset.source_id == source.id, ClipAsset.deleted_at.is_(None))
+                .values(active=False, deleted_at=now, deleted_by=upload.created_by)
+            )
             active_analyze = db.scalar(
                 select(ClipJob.id).where(
                     ClipJob.source_id == source.id,
@@ -235,34 +245,6 @@ def finish_upload(db: Session, upload: ClipUpload) -> ClipUploaded:
                     status="queued",
                     created_by=upload.created_by,
                 ))
-            restored = True
-            write_target = media_path(source.storage_key)
-            needs_file_write = not write_target.is_file()
-        elif source.removed_at is not None:
-            # Case B: Removed/hidden source -> restore and requeue if never analyzed or cancelled.
-            source.removed_at = None
-            source.original_name = upload.original_name
-            source.created_by = upload.created_by
-            source.created_at = utcnow_naive()
-            latest_job = db.scalar(
-                select(ClipJob)
-                .where(ClipJob.source_id == source.id, ClipJob.kind == "analyze")
-                .order_by(ClipJob.id.desc())
-                .limit(1)
-            )
-            if latest_job is None:
-                db.add(ClipJob(
-                    source_id=source.id,
-                    kind="analyze",
-                    status="queued",
-                    created_by=upload.created_by,
-                ))
-            elif latest_job.status == "cancelled":
-                latest_job.status = "queued"
-                latest_job.lease_until = None
-                latest_job.progress = 0
-                latest_job.error = None
-                latest_job.created_by = upload.created_by
             restored = True
             write_target = media_path(source.storage_key)
             needs_file_write = not write_target.is_file()

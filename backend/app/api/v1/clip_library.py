@@ -45,7 +45,7 @@ from app.schemas.clip_library import (
     LibraryRelated,
     LibraryRetry,
 )
-from app.services import clip_candidates as candidates, clip_engine, clip_library_media
+from app.services import clip_candidates as candidates, clip_engine, clip_library_media, clip_media_cleanup
 from app.services.clip_feedback import display_error
 from app.services.clip_lab_storage import media_path
 from app.services.v1_engine import intent_registry, persona_registry
@@ -66,6 +66,7 @@ def _scope(db, user, model=Asset, brand_id=None, spu_id=None):
             BrandSpu.is_active.is_(True),
             Brand.code != DEMO_BRAND_CODE,
             ClipSource.deleted_at.is_(None),
+            ClipSource.removed_at.is_(None),
             ClipSource.destination == "material",
         )
     )
@@ -281,6 +282,7 @@ def imports(
             BrandSpu.is_active.is_(True),
             Brand.code != DEMO_BRAND_CODE,
             ClipSource.deleted_at.is_(None),
+            ClipSource.removed_at.is_(None),
             ClipSource.destination == "material",
             ClipJob.id.is_not(None),
         )
@@ -337,6 +339,7 @@ def imports(
         )
         creator_name = (creator.display_name or creator.username) if creator else ""
         can_cancel_row = bool(row_status == "queued" and has_import_perm and _can_manage_import_cancel(user, s))
+        can_delete_row = bool(row_status not in ("processing", "queued") and has_import_perm and _can_manage_import_cancel(user, s))
         items.append(LibraryImportItem(
             id=(r or job).id,
             source_id=s.id,
@@ -351,6 +354,7 @@ def imports(
             creator_name=creator_name,
             created_at=s.created_at,
             can_cancel=can_cancel_row,
+            can_delete=can_delete_row,
         ))
     if page_size is None:
         return items
@@ -472,16 +476,44 @@ def delete_import(source_id: int, user: Importer, db: DB) -> dict:
     )
     if not src:
         raise HTTPException(404, "入库记录不存在或无权删除")
+    if not _can_manage_import_cancel(user, src):
+        raise HTTPException(403, "仅上传人本人或管理员可删除入库视频")
+    if source_id in clip_media_cleanup.has_active_processing_for_sources(db, {source_id}):
+        raise HTTPException(409, "该入库视频正在分析或处理中，请等待完成后再删除")
+    asset_ids = list(
+        db.scalars(
+            select(Asset.id)
+            .where(Asset.source_id == source_id)
+            .execution_options(include_deleted=True)
+        )
+    )
     now = utcnow_naive()
     src.deleted_at = now
     src.deleted_by = user.id
+    src.work_key = None
     db.execute(
         update(Asset)
         .where(Asset.source_id == source_id, Asset.deleted_at.is_(None))
         .values(active=False, deleted_at=now, deleted_by=user.id)
     )
+    db.execute(
+        update(ClipJob)
+        .where(ClipJob.source_id == source_id, ClipJob.status == "queued")
+        .values(status="cancelled", lease_until=None, progress=0, error=None)
+    )
+    db.execute(
+        update(Import)
+        .where(Import.source_id == source_id, Import.status == "queued")
+        .values(status="cancelled", lease_until=None, progress=0, errors=[])
+    )
     db.commit()
-    return {"deleted": True, "source_id": source_id}
+    stats = clip_media_cleanup.purge_source_media(db, src, asset_ids=asset_ids)
+    return {
+        "deleted": True,
+        "source_id": source_id,
+        "assets_deleted": len(asset_ids),
+        "bytes_freed": stats["bytes_freed"],
+    }
 
 
 def _assert_spu_brand(db, user, spu_id: int) -> BrandSpu:
@@ -742,16 +774,52 @@ def remove_assets(payload: ClipDelete, user: Importer, db: DB):
     ids = set(payload.ids)
     rows = db.execute(_scope(db, user).where(Asset.id.in_(ids), Asset.active.is_(True))).all()
     _check_removal(user, ids, [(source,) for _, source in rows])
+    affected_sources = {source.id: source for _, source in rows}
+    now = utcnow_naive()
     changed = db.execute(
         update(Asset)
         .where(Asset.id.in_(ids), Asset.active.is_(True), Asset.deleted_at.is_(None))
-        .values(deleted_at=utcnow_naive(), deleted_by=user.id, active=False)
+        .values(deleted_at=now, deleted_by=user.id, active=False)
     )
     if changed.rowcount != len(ids):
         db.rollback()
         raise HTTPException(409, "原料列表已变化，请刷新重试")
+
+    busy_sources = clip_media_cleanup.has_active_processing_for_sources(db, affected_sources.keys())
+    sources_to_check = []
+    for sid, src in affected_sources.items():
+        remaining = db.scalar(
+            select(Asset.id)
+            .where(Asset.source_id == sid, Asset.active.is_(True), Asset.deleted_at.is_(None))
+            .limit(1)
+        )
+        if remaining is None and sid not in busy_sources:
+            if src.destination == "material":
+                src.deleted_at = now
+                src.deleted_by = user.id
+                src.work_key = None
+                db.execute(
+                    update(ClipJob)
+                    .where(ClipJob.source_id == sid, ClipJob.status == "queued")
+                    .values(status="cancelled", lease_until=None, progress=0, error=None)
+                )
+                db.execute(
+                    update(Import)
+                    .where(Import.source_id == sid, Import.status == "queued")
+                    .values(status="cancelled", lease_until=None, progress=0, errors=[])
+                )
+                sources_to_check.append(src)
+            elif src.removed_at is not None or src.deleted_at is not None:
+                src.work_key = None
+                sources_to_check.append(src)
+
     db.commit()
-    return {"deleted": len(ids)}
+    total_bytes_freed = 0
+    for aid in ids:
+        total_bytes_freed += clip_media_cleanup.purge_asset_cache(aid)["bytes_freed"]
+    for src in sources_to_check:
+        total_bytes_freed += clip_media_cleanup.purge_source_media(db, src)["bytes_freed"]
+    return {"deleted": len(ids), "bytes_freed": total_bytes_freed}
 
 
 @router.get("/{asset_id}")

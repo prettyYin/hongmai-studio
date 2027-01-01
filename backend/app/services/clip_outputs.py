@@ -12,7 +12,7 @@ from app.config import settings
 from app.models import ClipAsset, ClipAssetMember, ClipJob
 from app.models.clip_studio import ClipOutput, ClipOutputSerial, ClipPlacement
 from app.services import clip_library, clip_remix
-from app.services.clip_combinations import picture
+from app.services.clip_combinations import durations, encode_footage, picture
 from app.schemas.clip_remix import output_duration
 
 BEIJING = timezone(timedelta(hours=8))
@@ -49,7 +49,9 @@ def add(db, user, studio, picks, batch, parent, submitted, brand, product):
     db.flush()
     photos = picture(picks)
     details = dict(brand=brand, product=product, author=user.display_name or user.username,
-                   name=source.original_name, pictures=photos, speech=signature, repeat=sum(p.repeat for p in picks),
+                   name=source.original_name, pictures=photos,
+                   footage_ms=encode_footage(durations(picks, fixed_ats=studio.space.fixed_ats)),
+                   speech=signature, repeat=sum(p.repeat for p in picks),
                    total=studio.total, scale=studio.scale, replaced=plan.replaced, seconds=plan.duration_ms/1000,
                    fixed=[p.row.start_frame for p in picks if p.pinned])
     db.add(ClipOutput(job_id=job.id, source_id=source.id, user_id=user.id, trial=studio.trial,

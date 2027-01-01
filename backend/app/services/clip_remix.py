@@ -242,6 +242,7 @@ class Inputs:
                 .join(ClipRevision, ClipRevision.id == ClipAsset.revision_id)
                 .where(ClipAsset.spu_id == source.spu_id, ClipSource.spu_id == source.spu_id,
                        ClipSource.brand_id == source.brand_id, ClipSource.deleted_at.is_(None),
+                       ClipSource.removed_at.is_(None),
                        ((ClipSource.id == source.id) | (
                            (ClipSource.destination == "material")
                            & (ClipSource.content_sha256 != source.content_sha256)
@@ -266,6 +267,7 @@ class Inputs:
                     ClipAssetGroup.group_name == "SG_HOOK",
                     ClipSource.destination == "material",
                     ClipSource.deleted_at.is_(None),
+                    ClipSource.removed_at.is_(None),
                     ClipSource.content_sha256 != source.content_sha256,
                     ClipRevision.source_id == ClipSource.id,
                     ClipRevision.version == ClipSource.version,

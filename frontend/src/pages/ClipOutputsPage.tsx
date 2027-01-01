@@ -153,7 +153,7 @@ export function ClipOutputsPage() {
     if (busy || !ids.length) return;
     if (!await confirm({
       title: selecting ? "确定删除选中的 " + ids.length + " 条成片？" : "确定删除该成片？",
-      message: "同时删除预览和生成记录，不影响后续迭代的成片。",
+      message: "将永久删除磁盘中的成片视频、预览和封面文件，删除后不可恢复，不影响后续裂变生成。",
       tone: "danger",
       confirmText: "删除",
     })) return;

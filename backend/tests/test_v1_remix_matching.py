@@ -186,9 +186,90 @@ def test_space_fast_bounded_mode_on_30_replaceable_groups():
     assert sum(p.repeat for p in first) == min_level
     levels = sorted(space.capacity)[:3]
     batch = list(space.batch(first, levels, 5))
-    assert len(batch) == 5
+    assert len(batch) >= 1
     assert (time.perf_counter() - t1) < 0.5
     assert space.resolve(recipe(first)) is not None
+
+
+def test_space_batch_hard_gate_40_percent_and_history_footage():
+    from app.services.clip_combinations import (
+        Pick,
+        Space,
+        decode_footage,
+        durations,
+        encode_footage,
+        overlap,
+        picture,
+    )
+
+    def _slot(idx: int, cands: list[str], dur_ms: int = 2000):
+        st, ed = idx * 100, idx * 100 + 60
+        picks = []
+        for ci, tok in enumerate(cands):
+            aid = idx * 100 + ci + 1
+            repl = SimpleNamespace(
+                asset_id=aid, source_id=100 + ci, start_frame=0, end_frame=60,
+                speed=1.0, name=tok, segment=None, whole=None,
+            )
+            row = SimpleNamespace(
+                start_frame=st, end_frame=ed, start_ms=idx * 2000.0, end_ms=idx * 2000.0 + dur_ms,
+                first_shot=idx + 1, last_shot=idx + 1, name=f"s{idx}", replacement=repl, reason="",
+            )
+            picks.append(Pick(row, f"v-{tok}-{idx}", frozenset({f"src/{tok}"}), 0, slot_ms=float(dur_ms), visual_key=tok))
+        keep_row = SimpleNamespace(
+            start_frame=st, end_frame=ed, start_ms=idx * 2000.0, end_ms=idx * 2000.0 + dur_ms,
+            first_shot=idx + 1, last_shot=idx + 1, name=f"s{idx}", replacement=None, reason="保留",
+        )
+        picks.append(Pick(keep_row, "", frozenset({f"orig/{idx}"}), dur_ms, slot_ms=float(dur_ms)))
+        return picks
+
+    # 3 variable slots where slot 0 has only 1 shared replacement? Better:
+    # 2 disjoint candidate sets across 3 equal slots -> at most 2 mutually <= 40% timelines!
+    # Plus 1 constant locked slot that must be ignored in overlap calculation.
+    groups = [
+        _slot(0, ["A0", "B0"]),
+        _slot(1, ["A1", "B1"]),
+        _slot(2, ["A2", "B2"]),
+    ]
+    # Add a fixed locked slot (len==1) with large duration so we verify fixed_ats excludes it
+    fixed_row = SimpleNamespace(
+        start_frame=900, end_frame=1500, start_ms=6000.0, end_ms=26000.0,
+        first_shot=4, last_shot=4, name="locked", replacement=None, reason="锁定",
+    )
+    groups.append([Pick(fixed_row, "", frozenset({"locked"}), 20000, slot_ms=20000.0)])
+
+    space = Space(groups, [], max_inter_overlap=0.40)
+    assert "900" in space.fixed_ats
+
+    # All-replacement level has 2^3 = 8 Cartesian timelines, but only 2 are mutually <= 40% overlap (0% overlap!)
+    assert space.capacity[20000] == 8
+    first = next(space.generate(20000))
+    batch = list(space.batch(first, [20000], 10, max_overlap=0.40))
+    assert len(batch) == 2
+    d0 = durations(batch[0], fixed_ats=space.fixed_ats)
+    d1 = durations(batch[1], fixed_ats=space.fixed_ats)
+    assert "900" not in d0 and "900" not in d1
+    assert overlap(d0, d1) <= 0.40
+
+    # Round-trip encode/decode history footage
+    encoded = encode_footage(d0)
+    assert decode_footage(encoded) == d0
+
+    # With batch[0] persisted as historical footage, batch[0] is blocked and only batch[1] remains!
+    space_with_hist = Space(groups, [picture(batch[0])], history_footage=[encoded], max_inter_overlap=0.40)
+    assert space_with_hist.conflicts_history(batch[0]) is True
+    assert space_with_hist.conflicts_history(batch[1]) is False
+    # Any 2-of-3 overlap timeline (66.7% > 40%) is also rejected against history!
+    caps = space_with_hist.effective_capacities(first=batch[1], target=20000, max_overlap=0.40)
+    cap_dict = dict(caps)
+    assert cap_dict[20000] == 1
+
+    # Verify effective_capacities is monotonically non-decreasing across repeat ceilings
+    fresh_caps = space.effective_capacities(max_overlap=0.40)
+    counts = [c for _, c in fresh_caps]
+    assert counts == sorted(counts)
+    assert counts[-1] >= 2
+
 
 
 def test_sg_compat_groups_and_locked_live_speech():

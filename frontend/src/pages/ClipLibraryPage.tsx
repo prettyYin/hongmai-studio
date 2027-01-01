@@ -16,6 +16,7 @@ import { PersonaRosterModal } from "@/components/clip-lab/PersonaRosterModal";
 import { LibraryCategories } from "@/components/clip-lab/LibraryCategories";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { Modal } from "@/components/Modal";
+import { useConfirm } from "@/components/ConfirmDialog";
 import { useToast } from "@/components/Toast";
 import { ClipCardMetrics } from "@/components/clip-lab/ClipCardMetrics";
 import { AssetMedia, DownloadAsset, LibraryPlayer, duration } from "@/components/clip-lab/LibraryPlayer";
@@ -150,6 +151,7 @@ export function ClipLibraryPage() {
   const [cancellingSourceId, setCancellingSourceId] = useState<number | null>(null);
   const [deletingSourceId, setDeletingSourceId] = useState<number | null>(null);
   const { showToast } = useToast();
+  const confirm = useConfirm();
   const { can, user } = useAuth();
   const { batch, busy: uploading } = useClipUploads();
   const uploaded = batch?.destination === "material"
@@ -239,13 +241,22 @@ export function ClipLibraryPage() {
     finally { setCancellingSourceId(null); }
   }
   async function removeImportRow(row: LibraryImport) {
-    if (!window.confirm(`确定移除「${row.original_name}」及其入库记录？`)) return;
+    const hasAssets = row.status === "ready" || row.count > 0;
+    const ok = await confirm({
+      title: `确定删除「${row.original_name}」？`,
+      message: hasAssets
+        ? `将同时删除该视频拆出的全部原料（共 ${row.count} 条）并永久清理磁盘中的原视频、帧索引与去字幕文件，删除后不可恢复。`
+        : "将移除该入库记录并永久清理磁盘中的原视频文件，删除后不可恢复。",
+      tone: "danger",
+      confirmText: "彻底删除",
+    });
+    if (!ok) return;
     setDeletingSourceId(row.source_id);
     try {
       await library.deleteImport(row.source_id);
-      showToast("已移除入库记录", "success");
+      showToast("已删除入库视频并释放存储空间", "success");
       reload();
-    } catch (e) { showToast(e instanceof Error ? e.message : "移除失败", "error"); }
+    } catch (e) { showToast(e instanceof Error ? e.message : "删除失败", "error"); }
     finally { setDeletingSourceId(null); }
   }
 
@@ -437,8 +448,8 @@ export function ClipLibraryPage() {
                   重试
                 </button>
               )}
-              {allowRetry && !busy(row) && row.status !== "ready" && (
-                <button type="button" aria-label={"移除 " + row.original_name} title="移除"
+              {allowRetry && !busy(row) && (row.can_delete ?? true) && (
+                <button type="button" aria-label={"删除 " + row.original_name} title="删除入库视频"
                   disabled={deletingSourceId === row.source_id}
                   onClick={() => removeImportRow(row)}
                   className="grid place-items-center size-7 rounded-lg theme-text-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors disabled:opacity-40">

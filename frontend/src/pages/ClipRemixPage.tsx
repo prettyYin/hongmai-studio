@@ -5,7 +5,7 @@ import { Waiting } from "@/components/clip-lab/ClipProgress";
 import { ScriptJobStatus, useScriptJob } from "@/components/clip-lab/ScriptJob";
 import { isSpoken } from "@/components/clip-lab/shotScript";
 import { useConfirm } from "@/components/ConfirmDialog";
-import { Modal, ModalActions, ModalButton } from "@/components/Modal";
+import { Modal } from "@/components/Modal";
 import { clock, RemixPlayer } from "@/components/clip-lab/RemixPlayer";
 import { cueShot, remixClock } from "@/lib/remixClock";
 import { useRemixSpeech } from "@/components/clip-lab/RemixSpeech";
@@ -87,7 +87,6 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
   const matching = working || editor.matching;
   const [error, setError] = useState("");
   const [amount, setAmount] = useState("1");
-  const [range, setRange] = useState(false);
   const [limits, setLimits] = useState(false);
   const [level, setLevel] = useState<number>();
   const [retry, setRetry] = useState(0);
@@ -296,12 +295,6 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
   const index = level ?? Math.max(0, levels.findIndex(([n]) => n === repeat));
   const [value, capacity] = levels[index] || [0, 0];
   const canGenerate = !!data && !voiceErrors && (!!plan?.replaced || edited) && !data.taken && capacity > 0 && Number.isSafeInteger(count) && count > 0;
-  let low = value, high = value, maximum = capacity;
-  for (const [v, available] of [...levels].sort(([a], [b]) => Math.abs(a-value)-Math.abs(b-value))) {
-    if (maximum >= count) break;
-    if (v === value || !available) continue;
-    low = Math.min(low, v); high = Math.max(high, v); maximum += available;
-  }
   function slide(i: number) {
     if (!data) return;
     clearTimeout(delay.current);
@@ -311,8 +304,8 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
     const [target, usable] = levels[i];
     delay.current = window.setTimeout(() => refresh(usable ? { target } : { selection: pinnedOnly }), 140);
   }
-  async function generate(widen = false, n = count) {
-    if (!data || !canGenerate || locked) return;
+  async function generate(n = count) {
+    if (!data || !canGenerate || locked || n > capacity) return;
     const checks = Object.entries(data.speech?.checks ?? {});
     if (checks.length && !await confirm({
       title: "请核对口播与画面",
@@ -322,19 +315,18 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
       tone: "warning", confirmText: "已核对，继续生成",
     })) return;
     editor.stop();
-    if (!widen && n > capacity) { setRange(true); return; }
     if (data.conflict && !await confirm({
       title: "按当前固定镜头生成？",
       message: "上版有画面与当前固定不同，将用当前固定的镜头覆盖这些位置。",
       tone: "warning", confirmText: "覆盖并生成",
     })) return;
-    setRange(false);
     setSubmitting(true);
     setError("");
     try {
+      const interval: [number, number] | undefined = !data.reuse && levels.length ? [levels[0][0], value] : undefined;
       const res = await studio.generate(source, { trial: false, parent, count: n, version: data.version,
         editor: editable, reuse: data.reuse, draft_version: data.speech?.version, confirm_speech: !!checks.length,
-        token: data.plan.token, confirm_pins: data.conflict, selection: selection(data.plan), interval: widen ? [low, high] : undefined });
+        token: data.plan.token, confirm_pins: data.conflict, selection: selection(data.plan), interval });
       navigate("/clip-lab/outputs?batch=" + res.batch, { state: { submittedBatch: res.batch } });
     } catch (e) { setError(message(e)); }
     finally { setSubmitting(false); }
@@ -377,15 +369,15 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
       <div className="flex flex-wrap gap-x-3 xl:gap-x-5 gap-y-3 items-center">
         {id && !record ? <span className="text-sm theme-text-muted">历史试片</span> :
           <div className="flex items-center gap-2 text-sm">
-            <span className="theme-text-muted">画面重复度</span>
-            <strong className="tabular-nums text-xl" title={seconds(value/data.scale)}>{percent(value/data.total)}</strong>
+            <span className="theme-text-muted">{id ? "画面重复度" : "画面重复度上限"}</span>
+            <strong className="tabular-nums text-xl" title={seconds(value/data.scale)}>{id ? percent(value/data.total) : "≤ " + percent(value/data.total)}</strong>
             {!id && <button className="theme-text-muted p-1" aria-label="查看重复度限制" title="查看重复度限制" onClick={() => setLimits(true)}>
               <CircleHelp size={16} />
             </button>}
           </div>}
         {!id && <div className="flex-1 basis-48 lg:basis-32">
-          <input ref={bindRepeatWheel} type="range" min="0" max={Math.max(0, levels.length-1)} value={index} aria-label="画面重复度"
-            title="滚轮向上增加重复度，向下减少" aria-valuetext={percent(value/data.total)}
+          <input ref={bindRepeatWheel} type="range" min="0" max={Math.max(0, levels.length-1)} value={index} aria-label="画面重复度上限"
+            title="滚轮向上调高重复度上限，向下调低" aria-valuetext={"≤ " + percent(value/data.total)}
             className="block h-5 w-full accent-[var(--accent-1)] enabled:cursor-pointer"
             disabled={!!data.reuse || !data.capacity.length || levels.length < 2 || (locked && level === undefined)}
             onChange={e => slide(e.target.valueAsNumber)} />
@@ -403,8 +395,11 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
           </div>
         </div>}
         {!id && allowed && <span className="inline-grid min-w-36 text-xs theme-text-muted">
-          <span className={"col-start-1 row-start-1 self-center" + (matching ? " invisible" : "")}>
-            当前重复度最多生成 {capacity.toLocaleString()} 条
+          <span
+            className={"col-start-1 row-start-1 self-center" + (matching ? " invisible" : "")}
+            title="成片间可替换画面两两重合 ≤ 40%（含本原片历史未删除成片）"
+          >
+            最多可生成 {capacity.toLocaleString()} 条
           </span>
           {matching && <span className="col-start-1 row-start-1 justify-self-center text-sm theme-text-accent [&_svg]:size-[18px]"><Waiting>正在匹配画面</Waiting></span>}
         </span>}
@@ -418,7 +413,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
               onBlur={() => { if (!Number.isSafeInteger(count) || count < 1) setAmount("1"); }} />
             <button aria-label="增加数量" className="p-2" onClick={() => setAmount(String(count+1))}><Plus size={14} /></button>
           </div>
-          <button className={primary} disabled={locked || !canGenerate} onClick={() => generate()}>
+          <button className={primary} disabled={locked || !canGenerate || count > capacity} onClick={() => generate()}>
             {submitting ? <Waiting>提交中</Waiting> : "生成 "+(amount || 1)+" 条"}</button>
         </div>}
       </div>
@@ -431,6 +426,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
         <div className="space-y-3 text-sm">
           <p>当前重复 {seconds(value/data.scale)} · 原片 {seconds(data.total/data.scale)} · 每条约 {(data.estimate/1048576).toFixed(0)} MB</p>
           <p>整段推荐、一镜到底、街头采访和福利促销按素材原时长播放，保留原声与字幕。重复度以最初原片时长为分母。</p>
+          <p>批内成片及同原片历史未删除成片之间，可替换画面两两重合度均控制在 ≤ 40%。</p>
           <p className="theme-text-muted">最低重复度 {percent(levels[0][0]/data.total)}，受以下条件限制</p>
           {Object.entries(data.limits).map(([reason, ticks]) => <p key={reason} className="flex justify-between gap-2">
             <span>{remixHint(reason)}</span><span className="shrink-0 tabular-nums">{seconds(ticks/data.scale)}</span>
@@ -442,8 +438,8 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
           data.reuse && !edited ? "已保留画面，修改口播后即可生成。" :
           data.reuse && data.taken ? "相同画面和口播的成片已提交，请修改口播内容。" :
           !data.capacity.length ? (editable ? "没有新画面组合，仍可修改口播并保留原画面。" : "暂无新组合，请调整固定镜头或补充原料。") :
-          data.taken ? "相同画面的成片已提交，请调整重复度。" : !plan.replaced ? "当前没有替换画面，请降低重复度或解除部分镜头固定。" :
-          "当前重复度最多生成 "+capacity+" 条，扩大重复度范围后最多生成 "+levels.reduce((s,v) => s+v[1],0).toLocaleString()+" 条。"}
+          data.taken ? "当前重复度上限下可用组合与历史已生成成片重合度超过 40%，请调高重复度上限、删除不用的旧成片或补充原料。" : !plan.replaced ? "当前没有替换画面，请降低重复度上限或解除部分镜头固定。" :
+          "当前重复度上限最多可生成 "+capacity+" 条不雷同成片（成片间可替换画面重合 ≤ 40%），请减少数量、调高重复度上限或补充原料。"}
       </p>}
     </section>}
     {(!id || ready) && <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(370px,1fr)]">
@@ -463,15 +459,5 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
             <div className="clip-group-message"><Waiting>正在载入口播稿</Waiting></div>)}
         playingKey={playingKey} readOnly={!!id && !record} jump={(row, play) => setJump({ row, play })} />}
     </div>}
-    {range && data && <Modal open title="当前重复度可生成的数量不足" onClose={() => setRange(false)}>
-      <p className="text-sm leading-6">已选 {count} 条，{percent(value/data.total)} 最多生成 {capacity} 条。
-        {maximum >= count ? "扩大到 "+percent(low/data.total)+" ～ "+percent(high/data.total)+" 后最多可生成 "+maximum+" 条。" :
-          "扩大重复度范围后最多生成 "+maximum+" 条，请减少数量。"}已固定的镜头不会变，同一段素材的使用次数仍有限制。</p>
-      <ModalActions className="mt-4">
-        <ModalButton onClick={() => setRange(false)}>返回调整</ModalButton>
-        <ModalButton onClick={() => generate(false,capacity)}>仅生成 {capacity} 条</ModalButton>
-        {maximum >= count && <ModalButton variant="primary" onClick={() => generate(true)}>确认扩大并生成 {count} 条</ModalButton>}
-      </ModalActions>
-    </Modal>}
   </div>;
 }

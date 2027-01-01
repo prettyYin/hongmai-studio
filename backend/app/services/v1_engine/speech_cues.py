@@ -25,7 +25,9 @@ from app.services.v1_engine.ai_config import get_mediakit_config
 
 logger = logging.getLogger(__name__)
 CACHE_VERSION = 4
+ALIGN_VERSION = 3
 _PUNCT_STRIP_RE = re.compile(r"[\s,，。！？、;；:：·•\-_/()（）\[\]【】\"'“”‘’~～…]+")
+_STRONG_END_PUNCT = set("。！？!?…")
 _CLAUSE_BREAK_CHARS = set("，。！？、；：,;!?…")
 _SOFT_BREAK_BEFORE = set("给看这那他她它我就还也都特超关非但因所如虽而")
 _SOFT_BREAK_AFTER = set("的了啊呢吧呀吗话就")
@@ -400,10 +402,87 @@ def _heuristic_split_text(
     return parts if all(len(_norm_chars(p)) >= min_chars for p in parts) else [s]
 
 
-def _split_cue_by_words(cue: dict[str, Any], cut_times: list[float], *, min_chars: int = 2) -> list[dict[str, Any]] | None:
-    """Split a cue using provider word-level timestamps when available."""
+def _has_pause_or_punct_at_word_cut(words: list[dict[str, Any]], cut_t: float, *, min_pause_sec: float = 0.15) -> bool:
+    """Return True if a cut boundary lands on punctuation or a clear inter-word pause."""
+    prev_w = None
+    next_w = None
+    for w in words:
+        mid = (float(w["s"]) + float(w["e"])) / 2.0
+        if mid < cut_t:
+            prev_w = w
+        elif next_w is None:
+            next_w = w
+            break
+    if prev_w is None or next_w is None:
+        return False
+    prev_txt = str(prev_w.get("t") or "").strip()
+    if prev_txt and prev_txt[-1] in _CLAUSE_BREAK_CHARS:
+        return True
+    gap = float(next_w["s"]) - float(prev_w["e"])
+    return gap >= min_pause_sec
+
+
+def _heal_straddling_tail_fragments(
+    cues: list[dict[str, Any]],
+    *,
+    silence_gap_sec: float = 1.5,
+) -> list[dict[str, Any]]:
+    """Heal already-split trailing short fragments before long silence/EOF (e.g. L-Cut tails)."""
+    if len(cues) < 2:
+        return [dict(c) for c in cues]
+    healed: list[dict[str, Any]] = []
+    i = 0
+    ordered = [dict(c) for c in cues]
+    while i < len(ordered):
+        cur = ordered[i]
+        if i + 1 < len(ordered):
+            nxt = ordered[i + 1]
+            sa = str(cur.get("speaker") or "").strip()
+            sb = str(nxt.get("speaker") or "").strip()
+            a_st = float(cur.get("start_sec") or 0.0)
+            a_ed = float(cur.get("end_sec") or a_st)
+            b_st = float(nxt.get("start_sec") or a_ed)
+            b_ed = float(nxt.get("end_sec") or b_st)
+            a_txt = str(cur.get("text") or "").strip()
+            b_txt = str(nxt.get("text") or "").strip()
+            b_dur = b_ed - b_st
+            gap_after_b = (float(ordered[i + 2].get("start_sec") or 0.0) - b_ed) if (i + 2 < len(ordered)) else 999.0
+            same_spk = bool(sa) and sa != "unknown" and sa == sb
+            if (
+                same_spk
+                and abs(b_st - a_ed) <= 0.05
+                and b_dur < 0.90
+                and 0 < len(_norm_chars(b_txt)) <= 6
+                and (not a_txt or a_txt[-1] not in _STRONG_END_PUNCT)
+                and gap_after_b >= silence_gap_sec
+            ):
+                merged = dict(cur)
+                merged["end_sec"] = round(b_ed, 2)
+                merged["text"] = a_txt + b_txt
+                if isinstance(cur.get("words"), list) and isinstance(nxt.get("words"), list):
+                    merged["words"] = [*cur["words"], *nxt["words"]]
+                else:
+                    merged.pop("words", None)
+                healed.append(merged)
+                i += 2
+                continue
+        healed.append(cur)
+        i += 1
+    return healed
+
+
+def _split_cue_by_words(
+    cue: dict[str, Any],
+    cut_times: list[float],
+    *,
+    min_chars: int = 2,
+    min_pause_sec: float = 0.15,
+) -> list[dict[str, Any]] | None:
+    """Split a cue using word timestamps ONLY when every cut lands on punctuation or a clear pause."""
     words = cue.get("words") or []
     if len(words) < 2 or not cut_times:
+        return None
+    if any(not _has_pause_or_punct_at_word_cut(words, ct, min_pause_sec=min_pause_sec) for ct in cut_times):
         return None
     buckets: list[list[dict[str, Any]]] = [[] for _ in range(len(cut_times) + 1)]
     for w in words:
@@ -439,19 +518,21 @@ def align_cues_to_shots(
     spu_name: str = "",
     vocabulary: list[str] | None = None,
     adapter: Any | None = None,
-    min_side_sec: float = 0.28,
+    min_side_sec: float = 0.40,
     min_side_chars: int = 2,
     speaker_snap_sec: float = 0.45,
+    silence_gap_sec: float = 1.5,
 ) -> list[dict[str, Any]]:
-    """Snap speaker-change boundaries & semantically split cues straddling shot cuts."""
-    if not cues or len(shots) < 2:
-        return _finalize_monotonic_cues(cues)
+    """Heal split L-Cut tails, snap speaker-change boundaries, & semantically split cues across shot cuts."""
+    if not cues:
+        return []
+    out = _heal_straddling_tail_fragments(_finalize_monotonic_cues(cues), silence_gap_sec=silence_gap_sec)
+    if len(shots) < 2:
+        return _finalize_monotonic_cues(out)
 
     cut_secs = sorted(float(s["end_sec"]) for s in shots[:-1] if float(s.get("end_sec", 0.0)) > 0.0)
     if not cut_secs:
-        return _finalize_monotonic_cues(cues)
-
-    out = [dict(c) for c in _finalize_monotonic_cues(cues)]
+        return _finalize_monotonic_cues(out)
 
     # Pass 1: Snap speaker-change boundaries to nearby physical shot cuts
     for i in range(len(out) - 1):
@@ -470,7 +551,7 @@ def align_cues_to_shots(
                 a["end_sec"] = round(nearest, 2)
                 b["start_sec"] = round(nearest, 2)
 
-    # Pass 2: Identify straddling cues eligible for splitting (>= 0.28s & >= 2 chars per piece)
+    # Pass 2: Identify straddling cues eligible for splitting (protecting L-Cut/J-Cut silence & short tails)
     protected_terms = _protected_terms_for_split(brand_name, spu_name, vocabulary)
     final_cues: list[dict[str, Any] | None] = [None] * len(out)
     pending_llm: list[dict[str, Any]] = []
@@ -484,7 +565,10 @@ def align_cues_to_shots(
             final_cues[idx] = cue
             continue
 
-        # Greedily keep cuts producing valid pieces (>= min_side_sec and >= min_side_chars)
+        prev_gap = (cs - float(out[idx - 1]["end_sec"])) if idx > 0 else 999.0
+        next_gap = (float(out[idx + 1]["start_sec"]) - ce) if (idx + 1 < len(out)) else 999.0
+        words = cue.get("words") if isinstance(cue.get("words"), list) else []
+
         raw_inside = [t for t in cut_secs if cs + min_side_sec <= t <= ce - min_side_sec]
         if not raw_inside:
             final_cues[idx] = cue
@@ -494,9 +578,20 @@ def align_cues_to_shots(
         last_t = cs
         for cand_t in raw_inside:
             piece_dur = cand_t - last_t
-            est_left = n_chars * (piece_dur / dur)
             rem_dur = ce - cand_t
+            left_ratio = (cand_t - cs) / dur
+            right_ratio = (ce - cand_t) / dur
+            est_left = n_chars * (piece_dur / dur)
             est_rem = n_chars * (rem_dur / dur)
+            # Guard 1: Protect L-Cut / J-Cut spillover into long silence/BGM shots
+            if next_gap >= silence_gap_sec and (rem_dur < 1.0 or right_ratio < 0.45):
+                continue
+            if prev_gap >= silence_gap_sec and (piece_dur < 1.0 or left_ratio < 0.45):
+                continue
+            # Guard 2: Skip unbalanced short spillover unless anchored by explicit word pause/punctuation
+            has_boundary = bool(words) and _has_pause_or_punct_at_word_cut(words, cand_t)
+            if min(left_ratio, right_ratio) < 0.25 and not has_boundary:
+                continue
             if piece_dur >= min_side_sec and est_left >= min_side_chars and rem_dur >= min_side_sec and est_rem >= min_side_chars:
                 valid_cuts.append(cand_t)
                 last_t = cand_t
@@ -510,6 +605,13 @@ def align_cues_to_shots(
             final_cues[idx] = {"_multi": word_split}
             continue
 
+        # Default keep-whole for single short clauses (protects against ASR 0.2-0.5s endpoint lag).
+        # Only ask LLM to split when the cue carries compound-clause evidence.
+        has_internal_punct = any(ch in _CLAUSE_BREAK_CHARS for ch in text[:-1])
+        if not has_internal_punct and n_chars < 14:
+            final_cues[idx] = cue
+            continue
+
         ratios = [round((t - cs) / dur, 3) for t in valid_cuts]
         pending_llm.append({
             "idx": idx,
@@ -519,8 +621,9 @@ def align_cues_to_shots(
             "ratios": ratios,
         })
 
-    # Pass 3: Single batched LLM semantic split call + strict char-preserving check & heuristic fallback
+    # Pass 3: Single batched LLM semantic split call with explicit keep_whole default
     llm_splits: dict[int, list[str]] = {}
+    llm_keep_whole: set[int] = set()
     if pending_llm:
         client = adapter
         if client is None:
@@ -536,10 +639,12 @@ def align_cues_to_shots(
                 "你是短视频口播跨镜头切点智能拆句助手。\n"
                 "下面每条口播横跨了相邻物理镜头切点，`ratios` 是按时间比例计算的切分位置（如 [0.48] 表示大约在 48% 处拆成 2 段）。\n"
                 "规则：\n"
-                "1. 在靠近目标比例的位置寻找**最自然的语义短语边界**拆开；\n"
-                "2. **严禁**把完整专有名词/品牌名/商品名/固定词劈开（如「三资堂」「睫毛膏」「遮瑕液」「三文鱼色」「特别适合新手」）；\n"
-                "3. **严禁增删、改写、调换任何字词**，所有片段按顺序拼接后的有效字符必须与原文 100% 完全一致！\n"
-                "4. 每段至少 2 个有效字。\n"
+                "1. **默认倾向保持整句不拆**（返回仅含原文的单元素数组 `\"parts\": [原文]`，系统会自动整句归给时长占比更大的主镜头）；\n"
+                "2. **仅当**切点明确落在**两个独立完整分句之间**（如「真的爱了 | 三资堂的睫毛膏」）时才拆开；\n"
+                "3. 若切点落在**单个完整动宾/主谓/修饰短语中间**（如「真的挑不出 | 其他缺点了」「就可以 | 用用它哦」「而且性价比 | 非常的高」），必须**保持整句不拆**，返回 `\"parts\": [原文]`；\n"
+                "4. **严禁**把完整专有名词/品牌名/商品名/固定词劈开（如「三资堂」「睫毛膏」「遮瑕液」「三文鱼色」「特别适合新手」）；\n"
+                "5. **严禁增删、改写、调换任何字词**，所有片段按顺序拼接后的有效字符必须与原文 100% 完全一致！\n"
+                "6. 若选择拆分，每段至少 2 个有效字。\n"
                 '严格返回 JSON：{"splits": [{"id": 0, "parts": ["左半句", "右半句"]}]}'
             )
             payload_items = [
@@ -570,7 +675,10 @@ def align_cues_to_shots(
                     if not (0 <= pid < len(pending_llm)) or not isinstance(parts, list):
                         continue
                     item = pending_llm[pid]
-                    clean_parts = [str(x or "").strip() for x in parts]
+                    clean_parts = [str(x or "").strip() for x in parts if str(x or "").strip()]
+                    if len(clean_parts) == 1 and _norm_chars(clean_parts[0]) == _norm_chars(item["text"]):
+                        llm_keep_whole.add(pid)
+                        continue
                     if (
                         len(clean_parts) == len(item["cuts"]) + 1
                         and all(len(_norm_chars(p)) >= min_side_chars for p in clean_parts)
@@ -582,9 +690,20 @@ def align_cues_to_shots(
 
         for pid, item in enumerate(pending_llm):
             cue = item["cue"]
-            parts = llm_splits.get(pid) or _heuristic_split_text(
-                item["text"], item["ratios"], protected_terms, min_chars=min_side_chars,
-            )
+            if pid in llm_keep_whole:
+                final_cues[item["idx"]] = cue
+                continue
+            if pid in llm_splits:
+                parts = llm_splits[pid]
+            else:
+                txt = item["text"]
+                has_clause_punct = any(ch in _CLAUSE_BREAK_CHARS for ch in txt[:-1])
+                if not has_clause_punct and len(_norm_chars(txt)) < 14:
+                    final_cues[item["idx"]] = cue
+                    continue
+                parts = _heuristic_split_text(
+                    txt, item["ratios"], protected_terms, min_chars=min_side_chars,
+                )
             if len(parts) != len(item["cuts"]) + 1:
                 final_cues[item["idx"]] = cue
                 continue
@@ -620,7 +739,7 @@ def realign_cached_source_cues(
     run_proofread: bool = True,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Upgrade cached speech_cues.json with cross-cue proofreading and shot-cut alignment."""
-    raw_cues = load_speech_cues(work_dir)
+    raw_cues = load_base_speech_cues(work_dir)
     if not raw_cues:
         return [], False
     updated = raw_cues
@@ -632,7 +751,11 @@ def realign_cached_source_cues(
         updated, shots, brand_name=brand_name, spu_name=spu_name, vocabulary=vocabulary, adapter=adapter,
     )
     cuts_sha = _cuts_sha_for_shots(shots)
-    _save_cache(work_dir, aligned, "mediakit-asr", corrected=True, aligned=True, cuts_sha=cuts_sha)
+    _save_cache(
+        work_dir, aligned, "mediakit-asr",
+        corrected=True, aligned=True, cuts_sha=cuts_sha,
+        align_version=ALIGN_VERSION, base_cues=updated,
+    )
     changed = (
         len(aligned) != len(raw_cues)
         or any(
@@ -650,7 +773,7 @@ def apply_visual_fixes_to_cache(
     cues: list[dict[str, Any]],
     visual_fixes: list[dict[str, Any]] | list[tuple[str, str]],
 ) -> list[dict[str, Any]]:
-    """Apply Stage B-1 visual subtitle typo corrections and persist v3 cache."""
+    """Apply Stage B-1 visual subtitle typo corrections and persist v4 cache."""
     pairs: list[tuple[str, str]] = []
     for item in visual_fixes or []:
         if isinstance(item, dict):
@@ -670,6 +793,8 @@ def apply_visual_fixes_to_cache(
     if changed:
         prev_aligned = False
         prev_cuts_sha = ""
+        prev_align_ver = 0
+        prev_base: list[dict[str, Any]] | None = None
         try:
             cache_file = work_dir / "speech_cues.json"
             if cache_file.is_file():
@@ -677,14 +802,32 @@ def apply_visual_fixes_to_cache(
                 if isinstance(meta, dict):
                     prev_aligned = bool(meta.get("aligned"))
                     prev_cuts_sha = str(meta.get("cuts_sha") or "")
+                    prev_align_ver = int(meta.get("align_version") or 0)
+                    if isinstance(meta.get("base_cues"), list):
+                        prev_base = apply_glossary_corrections(meta["base_cues"], extra_fixes=pairs)
         except Exception:
             pass
         _save_cache(
             work_dir, updated, "mediakit-asr",
             corrected=True, aligned=prev_aligned, cuts_sha=prev_cuts_sha,
+            align_version=prev_align_ver, base_cues=prev_base,
         )
         logger.info("已根据画面硬字幕校准口播错别字: pairs=%s", pairs)
     return updated
+
+
+def load_base_speech_cues(work_dir: Path) -> list[dict[str, Any]]:
+    """Return pre-split base cues if stored, otherwise fall back to cues."""
+    path = work_dir / "speech_cues.json"
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("base_cues"), list) and data["base_cues"]:
+            return data["base_cues"]
+    except (OSError, ValueError):
+        pass
+    return load_speech_cues(work_dir)
 
 
 def load_speech_cues(work_dir: Path, *, allow_legacy_empty: bool = True) -> list[dict[str, Any]]:
@@ -726,6 +869,7 @@ def is_aligned_for_shots(work_dir: Path, shots: list[dict[str, Any]]) -> bool:
         return (
             isinstance(data, dict)
             and bool(data.get("aligned"))
+            and int(data.get("align_version") or 0) >= ALIGN_VERSION
             and str(data.get("cuts_sha") or "") == _cuts_sha_for_shots(shots)
         )
     except (OSError, ValueError):
@@ -740,22 +884,24 @@ def _save_cache(
     corrected: bool = True,
     aligned: bool = False,
     cuts_sha: str = "",
+    align_version: int = 0,
+    base_cues: list[dict[str, Any]] | None = None,
 ) -> None:
     cache = work_dir / "speech_cues.json"
     cache.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "version": CACHE_VERSION,
+        "engine": engine,
+        "corrected": corrected,
+        "aligned": aligned,
+        "align_version": int(align_version if align_version else (ALIGN_VERSION if aligned else 0)),
+        "cuts_sha": cuts_sha,
+        "cues": cues,
+    }
+    if base_cues is not None:
+        payload["base_cues"] = base_cues
     cache.write_text(
-        json.dumps(
-            {
-                "version": CACHE_VERSION,
-                "engine": engine,
-                "corrected": corrected,
-                "aligned": aligned,
-                "cuts_sha": cuts_sha,
-                "cues": cues,
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
+        json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 

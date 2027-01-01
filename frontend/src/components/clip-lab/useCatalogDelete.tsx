@@ -28,8 +28,8 @@ export function useCatalogDelete(kind: "sources" | "assets", items: Item[] | und
     if (!await confirm({
       title: item ? "确定删除该" + label + "？" : "确定删除选中的 " + keys.length + " 条" + label + "？",
       message: kind === "sources"
-        ? "保留原料、标注和成片，重新导入同一文件可恢复。"
-        : "删除后不再参与匹配，不影响原片和已有成片。",
+        ? "将同时清理磁盘中的原片视频与分析缓存，删除后不可恢复（需重新上传分析），不影响已生成的成片。"
+        : "删除后不再参与匹配并释放对应缓存；若该原料视频下的素材全部删光，将同步清理底层原视频。不影响原片库和已有成片。",
       tone: "danger",
       confirmText: "删除",
     })) return;

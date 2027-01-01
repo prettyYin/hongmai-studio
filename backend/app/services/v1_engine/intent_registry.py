@@ -176,7 +176,11 @@ def _rewrite_assets_slot_key(db, spu_id: int, old_keys: set[str], target: ClipIn
     revs = db.scalars(
         select(ClipFrameworkRevision)
         .join(ClipSource, ClipSource.id == ClipFrameworkRevision.source_id)
-        .where(ClipSource.spu_id == spu_id)
+        .where(
+            ClipSource.spu_id == spu_id,
+            ClipSource.deleted_at.is_(None),
+            ClipSource.removed_at.is_(None),
+        )
     ).all()
     for rev in revs:
         if not isinstance(rev.payload, dict):
@@ -311,6 +315,7 @@ def find_matching_assets(db, asset: ClipAsset, limit: int = 12) -> dict[str, Any
                 ClipAsset.active.is_(True),
                 ClipAsset.deleted_at.is_(None),
                 ClipSource.deleted_at.is_(None),
+                ClipSource.removed_at.is_(None),
                 ClipSource.destination == "material",
             )
         )
@@ -325,6 +330,7 @@ def find_matching_assets(db, asset: ClipAsset, limit: int = 12) -> dict[str, Any
                 ClipAsset.active.is_(True),
                 ClipAsset.deleted_at.is_(None),
                 ClipSource.deleted_at.is_(None),
+                ClipSource.removed_at.is_(None),
             )
         )
     rows = db.execute(stmt).all()

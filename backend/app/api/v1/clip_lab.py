@@ -22,7 +22,7 @@ from app.api.deps import (
 from app.config import settings
 from app.core.rbac import is_admin_or_super, user_has_permissions
 from app.models import (
-    Brand, BrandSpu, ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload, User, utcnow_naive,
+    Brand, BrandSpu, ClipAsset, ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload, User, utcnow_naive,
 )
 from app.schemas.clip_lab import (
     ClipDelete, ClipReviewRelease,
@@ -32,7 +32,7 @@ from app.schemas.clip_lab import (
     ClipCleanOut, ClipCleanTrial, ClipCleanIn, ClipCleanJob, ClipLineEdit, ClipScriptOut, ClipStatus,
     ClipUploaded, ClipUploadIn, ClipUploadOut,
 )
-from app.services import clip_originals as originals, clip_review_batch, clip_clean
+from app.services import clip_media_cleanup, clip_originals as originals, clip_review_batch, clip_clean
 from app.services.v1_engine import ai_config, mediakit_client, model_adapter, taxonomy as v1_taxonomy
 
 MIN_SECONDS = 3
@@ -142,7 +142,7 @@ def _sources(db: Session, user: User, brand_id: int | None = None):
             ClipRevision.source_id == ClipSource.id, ClipRevision.version == ClipSource.version
         ))
         .where(Brand.is_active.is_(True), BrandSpu.is_active.is_(True),
-               Brand.code != DEMO_BRAND_CODE)
+               Brand.code != DEMO_BRAND_CODE, ClipSource.deleted_at.is_(None))
     )
     return apply_brand_scope(stmt, ClipSource.brand_id, user, brand_id, db)
 
@@ -243,13 +243,36 @@ def remove_sources(payload: ClipDelete, db: DB, user: Importer):
     rows = db.execute(_sources(db, user).where(ClipSource.id.in_(ids), ClipSource.removed_at.is_(None),
                                             ClipSource.destination != "material")).all()
     _check_removal(user, ids, rows)
+    busy_ids = clip_media_cleanup.has_active_processing_for_sources(db, ids)
+    if busy_ids:
+        raise HTTPException(409, "所选原片正在分析或生成成片中，请先取消或等待完成后再删除")
+    sources_to_purge = [row[0] for row in rows]
     changed = db.execute(update(ClipSource).where(ClipSource.id.in_(ids), ClipSource.removed_at.is_(None),
                          ClipSource.deleted_at.is_(None)).values(removed_at=utcnow_naive()))
     if changed.rowcount != len(ids):
         db.rollback()
         raise HTTPException(409, "原片列表已变化，请刷新重试")
+    db.execute(
+        update(ClipJob)
+        .where(ClipJob.source_id.in_(ids), ClipJob.status == "queued")
+        .values(status="cancelled", lease_until=None, progress=0, error=None)
+    )
+    for src in sources_to_purge:
+        has_active_asset = db.scalar(
+            select(ClipAsset.id).where(
+                ClipAsset.source_id == src.id,
+                ClipAsset.active.is_(True),
+                ClipAsset.deleted_at.is_(None),
+            ).limit(1)
+        )
+        if has_active_asset is None:
+            src.work_key = None
     db.commit()
-    return {"deleted": len(ids)}
+    total_bytes_freed = 0
+    for src in sources_to_purge:
+        stats = clip_media_cleanup.purge_source_media(db, src)
+        total_bytes_freed += stats["bytes_freed"]
+    return {"deleted": len(ids), "bytes_freed": total_bytes_freed}
 
 
 @router.get("/sources/{source_id}")
@@ -561,7 +584,8 @@ def _related_groups(db: Session, user: User, source: ClipSource):
         .join(ClipRevision, and_(ClipRevision.source_id == ClipSource.id,
                                 ClipRevision.version == ClipSource.version))
         .join(ClipJob, ClipJob.source_id == ClipSource.id)
-        .where(ClipJob.id.in_(latest), ClipJob.status == "ready", ClipSource.deleted_at.is_(None))
+        .where(ClipJob.id.in_(latest), ClipJob.status == "ready",
+               ClipSource.deleted_at.is_(None), ClipSource.removed_at.is_(None))
         .order_by(ClipSource.id), ClipSource.brand_id, user, source.brand_id, db,
     )
     for other, current, job in db.execute(rows):

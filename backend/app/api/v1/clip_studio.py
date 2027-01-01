@@ -23,7 +23,7 @@ from app.models.clip_studio import ClipSpeechDraft
 from app.models import ClipJob, ClipSource, utcnow_naive
 from app.models.clip_studio import ClipLocks, ClipOutput
 from app.schemas.clip_remix import RemixPlan
-from app.services import clip_engine, clip_library, clip_outputs as outputs, clip_remix as remix
+from app.services import clip_engine, clip_library, clip_media_cleanup, clip_outputs as outputs, clip_remix as remix
 from app.services.clip_candidates import View
 from app.services.clip_combinations import recipe
 from app.services.clip_feedback import display_error
@@ -122,9 +122,14 @@ def _current(db, user, source, data, *, result=None):
         raise HTTPException(403, "开发对照已关闭")
     locks = _locks(db, user, source.id)
     parent = None
-    prior = list(db.scalars(select(ClipOutput.details).where(
-        ClipOutput.user_id == user.id, ClipOutput.source_id == source.id,
-        ClipOutput.reservation.is_not(None))))
+    prior_rows = list(db.execute(
+        select(ClipOutput.user_id, ClipOutput.details).where(
+            ClipOutput.source_id == source.id,
+            ClipOutput.deleted_at.is_(None),
+            ClipOutput.reservation.is_not(None),
+        )
+    ).all())
+    prior = [d for _, d in prior_rows]
     if data.parent:
         parent = _job(db, user, data.parent)
         out = db.get(ClipOutput, parent.id)
@@ -150,8 +155,18 @@ def _current(db, user, source, data, *, result=None):
                 # exact script as well. Never relax deduplication for unrelated pictures.
                 prior = [d for d in prior if d.get("speech", "") == dialogue.signature or
                          (d["pictures"] and data.reuse != "parent")]
-            studio = Studio(inputs, pins, [d["pictures"] for d in prior], data.trial, parent,
-                            opening_unlocked=bool(locks and locks.opening_unlocked), dialogue=dialogue)
+            hist_footage = [d["footage_ms"] for d in prior if d.get("footage_ms")]
+            studio = Studio(
+                inputs,
+                pins,
+                [d["pictures"] for d in prior],
+                data.trial,
+                parent,
+                opening_unlocked=bool(locks and locks.opening_unlocked),
+                dialogue=dialogue,
+                history_footage=hist_footage,
+                max_inter_overlap=None if data.reuse else 0.40,
+            )
             studio.parent = parent
             if data.reuse:
                 fixed = recipe(studio.space.fixed)
@@ -169,6 +184,21 @@ def _current(db, user, source, data, *, result=None):
     return studio, locks.version if locks else 0
 
 
+def _first_non_conflicting(space, levels, preferred=None, *, max_probes_per_level: int = 64):
+    fallback = None
+    for lvl in levels:
+        gen = space.generate(lvl, preferred)
+        for _ in range(max_probes_per_level):
+            picks = next(gen, None)
+            if picks is None:
+                break
+            if fallback is None:
+                fallback = picks
+            if not space.conflicts_history(picks):
+                return picks
+    return fallback
+
+
 def _select(studio, data):
     space = studio.space
     if data.reuse:
@@ -176,11 +206,14 @@ def _select(studio, data):
     if data.prefer is not None and data.selection is None:
         preferred = {k: list(v) for k, v in data.prefer.items()}
         picks = space.resolve(preferred)
-        if picks and not space.taken(picks) and (any(p.row.replacement for p in picks)
+        if picks and not space.conflicts_history(picks) and (any(p.row.replacement for p in picks)
                                                 or studio.dialogue and studio.dialogue.edits):
             return picks
         if space.capacity:
-            return next(space.generate(min(space.capacity, key=lambda x: abs(x-(data.target or 0))), preferred))
+            lvl_order = sorted(space.capacity, key=lambda x: abs(x - (data.target or 0)))
+            chosen = _first_non_conflicting(space, lvl_order, preferred)
+            if chosen is not None:
+                return chosen
     if data.selection is not None:
         wanted = {k: list(v) for k, v in data.selection.items()}
         if data.toggle is not None:
@@ -201,19 +234,24 @@ def _select(studio, data):
             raise HTTPException(409, remix.STALE)
         return picks
     if data.target is None and space.capacity:
-        target = min(space.capacity)
+        ordered = sorted(space.capacity)
         if data.parent:
             base = {**studio.base, **recipe(space.fixed)}
             for p in space.fixed:
                 if not p.row.replacement:
                     base.pop(p.at, None)
             if selected := space.resolve(base):
-                target = min(space.capacity, key=lambda u: abs(u-sum(p.repeat for p in selected)))
-    else:
-        target = data.target
-    if target in space.capacity:
-        return next(space.generate(target, studio.base))
-    if data.target is not None:
+                t = sum(p.repeat for p in selected)
+                ordered = sorted(space.capacity, key=lambda u: abs(u - t))
+        chosen = _first_non_conflicting(space, ordered, studio.base)
+        if chosen is not None:
+            return chosen
+    elif data.target is not None:
+        if data.target in space.capacity or any(x <= data.target for x in space.capacity):
+            allowed = sorted((x for x in space.capacity if x <= data.target), key=lambda x: abs(x - data.target))
+            chosen = _first_non_conflicting(space, allowed, studio.base)
+            if chosen is not None:
+                return chosen
         raise HTTPException(409, "这一档已没有可用组合，请刷新后重选")
     return [group[-1] for group in studio.groups]
 
@@ -367,7 +405,12 @@ def plan_source(source_id: int, data: Request, user: Reader, db: DB, result: int
         tree = studio.tree(view, parent)
         speech = studio.dialogue.decorate(tree) if studio.dialogue and not view else None
     repeat = sum(p.repeat for p in selected)
-    cap = studio.space.capacity
+    cap = (
+        list(studio.space.capacity.items())
+        if data.reuse
+        else studio.space.effective_capacities(first=selected, target=repeat)
+    )
+    taken = studio.space.taken(selected) if data.reuse else studio.space.conflicts_history(selected)
     pending = False
     if not result and not data.parent and not data.trial:
         pending = db.scalar(select(ClipJob.status).filter_by(source_id=source.id, kind="recommend")
@@ -375,9 +418,9 @@ def plan_source(source_id: int, data: Request, user: Reader, db: DB, result: int
     return dict(plan=plan, reuse=data.reuse, speech=speech, version=version, pins=_pins(studio.locks.values()), tree=tree,
                 provisional=getattr(studio.main, "provisional", False), groups_pending=pending,
                 conflict=studio.conflict,
-                capacity=list(cap.items()), repeat=repeat, total=studio.total, scale=studio.scale, limits=studio.limits(),
+                capacity=cap, repeat=repeat, total=studio.total, scale=studio.scale, limits=studio.limits(),
                 estimate=outputs.estimate(source, plan), available=outputs.available(db),
-                taken=studio.space.taken(selected), excess=studio.space.excess,
+                taken=taken, excess=studio.space.excess,
                 pinned=[p.row.start_frame for p in selected if p.pinned and not p.slot],
                 choices=[g[0].row.start_frame for g in studio.groups if len(g) > 1 and not g[0].slot],
                 siblings=[g[0].slot for g in studio.groups if len(g) > 1 and g[0].slot])
@@ -405,22 +448,23 @@ def submit(source_id: int, data: Batch, user: Exporter, db: DB):
         if book.checks and not data.confirm_speech:
             raise HTTPException(409, "请先确认改稿与画面是否相符")
         book.check(plan)
-    if (not plan.replaced and not (book and book.edits)) or version != data.version or plan.token != data.token or space.taken(first):
-        raise HTTPException(409, "方案或固定状态已改变，或组合已使用，请重新匹配")
+    is_taken = space.taken(first) if data.reuse else space.conflicts_history(first)
+    if (not plan.replaced and not (book and book.edits)) or version != data.version or plan.token != data.token or is_taken:
+        raise HTTPException(409, "方案或固定状态已改变，或与历史已生成成片重合超过 40%，请重新匹配")
     target = sum(p.repeat for p in first)
-    low, high = data.interval or (target, target)
-    if not low <= target <= high or low not in space.capacity or high not in space.capacity:
-        raise HTTPException(409, "当前重复度暂无可生成的成片，请重新选择")
-    levels = sorted((x for x in space.capacity if low <= x <= high), key=lambda x: abs(x-target))
-    capacity = sum(space.capacity[x] for x in levels)
-    if data.count > capacity:
-        raise HTTPException(409, f"当前重复度最多可生成 {capacity} 条，请减少数量或确认扩大范围")
+    low, high = data.interval or (min(space.capacity), target)
+    if not low <= target <= high or not any(low <= x <= high for x in space.capacity):
+        raise HTTPException(409, "当前重复度上限暂无可生成的成片，请重新选择")
+    levels = sorted((x for x in space.capacity if low <= x <= high), key=lambda x: abs(x - target))
     room = outputs.available(db) // outputs.estimate(source, plan)
     if room < data.count:
         raise HTTPException(409, f"可用磁盘空间最多支持 {room} 条，请减少数量或清理空间")
     selected = list(space.batch(first, levels, data.count))
     if len(selected) != data.count:
-        raise HTTPException(409, f"当前最多可生成 {len(selected)} 条")
+        raise HTTPException(
+            409,
+            f"当前重复度上限最多可生成 {len(selected)} 条不雷同成片（成片间可替换画面重合 ≤ 40%），请减少数量或调高重复度上限",
+        )
     if book and book.edits:
         if data.trial:
             raise HTTPException(409, "改稿仅支持正式方案")
@@ -557,22 +601,25 @@ def retry(key: int, user: Exporter, db: DB):
 
 @router.post("/outputs/delete")
 def delete(items: Items, user: Exporter, db: DB):
-    files = []
+    targets: list[tuple[int, str | None]] = []
     for key in set(items.ids):
         job, out = _owned(db, user, key)
         if job.status not in ("ready", "failed", "cancelled"):
             raise HTTPException(409, "请先取消生成，或在生成完成后删除")
-        if job.status == "ready":
+        folder: str | None = None
+        if job.status == "ready" and isinstance(job.result, dict) and job.result.get("folder"):
+            folder = job.result["folder"]
             for name in ("movie.mp4", "preview.mp4", "cover.jpg"):
-                path = media_path(job.result["folder"] + "/" + name)
+                path = media_path(folder + "/" + name)
                 if path.parent.parent != media_path(f"Remixes/{job.id}") or path.name != name:
                     raise HTTPException(409, "成片位置异常")
-                files.append(path)
+        targets.append((job.id, folder))
         out.deleted_at, out.reservation = utcnow_naive(), None
     _commit(db)
-    for file in files:
-        file.unlink(missing_ok=True)
-    return dict(deleted=len(set(items.ids)))
+    total_bytes_freed = 0
+    for job_id, folder in targets:
+        total_bytes_freed += clip_media_cleanup.purge_output_media(job_id, folder)["bytes_freed"]
+    return dict(deleted=len(set(items.ids)), bytes_freed=total_bytes_freed)
 
 
 @router.post("/outputs/zip")

@@ -24,6 +24,7 @@ from app.services.v1_engine.contact_sheets import (
 )
 from app.services.v1_engine.model_adapter import BaseMultimodalAdapter, build_adapter
 from app.services.v1_engine.speech_cues import (
+    ALIGN_VERSION,
     _cuts_sha_for_shots,
     _save_cache as _save_speech_cache,
     align_cues_to_shots,
@@ -31,6 +32,7 @@ from app.services.v1_engine.speech_cues import (
     assign_speech_to_shots,
     extract_speech_cues,
     is_aligned_for_shots,
+    load_base_speech_cues,
     load_speech_cues,
 )
 from app.services.v1_engine.taxonomy import (
@@ -98,10 +100,70 @@ def _shots_from_cuts(cuts: list[int], frame_count: int, fps: float, score_map: d
     return shots
 
 
+def _frame_cut_metrics(scores: list[float], frame: int, radius: int = 6) -> dict[str, float | bool]:
+    """Measure local peak-to-neighbor contrast while ignoring 24->30fps duplicate zero frames."""
+    n = len(scores)
+    peak = float(scores[frame]) if 0 <= frame < n else 0.0
+    if not scores:
+        return {
+            "peak": peak,
+            "med_nb": 1.0,
+            "max_nb": 1.0,
+            "peak_to_med": 99.0,
+            "peak_to_max": 99.0,
+            "is_motion_plateau": False,
+            "is_hard_plateau": False,
+        }
+    lo = max(0, frame - radius)
+    hi = min(n, frame + radius + 1)
+    all_nb = [float(scores[i]) for i in range(lo, hi) if i != frame]
+    nz_nb = sorted(x for x in all_nb if x >= 1.0)
+    med_nb = nz_nb[len(nz_nb) // 2] if nz_nb else 1.0
+    max_nb = max(all_nb) if all_nb else 1.0
+    peak_to_med = peak / max(1.0, med_nb)
+    peak_to_max = peak / max(1.0, max_nb)
+    return {
+        "peak": round(peak, 2),
+        "med_nb": round(med_nb, 2),
+        "max_nb": round(max_nb, 2),
+        "peak_to_med": round(peak_to_med, 2),
+        "peak_to_max": round(peak_to_max, 2),
+        "is_motion_plateau": peak_to_med < 2.5,
+        "is_hard_plateau": (peak_to_med < 2.0 and peak_to_max < 1.8),
+    }
+
+
+def _verify_and_snap_missed_cut(
+    raw_frame: int,
+    scores: list[float],
+    frame_count: int,
+    *,
+    radius: int = 24,
+) -> int | None:
+    """Reject hallucinated static-frame missed_cuts and snap real ones to the physical peak."""
+    if not (0 < raw_frame < frame_count):
+        return None
+    if not scores:
+        return raw_frame
+    lo = max(1, raw_frame - radius)
+    hi = min(frame_count - 1, len(scores) - 1, raw_frame + radius)
+    if lo > hi:
+        return None
+    best_frame = max(range(lo, hi + 1), key=lambda i: float(scores[i]))
+    best_score = float(scores[best_frame])
+    metrics = _frame_cut_metrics(scores, best_frame)
+    if best_score >= 12.0 and float(metrics["peak_to_med"]) >= 2.5:
+        return best_frame
+    return None
+
+
 def _build_stage_a_prompt(spec: dict[str, Any]) -> str:
     base_prompt = spec["llm_prompts"]["stage_a_l1_audit"]
     return (
         f"{base_prompt}\n\n"
+        "【连续运镜与转场通用判定红线】\n"
+        "- 同场景/同主体的连续推拉摇移、从手部产品平滑上摇至人物面部、缓慢转头、推进、彩纸/花瓣飘落，**一律严禁切开**，必须过滤为 FP_CAMERA_PAN 或 FP_BURST_CLUSTER。\n"
+        "- 仅当首尾明确换人/换场景（含甩镜/叠化转场）或存在单帧高对比硬切/同机位跳切（peak/med 显著高于邻帧）时才保留切点。\n\n"
         "请严格返回如下 JSON 格式（不要输出任何解释或 markdown 标记）：\n"
         "{\n"
         '  "kept_cuts": [{"frame": 120, "cut_type": "HARD_CUT", "confidence": 0.92, "reason": "切换为手部特写"}],\n'
@@ -134,6 +196,7 @@ def run_stage_a_cuts(
     frame_count = int(info["frame_count"])
     sample_video = resolve_sampling_video(source_path, work_dir, frame_count)
     duration_sec = info["duration_ms"] / 1000.0
+    scores = (info.get("detection") or {}).get("scores") or []
     score_map = {int(c["frame"]): float(c.get("score", 0.0)) for c in candidates}
     ordered = sorted(candidates, key=lambda c: int(c["frame"]))
     sys_prompt = _build_stage_a_prompt(spec)
@@ -146,42 +209,86 @@ def run_stage_a_cuts(
         progress(56)
 
     # Fast-path isolated, unmistakably sharp hard cuts (skip redundant VLM roundtrip).
-    # Keep borderline scores and clustered candidates for VLM visual audit.
-    audit_candidates: list[dict[str, Any]] = []
+    # Never fast-path a motion plateau even if raw score is high.
+    normal_audit: list[dict[str, Any]] = []
+    plateau_audit: list[dict[str, Any]] = []
     frames_sorted = [int(c["frame"]) for c in ordered]
     for idx, c in enumerate(ordered):
         f = int(c["frame"])
         sc = float(c.get("score", 0.0))
+        metrics = _frame_cut_metrics(scores, f)
+        enriched = dict(c)
+        enriched["peak_to_med"] = metrics["peak_to_med"]
+        enriched["peak_to_max"] = metrics["peak_to_max"]
+        enriched["med_nb"] = metrics["med_nb"]
+        enriched["is_motion_plateau"] = metrics["is_motion_plateau"]
+        enriched["is_hard_plateau"] = metrics["is_hard_plateau"]
         prev_gap = (f - frames_sorted[idx - 1]) if idx > 0 else 999
         next_gap = (frames_sorted[idx + 1] - f) if idx + 1 < len(frames_sorted) else 999
-        if sc >= 78.0 and prev_gap >= 8 and next_gap >= 8 and 0 < f < frame_count:
+        if scores and metrics["is_hard_plateau"]:
+            fp_log.append(FilteredCut(
+                frame=f,
+                time_sec=round(f / fps, 3),
+                score=round(sc, 2),
+                rule_id="FP_CAMERA_PAN",
+                reason=f"物理连续运镜/动作平台自动过滤（score={sc:.1f}, med_nb={float(metrics['med_nb']):.1f}, peak/med={float(metrics['peak_to_med']):.2f}x）",
+            ).model_dump())
+            continue
+        if (
+            sc >= 78.0
+            and prev_gap >= 8
+            and next_gap >= 8
+            and 0 < f < frame_count
+            and (not scores or float(metrics["peak_to_med"]) >= 4.0)
+        ):
             kept_meta[f] = {
                 "cut_type": "HARD_CUT",
                 "confidence": 0.95,
                 "reason": "高置信清晰硬切直通",
             }
+        elif enriched["is_motion_plateau"]:
+            plateau_audit.append(enriched)
         else:
-            audit_candidates.append(c)
+            normal_audit.append(enriched)
 
-    if audit_candidates:
+    if normal_audit or plateau_audit:
         logger.info(
-            "Stage A 切点初筛直通 %d 个高置信硬切，仅送审 %d 个灰区/密集候选",
-            len(kept_meta), len(audit_candidates),
+            "Stage A 切点初筛直通 %d 个高置信硬切，送审常规灰区 %d 个 + 连续运镜平台 %d 个",
+            len(kept_meta), len(normal_audit), len(plateau_audit),
         )
 
-    batches = [audit_candidates[i : i + batch_size] for i in range(0, len(audit_candidates), batch_size)] if audit_candidates else []
+    batch_specs: list[tuple[bool, list[dict[str, Any]]]] = []
+    for i in range(0, len(normal_audit), batch_size):
+        batch_specs.append((False, normal_audit[i : i + batch_size]))
+    for i in range(0, len(plateau_audit), max(1, min(batch_size, 14))):
+        batch_specs.append((True, plateau_audit[i : i + max(1, min(batch_size, 14))]))
 
-    def _audit_batch(pair: tuple[int, list[dict[str, Any]]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        bi, batch = pair
-        sheets = build_candidate_sheets(sample_video, info, batch, rows_per_sheet=8, target_w=220, quality=78)
-        cand_lines = [
-            f"- f={int(c['frame'])} (t={int(c['frame']) / fps:.2f}s, score={float(c.get('score', 0.0)):.1f})"
-            for c in batch
-        ]
+    def _audit_batch(pair: tuple[int, tuple[bool, list[dict[str, Any]]]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        bi, (is_wide, batch) = pair
+        sheets = build_candidate_sheets(
+            sample_video, info, batch,
+            rows_per_sheet=8, target_w=180 if is_wide else 220, quality=78, wide_mode=is_wide,
+        )
+        cand_lines = []
+        for c in batch:
+            r_val = float(c.get("peak_to_med", 0.0))
+            line = (
+                f"- f={int(c['frame'])} (t={int(c['frame']) / fps:.2f}s, "
+                f"score={float(c.get('score', 0.0)):.1f}, peak/med={r_val:.2f}x)"
+            )
+            if is_wide or c.get("is_motion_plateau"):
+                line += (
+                    " 【连续运镜/动作平台嫌疑：已拉宽为前后±0.4s共6帧，"
+                    "若首尾仍为同场景/同主体连续运镜（如手部上摇至正脸、推进、缓慢转头、彩纸飘落）"
+                    "必须过滤为 FP_CAMERA_PAN / FP_BURST_CLUSTER；仅当首尾彻底换人或换场景的甩镜/叠化转场才保留】"
+                )
+            cand_lines.append(line)
+        window_desc = "红线左侧为切前±0.4s的3帧，右侧为切后±0.4s的3帧" if is_wide else "红线左侧为切前2帧，右侧为切后2帧"
+        kind_desc = "连续运镜/动作平台复核" if is_wide else "灰区切点"
         user_text = (
             f"视频参数：时长 {duration_sec:.2f}s，帧数 {frame_count}，FPS={fps:.3f}。\n"
-            f"这是第 {bi + 1}/{len(batches)} 批待复核灰区切点（本批 {len(batch)} 个，已直通高分硬切 {len(kept_meta)} 个）。\n"
-            "红线左侧为切前2帧，右侧为切后2帧，请逐一判定保留或过滤（换人/换场景/换角度/跳切均必须保留；仅挥笔抖动/闪白特效/浮层贴纸才过滤）：\n"
+            f"这是第 {bi + 1}/{len(batch_specs)} 批待复核{kind_desc}（本批 {len(batch)} 个，已直通高分硬切 {len(kept_meta)} 个）。\n"
+            f"{window_desc}，请逐一判定保留或过滤（换人/换场景/真实硬切跳切才保留；连续运镜/挥笔抖动/闪白特效/浮层贴纸/彩纸飘落必须过滤）：\n"
             + "\n".join(cand_lines)
         )
         data = client.complete_json(
@@ -213,41 +320,41 @@ def run_stage_a_cuts(
             reasoning_effort="minimal",
         )
 
-    # Run gray-zone candidate batches AND timeline overview pass concurrently
+    # Run candidate batches AND timeline overview pass concurrently
     batch_outputs: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
     tl_data: dict[str, Any] = {}
-    total_tasks = len(batches) + 1
+    total_tasks = len(batch_specs) + 1
     if max_workers <= 1 or total_tasks <= 1:
-        for pair in enumerate(batches):
+        for pair in enumerate(batch_specs):
             try:
                 batch_outputs.append(_audit_batch(pair))
             except Exception as exc:
                 logger.warning("Stage A 批次 %d 失败，高分兜底：%s", pair[0] + 1, exc)
-                batch_outputs.append((pair[1], {"__fallback__": True}))
+                batch_outputs.append((pair[1][1], {"__fallback__": True}))
         try:
             tl_data = _timeline_audit()
         except Exception as exc:
             logger.warning("Stage A 时间轴补漏跳过：%s", exc)
     else:
         with ThreadPoolExecutor(max_workers=min(max_workers, total_tasks)) as pool:
-            batch_futs = [pool.submit(_audit_batch, pair) for pair in enumerate(batches)]
+            batch_futs = [pool.submit(_audit_batch, pair) for pair in enumerate(batch_specs)]
             tl_fut = pool.submit(_timeline_audit)
-            for pair, fut in zip(enumerate(batches), batch_futs):
+            for pair, fut in zip(enumerate(batch_specs), batch_futs):
                 try:
                     batch_outputs.append(fut.result())
                 except Exception as exc:
                     logger.warning("Stage A 批次 %d 失败，高分兜底：%s", pair[0] + 1, exc)
-                    batch_outputs.append((pair[1], {"__fallback__": True}))
+                    batch_outputs.append((pair[1][1], {"__fallback__": True}))
             try:
                 tl_data = tl_fut.result()
             except Exception as exc:
                 logger.warning("Stage A 时间轴补漏跳过：%s", exc)
 
-    if batches:
+    if batch_specs:
         for batch, data in batch_outputs:
             if data.get("__fallback__"):
                 for c in batch:
-                    if float(c.get("score", 0.0)) >= 45:
+                    if float(c.get("score", 0.0)) >= 45 and not c.get("is_motion_plateau"):
                         f = int(c["frame"])
                         kept_meta[f] = {"cut_type": "HARD_CUT", "confidence": 0.65, "reason": "批次调用异常，高分兜底保留"}
                 continue
@@ -277,8 +384,8 @@ def run_stage_a_cuts(
                     if t_sec < 0:
                         continue
                     raw_f = round(t_sec * fps)
-                f = _clamp_frame(raw_f, frame_count)
-                if 0 < f < frame_count and all(abs(f - k) > 8 for k in kept_meta):
+                f = _verify_and_snap_missed_cut(_clamp_frame(raw_f, frame_count), scores, frame_count, radius=24)
+                if f is not None and all(abs(f - k) > 8 for k in kept_meta):
                     kept_meta[f] = {
                         "cut_type": "MISSED_RECOVERED",
                         "confidence": _safe_float(item.get("confidence"), 0.8, lo=0.0, hi=1.0),
@@ -314,8 +421,8 @@ def run_stage_a_cuts(
             if t_sec < 0:
                 continue
             raw_f = round(t_sec * fps)
-        f = _clamp_frame(raw_f, frame_count)
-        if 0 < f < frame_count and all(abs(f - k) > 8 for k in kept_meta):
+        f = _verify_and_snap_missed_cut(_clamp_frame(raw_f, frame_count), scores, frame_count, radius=24)
+        if f is not None and all(abs(f - k) > 8 for k in kept_meta):
             kept_meta[f] = {
                 "cut_type": "MISSED_RECOVERED",
                 "confidence": _safe_float(item.get("confidence"), 0.8, lo=0.0, hi=1.0),
@@ -886,7 +993,12 @@ def _build_stage_b2_prompt(spec: dict[str, Any]) -> str:
         "  • `猎奇反差`（生活情绪、搞怪、猎奇、反差转场等非颜值吸睛空镜）\n\n"
         "【L2 镜头组聚类 3 条硬规则】\n"
         "1. 【换人/换景即断】：只允许把**同一人物**（严格参考每镜 `[Face:Face#X]`）且**同一拍摄场景/机位**的连续动作链（如同一模特的 `涂抹 → 拍开/抹匀 → 展示`，或同一双手的 `开盖 → 取用/展示刷头`）合并为一个 `groups` 项；只要相邻镜头换了不同人物（`Face#A ≠ Face#B`）或切换到不相关场景，**必须断开**成独立的单元（哪怕都在讲同一痛点或都在展示效果）。\n"
-        "2. 【同人同景按完整功能/动作单元切分】：同一人物/同一场景内部，一旦 `sg_function`、`subject_zone` 或 `canonical_intent` 切换即断开为下一组。\n"
+        "2. 【同人同景按完整功能/动作单元切分（跨品类主体边界）】：\n"
+        "   - 「纯产品/道具/容器演示」≠「真人身体部位实操」：凡是产品外观/刷头/质地/假睫毛模/纸卡/调膜碗等非真人皮肤画面（`SG_PRODUCT / ZONE_PRODUCT / ZONE_TEXTURE`），与真人眼睫/面部/唇部/眉部/手背实操（`SG_DEMO`）属于不同拍摄主体，**严禁跨界合组**；反之，同一产品/道具的连续多景别展示（如抽出刷头 → 展示拉丝 → 假睫毛模型刷拭）可归为同组 `SG_PRODUCT / ZONE_PRODUCT`。\n"
+        "   - **反惯性载体判别**：必须逐镜独立观察背景与载体材质——只要画面出现**真人皮肤、真实眼球虹膜、真实唇纹/眉骨**，一律归为真人实操 `SG_DEMO`（及对应身体部位），【严禁】因前一镜是假睫毛模型/纸卡/刷头道具而惯性误标为 `SG_PRODUCT`。\n"
+        "   - **同主体「实操 → 完妆展示」合组闭环**：同一模特或同一局部微距、在同一场景机位下，紧跟在实操演示（`SG_DEMO`）之后的同人/同眼完妆展示（`SG_COMPARE`，如放下手微笑亮相、举小镜子照出同一只眼完妆效果）视为同一完整使用闭环，合并为同一个 `GROUP_ONLY` 镜头组。\n"
+        "   - 同一人物同场景连续正面口播（全为 `LOCKED`）不必因为说话时顺手举起产品或轻触眼部导致 `subject_zone` 细微变化而切碎，可合并为连续口播组。\n"
+        "   - 其余非口型画面在 `sg_function`、`subject_zone` 或 `canonical_intent` 切换时断开为下一组。\n"
         "3. 【替换策略规范】：\n"
         "   - `FW_NARRATION`（后期配音）内**全部开放可替换，严禁标 LOCKED**：单镜标 `FREE`，≥2 镜同人连贯动作组标 `GROUP_ONLY`。\n"
         "   - `FW_ONE_TAKE` / `FW_DRAMA` / `FW_INTERVIEW` 整段标 `LOCKED`。\n"
@@ -904,22 +1016,76 @@ def _build_stage_b2_prompt(spec: dict[str, Any]) -> str:
     )
 
 
-def _repair_framework_spans(raw_fws: list[dict[str, Any]], n_shots: int) -> list[dict[str, Any]]:
-    """Guarantee strictly contiguous, non-overlapping [1..n_shots] framework spans."""
+def _repair_framework_spans(
+    raw_fws: list[dict[str, Any]],
+    n_shots: int,
+    *,
+    speech_by_shot: dict[int, dict[str, Any]] | None = None,
+    face_clusters: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Guarantee strictly contiguous, non-overlapping [1..n_shots] framework spans.
+
+    When raw_fws leaves a numbering gap between prev_fw and curr_fw (e.g. F6:41..41, F7:44..44),
+    assign gap shots based on speaker/face continuity and spoken-vs-silent mode instead of blindly
+    dumping spoken shots into a trailing BGM_ONLY framework.
+    """
     if not raw_fws or n_shots <= 0:
         return []
+    spk_map = speech_by_shot or {}
+    faces = face_clusters or {}
     repaired: list[dict[str, Any]] = []
     cursor = 1
     for fw in raw_fws:
         if not isinstance(fw, dict) or cursor > n_shots:
             continue
         try:
-            st = int(fw.get("start_shot", cursor))
-            ed = int(fw.get("end_shot", st))
+            raw_st = int(fw.get("start_shot", cursor))
+            raw_ed = int(fw.get("end_shot", raw_st))
         except (TypeError, ValueError):
             continue
+
+        if repaired and raw_st > cursor:
+            prev_fw = repaired[-1]
+            p_st, p_ed = int(prev_fw["start_shot"]), int(prev_fw["end_shot"])
+            prev_spks = {str(x) for x in (prev_fw.get("speaker_ids") or []) if str(x) and str(x) != "unknown"}
+            for k in range(p_st, p_ed + 1):
+                for s_id in (spk_map.get(k) or {}).get("speakers") or []:
+                    if s_id and str(s_id) != "unknown":
+                        prev_spks.add(str(s_id))
+            next_spks = {str(x) for x in (fw.get("speaker_ids") or []) if str(x) and str(x) != "unknown"}
+            n_st_clamped = max(1, min(n_shots, raw_st))
+            n_ed_clamped = max(n_st_clamped, min(n_shots, raw_ed))
+            for k in range(n_st_clamped, n_ed_clamped + 1):
+                for s_id in (spk_map.get(k) or {}).get("speakers") or []:
+                    if s_id and str(s_id) != "unknown":
+                        next_spks.add(str(s_id))
+            prev_faces = {faces[k] for k in range(p_st, p_ed + 1) if k in faces}
+            next_faces = {faces[k] for k in range(n_st_clamped, n_ed_clamped + 1) if k in faces}
+            next_vo_at_start = str((spk_map.get(n_st_clamped) or {}).get("vo_text") or "").strip()
+            next_is_silent = (
+                str(fw.get("audio_mode") or "").upper() == "BGM_ONLY"
+                or (str(fw.get("fw_class") or "").upper() == "FW_ONE_TAKE" and not next_vo_at_start)
+            )
+            gap_end = min(n_shots, raw_st - 1)
+            for k in range(cursor, gap_end + 1):
+                k_sp = spk_map.get(k) or {}
+                k_vo = str(k_sp.get("vo_text") or "").strip()
+                k_spks = {str(x) for x in (k_sp.get("speakers") or []) if str(x) and str(x) != "unknown"}
+                k_face = faces.get(k)
+                belongs_to_prev = (
+                    (bool(k_vo) and (next_is_silent or (bool(k_spks & prev_spks) and not bool(k_spks & next_spks))))
+                    or (k_face is not None and k_face in prev_faces and k_face not in next_faces)
+                )
+                if belongs_to_prev:
+                    prev_fw["end_shot"] = k
+                    cursor = k + 1
+                else:
+                    break
+
+        if cursor > n_shots:
+            break
         st = cursor
-        ed = max(st, min(n_shots, ed))
+        ed = max(st, min(n_shots, raw_ed))
         copy_fw = dict(fw)
         copy_fw["start_shot"] = st
         copy_fw["end_shot"] = ed
@@ -1131,6 +1297,49 @@ def _enforce_bgm_and_face_invariants(
         # No mechanical dominant-face-ratio downgrade: FW_RECOMMEND allows heavy B-roll splicing
         # around a real on-camera anchor speaker or roster voiceprint hit.
         out.append(fw)
+
+    # Guard: a trailing/subsequent BGM_ONLY or FW_ONE_TAKE must never swallow leading spoken shots
+    # that belong to the immediately preceding spoken framework (same speaker or face).
+    for i in range(1, len(out)):
+        prev_fw = out[i - 1]
+        fw = out[i]
+        prev_cls = str(prev_fw.get("fw_class") or "").upper()
+        cls = str(fw.get("fw_class") or "").upper()
+        amode = str(fw.get("audio_mode") or "").upper()
+        st_s, ed_s = int(fw["start_shot"]), int(fw["end_shot"])
+        if prev_cls not in ("FW_PROMO", "FW_RECOMMEND", "FW_NARRATION"):
+            continue
+        if not (cls == "FW_ONE_TAKE" or amode == "BGM_ONLY") or ed_s <= st_s:
+            continue
+        p_st, p_ed = int(prev_fw["start_shot"]), int(prev_fw["end_shot"])
+        prev_spks = {str(x) for x in (prev_fw.get("speaker_ids") or []) if str(x) and str(x) != "unknown"}
+        for k in range(p_st, p_ed + 1):
+            for s_id in (speech_by_shot.get(k) or {}).get("speakers") or []:
+                if s_id and str(s_id) != "unknown":
+                    prev_spks.add(str(s_id))
+        prev_faces = {face_clusters[k] for k in range(p_st, p_ed + 1) if k in face_clusters}
+
+        while st_s < ed_s:
+            k_sp = speech_by_shot.get(st_s) or {}
+            k_vo = str(k_sp.get("vo_text") or "").strip()
+            k_chars = len(re.sub(r"\W+", "", k_vo))
+            k_spks = {str(x) for x in (k_sp.get("speakers") or []) if str(x) and str(x) != "unknown"}
+            k_face = face_clusters.get(st_s)
+            shares_prev = bool(k_spks & prev_spks) or (k_face is not None and k_face in prev_faces)
+            rem_has_silent = any(
+                not str((speech_by_shot.get(m) or {}).get("vo_text") or "").strip()
+                for m in range(st_s + 1, ed_s + 1)
+            )
+            if k_chars >= 4 and shares_prev and rem_has_silent:
+                prev_fw["end_shot"] = st_s
+                if k_spks:
+                    prev_spks.update(k_spks)
+                if k_face is not None:
+                    prev_faces.add(k_face)
+                st_s += 1
+                fw["start_shot"] = st_s
+            else:
+                break
     return out
 
 
@@ -1142,22 +1351,27 @@ def _split_opening_or_ending_one_take(
     *,
     min_sec: float = 8.0,
 ) -> list[dict[str, Any]]:
-    """Split distinct leading or trailing single shots >= min_sec (default 8.0s) out of FW_NARRATION as FW_ONE_TAKE."""
+    """Split distinct leading/trailing single shots >= min_sec (default 8.0s) out as FW_ONE_TAKE.
+
+    - FW_NARRATION: checks both leading and trailing standalone long shots.
+    - FW_RECOMMEND: checks trailing standalone long shot only, requiring a distinct face
+      AND predominantly BGM/silent audio (allowing <=1.5s / <=15% / <=8-char L-Cut tail bleed).
+    """
     shot_map = {int(s["index"]): s for s in shots_input}
     out: list[dict[str, Any]] = []
     for raw_fw in fws:
         fw = dict(raw_fw)
         cls = str(fw.get("fw_class") or "").upper()
         st_s, ed_s = int(fw["start_shot"]), int(fw["end_shot"])
-        if cls != "FW_NARRATION" or ed_s - st_s < 1:
+        if cls not in ("FW_NARRATION", "FW_RECOMMEND") or ed_s - st_s < 1:
             out.append(fw)
             continue
 
         leading_ot: dict[str, Any] | None = None
         trailing_ot: dict[str, Any] | None = None
 
-        # Leading shot check
-        if ed_s - st_s >= 1 and st_s in shot_map:
+        # Leading shot check (FW_NARRATION only)
+        if cls == "FW_NARRATION" and ed_s - st_s >= 1 and st_s in shot_map:
             first_dur = max(0.0, float(shot_map[st_s]["end_sec"]) - float(shot_map[st_s]["start_sec"]))
             if first_dur >= min_sec:
                 f_first = face_clusters.get(st_s)
@@ -1193,28 +1407,51 @@ def _split_opening_or_ending_one_take(
                     st_s += 1
                     fw["start_shot"] = st_s
 
-        # Trailing shot check
+        # Trailing shot check (FW_NARRATION and FW_RECOMMEND)
         if ed_s - st_s >= 1 and ed_s in shot_map:
-            last_dur = max(0.0, float(shot_map[ed_s]["end_sec"]) - float(shot_map[ed_s]["start_sec"]))
+            s_end = shot_map[ed_s]
+            end_st_sec = float(s_end["start_sec"])
+            end_ed_sec = float(s_end["end_sec"])
+            last_dur = max(0.0, end_ed_sec - end_st_sec)
             if last_dur >= min_sec:
                 f_last = face_clusters.get(ed_s)
                 prev_faces = {face_clusters[k] for k in range(st_s, ed_s) if k in face_clusters}
-                vo = str((speech_by_shot.get(ed_s) or {}).get("vo_text") or "").strip()
-                distinct = (f_last is not None and f_last not in prev_faces) or (
-                    not vo and (f_last is None or f_last not in prev_faces)
+                sp_entry = speech_by_shot.get(ed_s) or {}
+                vo = str(sp_entry.get("vo_text") or "").strip()
+                vo_chars = len(re.sub(r"\W+", "", vo))
+                cues_in_shot = sp_entry.get("cues") or []
+                speech_dur = sum(
+                    max(0.0, min(end_ed_sec, float(c.get("end_sec") or 0.0)) - max(end_st_sec, float(c.get("start_sec") or 0.0)))
+                    for c in cues_in_shot
                 )
+                predominantly_silent = (vo_chars == 0) or (
+                    speech_dur <= 1.5 and (speech_dur / max(0.1, last_dur)) <= 0.15 and vo_chars <= 8
+                )
+                if cls == "FW_RECOMMEND":
+                    distinct = (f_last is None or f_last not in prev_faces) and predominantly_silent
+                    ot_audio = "BGM_ONLY"
+                    ot_persona = "通用主体"
+                    ot_role = "GENERIC"
+                    ot_spks: list[str] = []
+                else:
+                    distinct = (f_last is not None and f_last not in prev_faces) or (
+                        not vo and (f_last is None or f_last not in prev_faces)
+                    )
+                    ot_audio = "LIVE_SPEECH" if vo else "BGM_ONLY"
+                    ot_persona = str(fw.get("persona") or "通用主体") if str(fw.get("persona") or "") != "通用旁白" else "通用主体"
+                    ot_role = "GENERIC" if str(fw.get("persona_role") or "") in ("", "GENERIC") else fw.get("persona_role")
+                    ot_spks = list(sp_entry.get("speakers") or [])
                 if distinct:
-                    spks = list((speech_by_shot.get(ed_s) or {}).get("speakers") or [])
                     trailing_ot = {
                         "start_shot": ed_s,
                         "end_shot": ed_s,
                         "fw_class": "FW_ONE_TAKE",
                         "fw_subform": "HOOK_TAKE",
                         "title": "单镜收尾一镜到底",
-                        "persona": str(fw.get("persona") or "通用主体") if str(fw.get("persona") or "") != "通用旁白" else "通用主体",
-                        "persona_role": "GENERIC" if str(fw.get("persona_role") or "") in ("", "GENERIC") else fw.get("persona_role"),
-                        "audio_mode": "LIVE_SPEECH" if vo else "BGM_ONLY",
-                        "speaker_ids": spks,
+                        "persona": ot_persona,
+                        "persona_role": ot_role,
+                        "audio_mode": ot_audio,
+                        "speaker_ids": ot_spks,
                         "visual_pack": fw.get("visual_pack") or "",
                         "has_festival_timing": bool(fw.get("has_festival_timing")),
                         "festival_tag": str(fw.get("festival_tag") or ""),
@@ -1293,20 +1530,31 @@ def _enforce_l2_group_boundaries(
             prev_face_direct = face_clusters.get(prev_ix)
 
             face_changed = cur_face is not None and last_face is not None and cur_face != last_face
+            prev_sg = str(prev_sd.get("sg_function") or "").upper()
+            cur_sg = str(cur_sd.get("sg_function") or "").upper()
             diff_func_or_zone = (
                 bool(prev_sd.get("subject_zone")) and bool(cur_sd.get("subject_zone"))
                 and str(prev_sd.get("subject_zone")) != str(cur_sd.get("subject_zone"))
             ) or (
-                bool(prev_sd.get("sg_function")) and bool(cur_sd.get("sg_function"))
-                and str(prev_sd.get("sg_function")) != str(cur_sd.get("sg_function"))
+                bool(prev_sg) and bool(cur_sg) and prev_sg != cur_sg
+            )
+            product_demo_boundary = {prev_sg, cur_sg} == {"SG_PRODUCT", "SG_DEMO"}
+            cur_score = float(shot_map[ix].get("scene_score") or 0.0)
+            face_to_macro_cut = (
+                (cur_face != prev_face_direct)
+                and (cur_face is None or prev_face_direct is None)
+                and cur_score >= 45.0
+            )
+            face_mismatch_or_one_missing = (
+                (cur_face != prev_face_direct)
+                or (cur_face is None and prev_face_direct is None and diff_func_or_zone)
             )
             isolated_long = (
                 (prev_dur >= long_shot_sec or cur_dur >= long_shot_sec)
-                and (cur_face != prev_face_direct or cur_face is None or prev_face_direct is None)
-                and diff_func_or_zone
+                and face_mismatch_or_one_missing
             )
 
-            if face_changed or isolated_long:
+            if face_changed or product_demo_boundary or face_to_macro_cut or isolated_long:
                 chunks.append(cur)
                 cur = [ix]
                 last_face = cur_face
@@ -1361,6 +1609,87 @@ def _enforce_l2_group_boundaries(
                 if sd is not None and str(sd.get("replace_policy") or "").upper() == "GROUP_ONLY":
                     sd["replace_policy"] = "FREE"
             out.append(ng)
+
+    # Merge adjacent same-face LOCKED speech groups in FW_RECOMMEND / FW_PROMO
+    if fw_cls in ("FW_RECOMMEND", "FW_PROMO") and len(out) >= 2:
+        merged_out: list[dict[str, Any]] = [out[0]]
+        for ng in out[1:]:
+            prev_g = merged_out[-1]
+            prev_ixs = prev_g.get("shot_indices") or []
+            cur_ixs = ng.get("shot_indices") or []
+            prev_pol = str(prev_g.get("replace_policy") or "").upper()
+            cur_pol = str(ng.get("replace_policy") or "").upper()
+            contiguous = bool(prev_ixs) and bool(cur_ixs) and (prev_ixs[-1] + 1 == cur_ixs[0])
+            last_face_prev = next((face_clusters[i] for i in reversed(prev_ixs) if i in face_clusters), None)
+            first_face_cur = next((face_clusters[i] for i in cur_ixs if i in face_clusters), None)
+            same_face = last_face_prev is not None and last_face_prev == first_face_cur
+            if prev_pol == "LOCKED" and cur_pol == "LOCKED" and contiguous and same_face:
+                combined_ixs = [*prev_ixs, *cur_ixs]
+                prev_g["shot_indices"] = combined_ixs
+                tags: list[str] = list(prev_g.get("action_tags") or [])
+                for t in ng.get("action_tags") or []:
+                    ts = str(t).strip()
+                    if ts and ts not in tags:
+                        tags.append(ts)
+                if tags:
+                    prev_g["action_tags"] = tags[:6]
+                prev_g["cluster_reason"] = "同一人物连续正面口播（LOCKED）合并"
+            else:
+                merged_out.append(ng)
+        out = merged_out
+
+    # Merge contiguous same-subject SG_DEMO -> SG_COMPARE into a single GROUP_ONLY closure
+    if not force_locked and len(out) >= 2:
+        demo_merged: list[dict[str, Any]] = [out[0]]
+        for ng in out[1:]:
+            prev_g = demo_merged[-1]
+            prev_ixs = prev_g.get("shot_indices") or []
+            cur_ixs = ng.get("shot_indices") or []
+            prev_sg = str(prev_g.get("sg_function") or "").upper()
+            cur_sg = str(ng.get("sg_function") or "").upper()
+            prev_pol = str(prev_g.get("replace_policy") or "").upper()
+            cur_pol = str(ng.get("replace_policy") or "").upper()
+            contiguous = bool(prev_ixs) and bool(cur_ixs) and (prev_ixs[-1] + 1 == cur_ixs[0])
+            last_face_prev = next((face_clusters[i] for i in reversed(prev_ixs) if i in face_clusters), None)
+            first_face_cur = next((face_clusters[i] for i in cur_ixs if i in face_clusters), None)
+            prev_zone = str(prev_g.get("subject_zone") or "").upper()
+            cur_zone = str(ng.get("subject_zone") or "").upper()
+            cut_score = float(shot_map[cur_ixs[0]].get("scene_score") or 0.0) if cur_ixs else 999.0
+            same_face_closure = last_face_prev is not None and last_face_prev == first_face_cur
+            same_macro_closure = (
+                last_face_prev is None
+                and first_face_cur is None
+                and bool(prev_zone)
+                and prev_zone == cur_zone
+                and cut_score < 65.0
+            )
+            if (
+                prev_sg == "SG_DEMO"
+                and cur_sg == "SG_COMPARE"
+                and prev_pol != "LOCKED"
+                and cur_pol != "LOCKED"
+                and contiguous
+                and (same_face_closure or same_macro_closure)
+            ):
+                combined_ixs = [*prev_ixs, *cur_ixs]
+                prev_g["shot_indices"] = combined_ixs
+                prev_g["replace_policy"] = "GROUP_ONLY"
+                for si in combined_ixs:
+                    sd = shot_details_by_ix.get(si)
+                    if sd is not None and str(sd.get("replace_policy") or "").upper() != "LOCKED":
+                        sd["replace_policy"] = "GROUP_ONLY"
+                tags = list(prev_g.get("action_tags") or [])
+                for t in ng.get("action_tags") or []:
+                    ts = str(t).strip()
+                    if ts and ts not in tags:
+                        tags.append(ts)
+                if tags:
+                    prev_g["action_tags"] = tags[:6]
+                prev_g["cluster_reason"] = "同人/同部位实操衔接完妆展示闭环合并"
+            else:
+                demo_merged.append(ng)
+        out = demo_merged
+
     return out
 
 
@@ -1373,7 +1702,7 @@ def _apply_roster_authority(
     speech_by_shot: dict[int, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Enforce brand persona roster voiceprint priority + face/name identity binding."""
-    protected_classes = {"FW_ONE_TAKE", "FW_DRAMA", "FW_INTERVIEW"}
+    protected_classes = {"FW_ONE_TAKE", "FW_DRAMA", "FW_INTERVIEW", "FW_PROMO"}
     voice_hits = speaker_voice_hits or {}
     spk_map = speech_by_shot or {}
     out: list[dict[str, Any]] = []
@@ -1515,8 +1844,9 @@ def run_stage_b_structure(
                 brand_name=brand_name, spu_name=spu_name, vocabulary=roster_vocab, adapter=client,
             )
     if speech_cues and n_shots >= 2 and not is_aligned_for_shots(work_dir, shots_input):
+        base_cues = load_base_speech_cues(work_dir) or preloaded_speech_cues or speech_cues
         speech_cues = align_cues_to_shots(
-            speech_cues,
+            base_cues,
             shots_input,
             brand_name=brand_name,
             spu_name=spu_name,
@@ -1530,6 +1860,8 @@ def run_stage_b_structure(
             corrected=True,
             aligned=True,
             cuts_sha=_cuts_sha_for_shots(shots_input),
+            align_version=ALIGN_VERSION,
+            base_cues=base_cues,
         )
     speech_by_shot = assign_speech_to_shots(shots_input, speech_cues)
     turns = _build_speaker_turns(speech_cues)
@@ -1645,7 +1977,12 @@ def run_stage_b_structure(
     if visual_fixes and speech_cues:
         speech_cues = apply_visual_fixes_to_cache(work_dir, speech_cues, visual_fixes)
         speech_by_shot = assign_speech_to_shots(shots_input, speech_cues)
-    repaired_fws = _repair_framework_spans(b1_raw.get("frameworks") or [], n_shots)
+    repaired_fws = _repair_framework_spans(
+        b1_raw.get("frameworks") or [],
+        n_shots,
+        speech_by_shot=speech_by_shot,
+        face_clusters=face_clusters,
+    )
     repaired_fws = _merge_short_silent_gaps(repaired_fws, shots_input, speech_by_shot, max_gap_sec=2.0)
     repaired_fws = _merge_short_intro_bridges(repaired_fws, shots_input, face_clusters, max_sec=5.0)
     repaired_fws = _merge_same_face_silent_outro(repaired_fws, shots_input, speech_by_shot, face_clusters)

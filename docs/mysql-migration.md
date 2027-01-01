@@ -7,17 +7,17 @@
 ## 一、迁移前准备
 
 1. **安装 MySQL 8.0 / 8.4 LTS**（字符集统一使用 `utf8mb4`、`utf8mb4_unicode_ci`）。
-2. **创建空数据库与专属账号**（以库名 `kuaishou_ops`、用户 `kuaishou` 为例）：
+2. **创建空数据库与专属账号**（以库名 `hongmai_studio`、用户 `hongmai` 为例）：
 
 ```sql
-CREATE DATABASE IF NOT EXISTS `kuaishou_ops`
+CREATE DATABASE IF NOT EXISTS `hongmai_studio`
   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-CREATE USER IF NOT EXISTS 'kuaishou'@'127.0.0.1' IDENTIFIED BY '<强密码>';
-CREATE USER IF NOT EXISTS 'kuaishou'@'localhost' IDENTIFIED BY '<强密码>';
+CREATE USER IF NOT EXISTS 'hongmai'@'127.0.0.1' IDENTIFIED BY '<强密码>';
+CREATE USER IF NOT EXISTS 'hongmai'@'localhost' IDENTIFIED BY '<强密码>';
 
-GRANT ALL PRIVILEGES ON `kuaishou_ops`.* TO 'kuaishou'@'127.0.0.1';
-GRANT ALL PRIVILEGES ON `kuaishou_ops`.* TO 'kuaishou'@'localhost';
+GRANT ALL PRIVILEGES ON `hongmai_studio`.* TO 'hongmai'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON `hongmai_studio`.* TO 'hongmai'@'localhost';
 FLUSH PRIVILEGES;
 ```
 
@@ -25,12 +25,12 @@ FLUSH PRIVILEGES;
 
 ---
 
-## 二、线上环境无损切换步骤（以 Windows 服务器 `E:\Server` 为例）
+## 二、线上环境无损切换步骤（以 Windows 服务器 `E:\Server\hongmai-studio` 为例）
 
 ### 1. 停止现有服务（防止迁移期间写入新数据）
 
 ```powershell
-cd E:\Server
+cd E:\Server\hongmai-studio
 .\deploy\windows\stop-all.ps1
 ```
 
@@ -38,21 +38,21 @@ cd E:\Server
 
 ```powershell
 $ts = Get-Date -Format "yyyyMMdd_HHmmss"
-Copy-Item "E:\Server\backend\data\app.db" "E:\Server\backend\data\app.db.bak.$ts"
+Copy-Item "E:\Server\hongmai-studio\backend\data\app.db" "E:\Server\hongmai-studio\backend\data\app.db.bak.$ts"
 ```
 
 ### 3. 拉取最新代码并执行一键无损迁移与强校验
 
 ```powershell
-cd E:\Server
+cd E:\Server\hongmai-studio
 git pull origin main
 
-cd E:\Server\backend
+cd E:\Server\hongmai-studio\backend
 uv sync --python 3.12
 
 uv run --python 3.12 python scripts/migrate_sqlite_to_mysql.py `
   --sqlite-path data/app.db `
-  --mysql-url "mysql+pymysql://kuaishou:<强密码>@127.0.0.1:3306/kuaishou_ops?charset=utf8mb4" `
+  --mysql-url "mysql+pymysql://hongmai:<强密码>@127.0.0.1:3306/hongmai_studio?charset=utf8mb4" `
   --truncate-target
 ```
 
@@ -66,17 +66,17 @@ uv run --python 3.12 python scripts/migrate_sqlite_to_mysql.py `
 
 ### 4. 修改 `.env` 的 `DATABASE_URL` 并重启服务
 
-编辑 `E:\Server\.env`，保留原有 `FERNET_KEY`、`JWT_SECRET_KEY` 等配置不变，仅注释原 SQLite 连接并写入 MySQL 连接：
+编辑 `E:\Server\hongmai-studio\.env`，保留原有 `FERNET_KEY`、`JWT_SECRET_KEY` 等配置不变，仅注释原 SQLite 连接并写入 MySQL 连接：
 
 ```env
 # DATABASE_URL=sqlite:///./data/app.db
-DATABASE_URL=mysql+pymysql://kuaishou:<强密码>@127.0.0.1:3306/kuaishou_ops?charset=utf8mb4
+DATABASE_URL=mysql+pymysql://hongmai:<强密码>@127.0.0.1:3306/hongmai_studio?charset=utf8mb4
 ```
 
 重启服务并验证健康检查：
 
 ```powershell
-cd E:\Server
+cd E:\Server\hongmai-studio
 .\deploy\windows\restart-all.ps1
 
 Invoke-RestMethod http://127.0.0.1:8000/api/v1/health
@@ -86,7 +86,38 @@ Invoke-RestMethod http://127.0.0.1:8000/api/v1/health
 
 ---
 
-## 三、秒级回滚方案
+## 三、本机 15174 开发库（`clip-lab`）独立迁移步骤
+
+本机 `15174` 开发环境与线上 `5173` 共用同一台 MySQL 8 实例时，**务必使用独立库名**（例如 `hongmai_studio_dev`）和专属账号，严禁指向线上业务库。
+
+```sql
+CREATE DATABASE IF NOT EXISTS `hongmai_studio_dev`
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'hongmai_dev'@'127.0.0.1' IDENTIFIED BY '<开发库密码>';
+GRANT ALL PRIVILEGES ON `hongmai_studio_dev`.* TO 'hongmai_dev'@'127.0.0.1';
+FLUSH PRIVILEGES;
+```
+
+将连接串写入已加入 `.gitignore` 的 `backend/data/clip-lab/mysql.txt`（单行纯文本，不含引号）：
+
+```text
+mysql+pymysql://hongmai_dev:<开发库密码>@127.0.0.1:3306/hongmai_studio_dev?charset=utf8mb4
+```
+
+停止 `15174` 并备份 `backend/data/clip-lab/app.db` 后，执行无损迁移（使用 `--secrets-file` 自动读取原 `FERNET_KEY` 校验密文）：
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe scripts\migrate_sqlite_to_mysql.py `
+  --sqlite-path data\clip-lab\app.db `
+  --mysql-url (Get-Content data\clip-lab\mysql.txt -Raw).Trim() `
+  --secrets-file data\clip-lab\secrets.json `
+  --truncate-target
+```
+
+---
+
+## 四、秒级回滚方案
 
 原 `backend/data/app.db` 在迁移过程中始终只读且已完整备份。如切换后发现任何异常需要回退：
 1. 将 `.env` 中的 `DATABASE_URL` 改回 `sqlite:///./data/app.db`；

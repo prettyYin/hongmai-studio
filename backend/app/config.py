@@ -115,7 +115,7 @@ class Settings(BaseSettings):
     APP_ENV: Literal["development", "staging", "production"] = "development"
     DEBUG: bool = False
 
-    DATABASE_URL: str = f"sqlite:///{(BACKEND_DIR / 'data' / 'app.db').as_posix()}"
+    DATABASE_URL: str = "mysql+pymysql://hongmai:change_me_db_password@127.0.0.1:3306/hongmai_studio?charset=utf8mb4"
     UPLOAD_DIR: str = str(BACKEND_DIR / "uploads")
     CLIP_MEDIA_ROOT: str = str(BACKEND_DIR / "data" / "clip-media")
     CLIP_LAB_DEV: bool = False
@@ -145,6 +145,10 @@ class Settings(BaseSettings):
     def model_post_init(self, __context: object) -> None:
         if self.APP_ENV != "development":
             self.CLIP_LAB_DEV = False
+            if self.DATABASE_URL.startswith("sqlite"):
+                raise ValueError(
+                    "生产/预发环境必须使用 MySQL 8（请配置 mysql+pymysql://... 格式的 DATABASE_URL）"
+                )
         fernet_key, jwt_secret = _ensure_persistent_secrets(
             app_env=self.APP_ENV,
             current_fernet=self.FERNET_KEY,

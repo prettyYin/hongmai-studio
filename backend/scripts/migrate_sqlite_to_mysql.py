@@ -17,8 +17,6 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.core.crypto import decrypt_str  # noqa: E402
-
 SKIP_TABLES = {"alembic_version", "sqlite_sequence"}
 
 
@@ -76,17 +74,41 @@ def migrate_sqlite_to_mysql(
     truncate_target: bool = False,
     skip_alembic: bool = False,
     batch_size: int = 500,
+    fernet_key: str | None = None,
+    secrets_file: Path | None = None,
 ) -> None:
     if not sqlite_path.exists():
         raise FileNotFoundError(f"SQLite file not found: {sqlite_path}")
     if not mysql_url.startswith("mysql"):
         raise ValueError(f"Target URL must be a MySQL URL, got: {mysql_url}")
 
+    if secrets_file is not None:
+        if not secrets_file.is_file():
+            raise FileNotFoundError(f"Secrets file not found: {secrets_file}")
+        keys = json.loads(secrets_file.read_text(encoding="utf-8"))
+        if keys.get("fernet") and not fernet_key:
+            fernet_key = str(keys["fernet"])
+        if keys.get("jwt") and not os.environ.get("JWT_SECRET_KEY"):
+            os.environ["JWT_SECRET_KEY"] = str(keys["jwt"])
+    if fernet_key:
+        os.environ["FERNET_KEY"] = fernet_key
+    os.environ["DATABASE_URL"] = mysql_url
+
     if not skip_alembic and not dry_run:
         _run_alembic_upgrade(mysql_url)
 
     src_engine = create_engine(f"sqlite:///{sqlite_path.resolve()}", future=True)
     dst_engine = create_engine(mysql_url, pool_pre_ping=True, future=True)
+
+    if not dry_run:
+        from app.main import _ensure_clip_persona_voice_column, _ensure_multi_platform_schema
+        from app.models import Base
+
+        Base.metadata.create_all(bind=dst_engine)
+        _ensure_clip_persona_voice_column(dst_engine)
+        _ensure_multi_platform_schema(dst_engine)
+
+    from app.core.crypto import decrypt_str
 
     src_meta = MetaData()
     src_meta.reflect(bind=src_engine)
@@ -252,7 +274,18 @@ def main() -> None:
         help="Skip running alembic upgrade head before copying data",
     )
     parser.add_argument("--batch-size", type=int, default=500, help="Insert batch size")
+    parser.add_argument("--fernet-key", default="", help="Override FERNET_KEY for decryption verification")
+    parser.add_argument(
+        "--secrets-file",
+        default="",
+        help="Path to clip-lab secrets.json to load FERNET_KEY / JWT_SECRET_KEY",
+    )
     args = parser.parse_args()
+
+    secrets_path: Path | None = None
+    if args.secrets_file:
+        sp = Path(args.secrets_file)
+        secrets_path = sp if sp.is_absolute() else (BACKEND_ROOT / sp)
 
     migrate_sqlite_to_mysql(
         sqlite_path=(BACKEND_ROOT / args.sqlite_path)
@@ -263,6 +296,8 @@ def main() -> None:
         truncate_target=args.truncate_target,
         skip_alembic=args.skip_alembic,
         batch_size=args.batch_size,
+        fernet_key=args.fernet_key or None,
+        secrets_file=secrets_path,
     )
 
 

@@ -91,6 +91,7 @@ class LibraryImportItem(BaseModel):
     creator_name: str = ""
     created_at: datetime | None = None
     can_cancel: bool = False
+    can_delete: bool = False
 
 
 class LibraryImportPage(BaseModel):

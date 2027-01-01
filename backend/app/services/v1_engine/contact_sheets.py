@@ -104,8 +104,14 @@ def build_candidate_sheets(
     rows_per_sheet: int = 8,
     target_w: int = 220,
     quality: int = 78,
+    wide_mode: bool | None = None,
 ) -> list[tuple[str, bytes]]:
-    """Build crisp before/after comparison sheets for ALL provided cut candidates."""
+    """Build crisp before/after comparison sheets for ALL provided cut candidates.
+
+    Normal candidates use a tight 4-frame strip [f-2, f-1 | f, f+1].
+    Motion-plateau candidates (`is_motion_plateau=True`) use a wide ±0.4s 6-frame strip
+    so VLM can distinguish continuous camera pan/tilt from genuine scene changes.
+    """
     if not candidates:
         return []
     frame_count = int(info["frame_count"])
@@ -116,45 +122,79 @@ def build_candidate_sheets(
     else:
         selected = sorted(candidates, key=lambda c: int(c["frame"]))
 
-    indices: list[int] = []
-    for c in selected:
+    step_far = max(6, round(fps * 0.4))
+    step_mid = max(3, round(fps * 0.2))
+    step_near = 2
+
+    def _pts_for(c: dict, is_wide: bool) -> list[int]:
         f = int(c["frame"])
-        indices.extend([max(0, f - 2), max(0, f - 1), min(frame_count - 1, f), min(frame_count - 1, f + 1)])
-    frame_map = _read_frames_map(source_path, indices, target_w=target_w)
-    if not frame_map:
-        return []
+        if is_wide:
+            return [
+                max(0, f - step_far),
+                max(0, f - step_mid),
+                max(0, f - step_near),
+                min(frame_count - 1, f),
+                min(frame_count - 1, f + step_mid),
+                min(frame_count - 1, f + step_far),
+            ]
+        return [max(0, f - 2), max(0, f - 1), min(frame_count - 1, f), min(frame_count - 1, f + 1)]
 
-    sample_tile = next(iter(frame_map.values()))
-    th, tw = sample_tile.shape[:2]
+    if wide_mode is None:
+        normal_group = [c for c in selected if not c.get("is_motion_plateau")]
+        wide_group = [c for c in selected if c.get("is_motion_plateau")]
+        groups = [(False, normal_group, target_w), (True, wide_group, min(target_w, 180))]
+    else:
+        groups = [(bool(wide_mode), selected, min(target_w, 180) if wide_mode else target_w)]
+
     sheets: list[tuple[str, bytes]] = []
+    for is_wide, grp, tile_w in groups:
+        if not grp:
+            continue
+        indices: list[int] = []
+        for c in grp:
+            indices.extend(_pts_for(c, is_wide))
+        frame_map = _read_frames_map(source_path, indices, target_w=tile_w)
+        if not frame_map:
+            continue
+        sample_tile = next(iter(frame_map.values()))
+        th, _tw = sample_tile.shape[:2]
+        split_at = 3 if is_wide else 2
 
-    for start in range(0, len(selected), rows_per_sheet):
-        chunk = selected[start : start + rows_per_sheet]
-        row_imgs: list[np.ndarray] = []
-        for c in chunk:
-            f = int(c["frame"])
-            t = f / fps
-            score = float(c.get("score", 0.0))
-            pts = [max(0, f - 2), max(0, f - 1), min(frame_count - 1, f), min(frame_count - 1, f + 1)]
-            tiles = []
-            for j, idx in enumerate(pts):
-                raw = frame_map.get(idx)
-                if raw is None:
-                    raw = np.zeros((th, tw, 3), dtype=np.uint8)
-                if j < 2:
-                    label = f"f{idx} (before)"
-                    accent = (45, 55, 72)
-                else:
-                    label = f"f{idx} ({t:.2f}s s={score:.0f})"
-                    accent = (30, 64, 175)
-                tiles.append(_label_tile(raw, label, accent=accent))
-            left = np.hstack(tiles[:2])
-            divider = np.full((left.shape[0], 6, 3), (72, 29, 225), dtype=np.uint8)
-            right = np.hstack(tiles[2:])
-            row = np.hstack([left, divider, right])
-            row_imgs.append(row)
-            row_imgs.append(np.full((4, row.shape[1], 3), (24, 24, 27), dtype=np.uint8))
-        sheets.append(("image/jpeg", _encode_jpeg(np.vstack(row_imgs[:-1]), quality=quality)))
+        for start in range(0, len(grp), rows_per_sheet):
+            chunk = grp[start : start + rows_per_sheet]
+            row_imgs: list[np.ndarray] = []
+            for c in chunk:
+                f = int(c["frame"])
+                t = f / fps
+                score = float(c.get("score", 0.0))
+                ratio = c.get("peak_to_med")
+                pts = _pts_for(c, is_wide)
+                tiles = []
+                for j, idx in enumerate(pts):
+                    raw = frame_map.get(idx)
+                    if raw is None:
+                        raw = np.zeros((th, tile_w, 3), dtype=np.uint8)
+                    if j < split_at:
+                        label = f"f{idx} ({idx - f:+d})" if is_wide else f"f{idx} (before)"
+                        accent = (45, 55, 72)
+                    elif j == split_at and is_wide:
+                        r_txt = f" r={float(ratio):.1f}x" if isinstance(ratio, (int, float)) else ""
+                        label = f"f{idx} PAN?{r_txt}"
+                        accent = (24, 98, 180)
+                    elif is_wide:
+                        label = f"f{idx} (+{idx - f})"
+                        accent = (30, 64, 175)
+                    else:
+                        label = f"f{idx} ({t:.2f}s s={score:.0f})"
+                        accent = (30, 64, 175)
+                    tiles.append(_label_tile(raw, label, accent=accent))
+                left = np.hstack(tiles[:split_at])
+                divider = np.full((left.shape[0], 6, 3), (72, 29, 225), dtype=np.uint8)
+                right = np.hstack(tiles[split_at:])
+                row = np.hstack([left, divider, right])
+                row_imgs.append(row)
+                row_imgs.append(np.full((4, row.shape[1], 3), (24, 24, 27), dtype=np.uint8))
+            sheets.append(("image/jpeg", _encode_jpeg(np.vstack(row_imgs[:-1]), quality=quality)))
     return sheets
 
 

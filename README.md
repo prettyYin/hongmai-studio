@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript 5.7" />
-  <img src="https://img.shields.io/badge/DB-SQLite%20%7C%20MySQL%208-4479A1?style=flat-square&logo=mysql&logoColor=white" alt="SQLite | MySQL 8" />
+  <img src="https://img.shields.io/badge/DB-MySQL%208.0%2F8.4-4479A1?style=flat-square&logo=mysql&logoColor=white" alt="MySQL 8.0 / 8.4" />
   <img src="https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker Compose" />
 </p>
 
@@ -69,7 +69,7 @@
 flowchart LR
   Web["React 19 + Vite SPA<br/>(红脉工坊工作台)"] --> API["FastAPI API Gateway<br/>(JWT · 3-Layer RBAC)"]
 
-  API --> DB[("SQLite / MySQL 8<br/>(SQLAlchemy 2 · Alembic)")]
+  API --> DB[("MySQL 8.0 / 8.4<br/>(SQLAlchemy 2 · Alembic)")]
   API --> Media[("Media Storage<br/>(CLIP_MEDIA_ROOT)")]
 
   API -.->|"任务队列"| Worker["Clip Worker<br/>(app.clip_worker)"]
@@ -124,7 +124,7 @@ flowchart LR
 | **后端服务** | Python 3.12 (`uv`) · FastAPI · SQLAlchemy 2.0 · Alembic · APScheduler · httpx · Playwright |
 | **音视频与 AI** | FFmpeg · OpenCV (`ArcFace` DNN 人脸 + ZNCC 视觉指纹) · Sherpa-ONNX (`3D-Speaker ERes2NetV2` 声纹) · 火山引擎方舟大模型 / AI MediaKit |
 | **前端界面** | React 19 · TypeScript 5.7 · Vite 6 · Tailwind CSS v4 · React Router · Framer Motion |
-| **数据存储** | SQLite (WAL，本地开发) / MySQL 8.0 / 8.4 (生产环境，通过 `DATABASE_URL` 一键切换) |
+| **数据存储** | MySQL 8.0 / 8.4 (`utf8mb4`，SQLAlchemy 2 · Alembic；仅 `pytest` 离线单测使用临时 SQLite) |
 | **部署编排** | Docker Compose (`mysql` + `backend` + `clip-worker` + `frontend`) / Windows 计划任务脚本 |
 
 ---
@@ -197,7 +197,7 @@ npm run dev -- --host 127.0.0.1 --port 5173
 | `FERNET_KEY` | ✅ | 用于加密库内所有 Token/Cookie/API Key，跨环境迁移务必保持一致 |
 | `JWT_SECRET_KEY` | ✅ | 登录态 JWT 签名密钥 |
 | `INITIAL_ADMIN_PASSWORD` | ✅ | 首次启动默认管理员密码（示例：`Admin@123456`，生产环境请立即修改） |
-| `DATABASE_URL` | 可选 | 默认本地 SQLite；设为 `mysql+pymysql://...` 即切换至 MySQL 8.0 / 8.4（[迁移指南](docs/mysql-migration.md)） |
+| `DATABASE_URL` | ✅ | MySQL 8 连接串，格式 `mysql+pymysql://user:pass@host:3306/hongmai_studio?charset=utf8mb4`；老库升级见 [迁移指南](docs/mysql-migration.md) |
 | `CLIP_MEDIA_ROOT` | 剪辑 | 原片、原料、代理预览与裂变成片根目录（Docker 默认 `/app/clip-media`） |
 | `CLIP_VOICE_MODELS` | 剪辑 | 本地 `ArcFace` (`w600k_r50.onnx`) / `ERes2NetV2` / `Silero VAD` 权重目录 |
 | `CLIP_FFMPEG` | 可选 | 指定 `ffmpeg` 可执行文件路径（默认读取系统 `PATH`） |
@@ -212,7 +212,7 @@ npm run dev -- --host 127.0.0.1 --port 5173
 ```text
 hongmai-studio/
 ├── backend/
-│   ├── alembic/             # 数据库迁移脚本（SQLite & MySQL 双栈兼容）
+│   ├── alembic/             # MySQL 8 数据库迁移脚本
 │   ├── app/
 │   │   ├── api/v1/          # REST 接口（剪辑工作台 / 平台权限 / 包装 / 直播监控）
 │   │   ├── core/            # 认证、三层 RBAC 引擎与安全工具

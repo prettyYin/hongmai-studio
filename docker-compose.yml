@@ -1,7 +1,7 @@
 services:
   mysql:
     image: mysql:8.0
-    container_name: kuaishou-ops-mysql
+    container_name: hongmai-studio-mysql
     restart: unless-stopped
     command:
       - --character-set-server=utf8mb4
@@ -9,8 +9,8 @@ services:
     environment:
       TZ: Asia/Shanghai
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_me_root_password}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-kuaishou_ops}
-      MYSQL_USER: ${MYSQL_USER:-kuaishou}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-hongmai_studio}
+      MYSQL_USER: ${MYSQL_USER:-hongmai}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_db_password}
     volumes:
       - mysql_data:/var/lib/mysql
@@ -25,7 +25,7 @@ services:
     build:
       context: .
       dockerfile: deploy/backend.Dockerfile
-    container_name: kuaishou-ops-backend
+    container_name: hongmai-studio-backend
     restart: unless-stopped
     depends_on:
       mysql:
@@ -35,7 +35,7 @@ services:
     environment:
       TZ: Asia/Shanghai
       APP_ENV: ${DOCKER_APP_ENV:-production}
-      DATABASE_URL: ${DOCKER_DATABASE_URL:-mysql+pymysql://${MYSQL_USER:-kuaishou}:${MYSQL_PASSWORD:-change_me_db_password}@mysql:3306/${MYSQL_DATABASE:-kuaishou_ops}?charset=utf8mb4}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-mysql+pymysql://${MYSQL_USER:-hongmai}:${MYSQL_PASSWORD:-change_me_db_password}@mysql:3306/${MYSQL_DATABASE:-hongmai_studio}?charset=utf8mb4}
       UPLOAD_DIR: /app/uploads
       CLIP_MEDIA_ROOT: /app/clip-media
       CORS_ORIGINS: ${DOCKER_CORS_ORIGINS:-http://localhost:${APP_PORT:-8080},http://127.0.0.1:${APP_PORT:-8080},http://localhost,http://127.0.0.1,http://localhost:5173}
@@ -67,7 +67,7 @@ services:
     environment:
       TZ: Asia/Shanghai
       APP_ENV: ${DOCKER_APP_ENV:-production}
-      DATABASE_URL: ${DOCKER_DATABASE_URL:-mysql+pymysql://${MYSQL_USER:-kuaishou}:${MYSQL_PASSWORD:-change_me_db_password}@mysql:3306/${MYSQL_DATABASE:-kuaishou_ops}?charset=utf8mb4}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-mysql+pymysql://${MYSQL_USER:-hongmai}:${MYSQL_PASSWORD:-change_me_db_password}@mysql:3306/${MYSQL_DATABASE:-hongmai_studio}?charset=utf8mb4}
       UPLOAD_DIR: /app/uploads
       CLIP_MEDIA_ROOT: /app/clip-media
     volumes:
@@ -79,7 +79,7 @@ services:
     build:
       context: .
       dockerfile: deploy/frontend.Dockerfile
-    container_name: kuaishou-ops-frontend
+    container_name: hongmai-studio-frontend
     restart: unless-stopped
     depends_on:
       backend:

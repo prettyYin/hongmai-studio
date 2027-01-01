@@ -261,10 +261,74 @@ def test_reupload_removed_benchmark_auto_recovers_and_restores_file(env):
     assert second_res.source_id == first_res.source_id
 
     db.refresh(src)
-    db.refresh(analyze_job)
     assert src.removed_at is None
     assert src.original_name == "重新导入原片.mp4"
     assert src.created_by == user_b.id
-    assert analyze_job.status == "queued"
+    queued_jobs = list(
+        db.scalars(
+            select(ClipJob).where(
+                ClipJob.source_id == src.id,
+                ClipJob.kind == "analyze",
+                ClipJob.status == "queued",
+            )
+        )
+    )
+    assert len(queued_jobs) == 1
+    assert queued_jobs[0].created_by == user_b.id
     assert stored_path.is_file()
     assert stored_path.read_bytes() == payload
+
+
+def test_reupload_removed_ready_benchmark_queues_fresh_analysis_and_fewshot_excludes_removed(env):
+    from app.clip_worker import _load_few_shot_examples
+    from app.models import ClipFrameworkRevision
+
+    db, _brand, _spu, user_a, user_b, make_upload = env
+    payload = b"removed-ready-benchmark-bytes"
+
+    first_res = finish_upload(db, make_upload(payload, "旧版分析原片.mp4", destination="benchmark", user_id=user_a.id, batch_id="b1"))
+    src = db.get(ClipSource, first_res.source_id)
+    src.version = 1
+    rev = ClipRevision(source_id=src.id, version=1, kind="confirmed", cuts=[0, 30], created_by=user_a.id)
+    db.add(rev)
+    db.flush()
+    db.add(ClipFrameworkRevision(
+        source_id=src.id,
+        user_id=user_a.id,
+        version=1,
+        revision_id=rev.id,
+        kind="confirmed",
+        payload={"schema_version": "1.1.0", "frameworks": []},
+    ))
+    old_job = db.scalar(select(ClipJob).where(ClipJob.source_id == src.id, ClipJob.kind == "analyze"))
+    old_job.status = "ready"
+    src.removed_at = utcnow_naive()
+    db.commit()
+
+    # Removed source must NOT leak into few-shot examples for another source
+    other_src = ClipSource(
+        brand_id=src.brand_id,
+        spu_id=src.spu_id,
+        created_by=user_b.id,
+        original_name="other.mp4",
+        content_sha256="f" * 64,
+        destination="benchmark",
+        size_bytes=123,
+        storage_key="Originals/other.mp4",
+    )
+    db.add(other_src)
+    db.commit()
+    assert _load_few_shot_examples(db, other_src) == []
+
+    # Re-uploading a logically removed READY source MUST create a brand-new queued analyze job
+    second_res = finish_upload(db, make_upload(payload, "重传重跑原片.mp4", destination="benchmark", user_id=user_b.id, batch_id="b2"))
+    assert second_res.duplicate is False
+    assert second_res.restored is True
+    assert second_res.source_id == first_res.source_id
+
+    jobs = list(db.scalars(select(ClipJob).where(ClipJob.source_id == src.id, ClipJob.kind == "analyze").order_by(ClipJob.id)))
+    assert len(jobs) == 2
+    assert jobs[0].status == "ready"
+    assert jobs[1].status == "queued"
+    assert jobs[1].created_by == user_b.id
+

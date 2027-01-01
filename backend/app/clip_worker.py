@@ -58,6 +58,8 @@ def _load_few_shot_examples(db, source: ClipSource, limit: int = 2) -> list[dict
         .where(
             ClipSource.brand_id == source.brand_id,
             ClipSource.id != source.id,
+            ClipSource.deleted_at.is_(None),
+            ClipSource.removed_at.is_(None),
             ClipFrameworkRevision.kind == "confirmed",
         )
         .order_by(
@@ -79,7 +81,13 @@ def _claim(kinds=SUPPORTED_JOBS) -> tuple[int, int] | None:
     with database.SessionLocal() as db:
         row = db.execute(
             select(ClipJob.id, ClipJob.attempt)
-            .where(available, ClipJob.kind.in_(kinds))
+            .join(ClipSource, ClipSource.id == ClipJob.source_id)
+            .where(
+                available,
+                ClipJob.kind.in_(kinds),
+                ClipSource.deleted_at.is_(None),
+                ClipSource.removed_at.is_(None),
+            )
             .order_by(ClipJob.id)
             .limit(1)
         ).first()
@@ -390,8 +398,25 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
         if not published.rowcount:
             return
         job = db.get(ClipJob, job_id)
+        if job.kind in ("analyze", "framework_suggest", "catalog_v1"):
+            live_source = db.scalar(
+                select(ClipSource)
+                .where(
+                    ClipSource.id == job.source_id,
+                    ClipSource.deleted_at.is_(None),
+                    ClipSource.removed_at.is_(None),
+                )
+                .limit(1)
+            )
+            if live_source is None:
+                job.status = "cancelled"
+                job.lease_until = None
+                job.progress = 0
+                job.error = None
+                db.commit()
+                return
         if job.kind == "analyze":
-            source = db.get(ClipSource, job.source_id)
+            source = live_source
             source.work_key = result["work_key"]
             source.stream_info = result["info"]
             next_rev_ver = int(source.version or 0) + 1
@@ -432,7 +457,7 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             job.revision_id = revision.id
             job.result = {"summary": v1_payload.get("summary"), "asset_count": asset_count}
         elif job.kind == "framework_suggest":
-            source = db.get(ClipSource, job.source_id)
+            source = live_source
             revision = db.get(ClipRevision, result["revision_id"])
             v1_payload = visual_dedup.annotate_payload_visual_groups(
                 db, source, revision, result["v1_result"],
@@ -457,7 +482,7 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
                 )
             job.result = {"version": fw_ver, "summary": v1_payload.get("summary"), "asset_count": asset_count}
         elif job.kind == "catalog_v1":
-            source = db.get(ClipSource, job.source_id)
+            source = live_source
             revision = db.get(ClipRevision, result["revision_id"])
             payload = catalog_v1.latest_v1_payload(db, source.id, revision.id)
             if payload and source.destination == "material":

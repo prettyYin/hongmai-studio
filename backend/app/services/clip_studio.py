@@ -65,7 +65,7 @@ def assemble(*args, **kwargs):
 def intervals(*args, **kwargs):
     return []
 from app.services import clip_candidates as match, clip_remix as remix
-from app.services.clip_combinations import Pick, Space, picture, recipe
+from app.services.clip_combinations import INTER_OUTPUT_MAX_OVERLAP, Pick, Space, picture, recipe
 
 REVIEW = "固定画面、切点或素材已变化，请复核固定项"
 LIMIT = "同源画面已达上限，保留原画面"
@@ -221,7 +221,19 @@ def shot_tree(main):
 
 
 class Studio:
-    def __init__(self, inputs, locks, history, trial, parent=None, *, opening_unlocked=False, dialogue=None):
+    def __init__(
+        self,
+        inputs,
+        locks,
+        history,
+        trial,
+        parent=None,
+        *,
+        opening_unlocked=False,
+        dialogue=None,
+        history_footage=None,
+        max_inter_overlap: float | None = INTER_OUTPUT_MAX_OVERLAP,
+    ):
         self.dialogue = dialogue
         self.inputs, self.main, self.trial = inputs, inputs.main, trial
         self.protected = whole_spans(self.main)
@@ -320,7 +332,13 @@ class Studio:
         if dialogue and dialogue.edits:
             self.protect_speech()
         history = [self.footage.normalize(old) for old in history]
-        self.space = Space(self.groups, history, allow_original=bool(dialogue and dialogue.edits))
+        self.space = Space(
+            self.groups,
+            history,
+            allow_original=bool(dialogue and dialogue.edits),
+            history_footage=history_footage,
+            max_inter_overlap=max_inter_overlap,
+        )
         if dialogue and dialogue.edits and (any(p.blocked for p in self.space.fixed)
                 or not self.space.counts(0, self.space.start, self.space.changed)):
             for key, edit in dialogue.edits.items():
@@ -584,6 +602,19 @@ class Studio:
                 return dict(info, start_ms=row.start_ms, end_ms=row.end_ms, children=[], whole_asset=row.replacement.asset_id, speech=row.replacement.speech)
             if e.kind in ("promo",):
                 children = [node(c) for c in e.children]
+            elif (
+                e.kind in remix.clip_library.WHOLE_NAMES
+                and len(e.children) == 1
+                and e.children[0].start == e.start
+                and e.children[0].end == e.end
+            ):
+                only = e.children[0]
+                if row and row.end_frame == e.end and not row.replacement.whole:
+                    children = donor_children(self.inputs, row)
+                elif only.children:
+                    children = [node(c) for c in only.children]
+                else:
+                    children = []
             elif row and row.end_frame == e.end and e.kind not in remix.clip_library.WHOLE_NAMES:
                 children = donor_children(self.inputs, row)
             else:
