@@ -115,7 +115,7 @@ def _load_v1_lines(db, source, rev) -> list[dict]:
     raw_lines: list[dict] = []
     if cues:
         for c in cues:
-            if not isinstance(c, dict):
+            if not isinstance(c, dict) or c.get("suppressed_bgm"):
                 continue
             text = str(c.get("text") or "").strip()
             if not text:
@@ -126,7 +126,7 @@ def _load_v1_lines(db, source, rev) -> list[dict]:
                 "start_ms": round(start_ms, 2),
                 "end_ms": round(end_ms, 2),
                 "text": text,
-                "origin": "speech",
+                "origin": str(c.get("origin") or "speech"),
                 "is_speech": True,
                 "speaker": str(c.get("speaker") or ""),
             })

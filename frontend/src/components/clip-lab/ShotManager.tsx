@@ -290,11 +290,6 @@ export function ShotManager({ sourceId, data, shotPath, editor, scriptStatus, pa
                   {change ? change.text ?? c.original : c.text}
                 </span>;
               }) : n.speech}</span>}
-            {!lockedByCustomParent && !custom && !n.speech && !n.children.length && canEditCustom && (
-              <span className="block text-xs theme-text-muted mt-1">
-                无口播纯画面（点击「✎」可直接打开替换画面）
-              </span>
-            )}
           </span>
         </div>
         {(canOpenModal || lockedByCustomParent) && <button

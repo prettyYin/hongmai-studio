@@ -8,7 +8,7 @@
    - 第 1 层：ArcFace 512 维余弦相似度硬匹配（无角标也能认准！）
    - 第 2 层：FaceCluster 匿名簇整簇投票传播
    - 第 3 层：MediaKit 声纹说话人联动传播（特写/手部镜自动继承同声纹正脸命中的身份）
-   - 第 4 层：口播自报家门 / 标准姓名辅助匹配
+   - 第 4 层：花名册双向证伪（已录入肖像/声纹但本段未命中且低分时否决 VLM 猜名）
    - 第 5 层：文件名辅助提示（绝不单独硬套，仅作校验）
 """
 from __future__ import annotations
@@ -369,9 +369,13 @@ def _persona_dict(p: ClipPersona) -> dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=1)
+_voice_extractor_cache: dict[str, Any] = {}
+
+
 def _load_voice_extractor(model_path_str: str):
     """Load local 3D-Speaker ERes2NetV2 (192d) via sherpa_onnx natively on CPU."""
+    if model_path_str in _voice_extractor_cache:
+        return _voice_extractor_cache[model_path_str]
     p = Path(model_path_str)
     if not p.is_file():
         logger.warning("本地声纹模型缺失：%s", p)
@@ -384,7 +388,9 @@ def _load_voice_extractor(model_path_str: str):
             num_threads=4,
             provider="cpu",
         )
-        return sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
+        extractor = sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
+        _voice_extractor_cache[model_path_str] = extractor
+        return extractor
     except Exception:
         logger.error("加载本地 3D-Speaker ERes2NetV2 声纹模型失败：%s", p, exc_info=True)
         return None
@@ -482,6 +488,9 @@ def extract_voice_from_bytes(raw_bytes: bytes, filename: str = "sample.mp3") -> 
         return {"ok": False, "reason": "文件内容为空"}
     if not voice_models_available():
         return {"ok": False, "reason": f"本地声纹模型缺失（{VOICE_MODEL_FILENAME}）"}
+    import importlib.util
+    if importlib.util.find_spec("sherpa_onnx") is None:
+        return {"ok": False, "reason": "本地声纹运行库 sherpa-onnx 未安装，请执行 uv pip install sherpa-onnx==2.0.4"}
     from tempfile import TemporaryDirectory
 
     ext = Path(filename or "sample.mp3").suffix.lower()
@@ -569,6 +578,7 @@ def match_speakers_against_roster_voices(
     *,
     threshold: float = VOICE_MATCH_THRESHOLD,
     min_margin: float = VOICE_MATCH_MARGIN,
+    raw_scores_out: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Match MediaKit speaker clusters in one video against roster ERes2NetV2 voiceprints."""
     with_voices = [p for p in roster if (getattr(p, "voice_embeddings", None) or [])]
@@ -579,7 +589,7 @@ def match_speakers_against_roster_voices(
 
     cues_by_spk: dict[str, list[tuple[float, float]]] = {}
     for cue in speech_cues:
-        if not isinstance(cue, dict):
+        if not isinstance(cue, dict) or cue.get("suppressed_bgm"):
             continue
         spk = str(cue.get("speaker") or "").strip()
         if not spk or spk == "unknown":
@@ -623,6 +633,8 @@ def match_speakers_against_roster_voices(
             )
             if p_best > -1.0:
                 per_persona.append((p_best, p))
+                if raw_scores_out is not None:
+                    raw_scores_out.setdefault(spk, {})[str(p.name)] = round(float(p_best), 4)
         if not per_persona:
             continue
         per_persona.sort(key=lambda x: x[0], reverse=True)
@@ -1032,7 +1044,7 @@ def match_shots_against_roster(
     shot_embeddings: dict[int, list[float]] | None = None,
     face_clusters: dict[int, str] | None = None,
 ) -> dict[int, dict[str, Any]]:
-    """5-layer identity resolution: ArcFace 512d + FaceCluster voting + speaker propagation + ASR alias."""
+    """3-layer biometric identity resolution: ArcFace 512d + FaceCluster voting + speaker propagation."""
     if not roster or not shots:
         return {}
     auto_match_th, auto_prop_th, _ = active_thresholds()
@@ -1137,27 +1149,97 @@ def match_shots_against_roster(
             "status": str(getattr(p_obj, "status", "active") or "active"),
         }
 
-    # Layer 4: Spoken self-intro match against standard roster name (length >= 2)
-    for shot in shots:
-        ix = int(shot["index"])
-        if ix in hits:
-            continue
-        vo = str((speech_by_shot.get(ix) or {}).get("vo_text") or "").strip()
-        if not vo:
-            continue
-        for p in roster:
-            pname = str(getattr(p, "name", "")).strip()
-            if len(pname) >= 2 and pname in vo:
-                hits[ix] = {
-                    "name": pname,
-                    "persona_role": str(p.persona_role),
-                    "score": 0.90,
-                    "source": "asr_name",
-                    "status": str(getattr(p, "status", "active") or "active"),
-                }
-                break
-
     return hits
+
+
+def compute_raw_face_max_by_name(
+    roster: list[Any],
+    shot_embeddings: dict[int, list[float]] | None,
+    start_shot: int,
+    end_shot: int,
+) -> dict[str, float]:
+    """Compute raw max ArcFace cosine similarity per enrolled roster persona in `[start_shot, end_shot]`."""
+    if not roster or not shot_embeddings:
+        return {}
+    out: dict[str, float] = {}
+    for p in roster:
+        embs = getattr(p, "face_embeddings", None) or []
+        if not embs:
+            continue
+        pname = str(getattr(p, "name", "") or "").strip()
+        if not pname:
+            continue
+        best = -1.0
+        saw = False
+        for ix in range(int(start_shot), int(end_shot) + 1):
+            vec = shot_embeddings.get(ix)
+            if not vec:
+                continue
+            saw = True
+            for emb in embs:
+                sc = cosine_similarity(vec, emb)
+                if sc > best:
+                    best = sc
+        if saw:
+            out[pname] = round(float(best), 4)
+    return out
+
+
+def verify_roster_claim(
+    brand_roster: list[Any],
+    claimed_name: str,
+    face_hits: dict[int, dict[str, Any]],
+    speaker_voice_hits: dict[str, dict[str, Any]],
+    start_shot: int,
+    end_shot: int,
+    speech_by_shot: dict[int, dict[str, Any]] | None = None,
+    *,
+    raw_face_max_by_name: dict[str, float] | None = None,
+    raw_voice_max_by_name: dict[str, float] | None = None,
+    min_face_reject: float = 0.35,
+    min_voice_reject: float = 0.55,
+) -> dict[str, Any]:
+    """Bidirectionally falsify a VLM-claimed roster persona name against enrolled biometrics.
+
+    Returns `{"verified": bool, "rejected": bool, "reason": str}`:
+    - Not in roster or no enrolled face/voice embeddings: cannot falsify -> `rejected=False`.
+    - Positive face or voiceprint hit inside `[start_shot, end_shot]` -> `verified=True`.
+    - Enrolled with face and/or voice, zero hits inside span, and every measured score is below
+      rejection threshold (`face < min_face_reject` and `voice < min_voice_reject`) -> `rejected=True`.
+    """
+    matched = resolve_persona_by_name(brand_roster, claimed_name)
+    if matched is None:
+        return {"verified": False, "rejected": False, "reason": ""}
+    pname = str(getattr(matched, "name", "") or "").strip()
+    has_face = bool(getattr(matched, "face_embeddings", None) or [])
+    has_voice = bool(getattr(matched, "voice_embeddings", None) or [])
+    if not has_face and not has_voice:
+        return {"verified": False, "rejected": False, "reason": ""}
+
+    target_cf = pname.casefold()
+    st_s, ed_s = int(start_shot), int(end_shot)
+    for ix in range(st_s, ed_s + 1):
+        fh = face_hits.get(ix)
+        if fh and str(fh.get("name") or "").strip().casefold() == target_cf:
+            return {"verified": True, "rejected": False, "reason": ""}
+        if speech_by_shot:
+            for spk in (speech_by_shot.get(ix) or {}).get("speakers") or []:
+                vh = speaker_voice_hits.get(str(spk))
+                if vh and str(vh.get("name") or "").strip().casefold() == target_cf:
+                    return {"verified": True, "rejected": False, "reason": ""}
+
+    face_raw = (raw_face_max_by_name or {}).get(pname)
+    voice_raw = (raw_voice_max_by_name or {}).get(pname)
+    if has_face and face_raw is not None and float(face_raw) >= float(min_face_reject):
+        return {"verified": False, "rejected": False, "reason": ""}
+    if has_voice and voice_raw is not None and float(voice_raw) >= float(min_voice_reject):
+        return {"verified": False, "rejected": False, "reason": ""}
+
+    return {
+        "verified": False,
+        "rejected": True,
+        "reason": "花名册双向证伪：已录入肖像/声纹但本段未命中",
+    }
 
 
 def format_roster_for_prompt(roster: list[Any], video_name: str = "") -> str:

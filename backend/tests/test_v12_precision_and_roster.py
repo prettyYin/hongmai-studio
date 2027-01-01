@@ -63,9 +63,8 @@ def test_persona_crud_and_alias_speaker_matching():
             2: {"vo_text": "这款遮瑕很润", "speakers": ["2"], "cues": []},
         }
         hits = persona_registry.match_shots_against_roster(roster, None, shots, speech_by_shot)
-        assert hits[1]["name"] == "毛林林"
-        assert hits[1]["persona_role"] == "CELEBRITY"
-        assert hits[1]["source"] == "asr_name"
+        # Layer 4 (asr_name) removed: spoken mention alone must NOT trigger identity match
+        assert hits == {}
 
         prompt_block = persona_registry.format_roster_for_prompt(roster, "12.16.1-毛林林.mp4")
         assert "毛林林" in prompt_block
@@ -130,15 +129,16 @@ def test_stage_b_two_step_with_asr_backfill_and_roster_authority(tmp_path: Path)
         name = "毛林林"
         persona_role = "CELEBRITY"
         face_embeddings = []
+        voice_embeddings = []
         status = "active"
 
     adapter = _FakeAdapter([
-        # B-1 response (medium reasoning)
+        # B-1 response (low reasoning)
         {
             "frameworks": [{
                 "start_shot": 1, "end_shot": 2,
                 "fw_class": "FW_RECOMMEND", "fw_subform": "ENDORSE",
-                "title": "毛林林遮瑕背书", "persona": "未知主播", "persona_role": "KOL",
+                "title": "毛林林遮瑕背书", "persona": "毛林林", "persona_role": "KOL",
                 "audio_mode": "LIVE_SPEECH", "speaker_ids": ["1"], "confidence": 0.85,
             }]
         },
@@ -545,8 +545,8 @@ def test_no_sface_fallback_when_arcface_missing(tmp_path: Path, monkeypatch):
     hits = persona_registry.match_shots_against_roster(
         [_P()], None, shots, {1: {"vo_text": "大家好我是毛林林", "speakers": ["1"]}},
     )
-    assert hits[1]["name"] == "毛林林"
-    assert hits[1]["source"] == "asr_name"
+    # Layer 4 (asr_name) removed per spec: no match without face/voice evidence
+    assert hits == {}
 
 
 

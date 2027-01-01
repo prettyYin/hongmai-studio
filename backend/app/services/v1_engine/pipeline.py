@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from app.services.v1_engine import frame_hygiene, persona_registry
+from app.services.v1_engine import frame_hygiene, lip_motion, persona_registry
 from app.services.v1_engine.contact_sheets import (
     build_candidate_sheets,
     build_overview_storyboards,
@@ -28,12 +28,14 @@ from app.services.v1_engine.speech_cues import (
     _cuts_sha_for_shots,
     _save_cache as _save_speech_cache,
     align_cues_to_shots,
+    apply_missing_phrases_to_cues,
     apply_visual_fixes_to_cache,
     assign_speech_to_shots,
     extract_speech_cues,
     is_aligned_for_shots,
     load_base_speech_cues,
     load_speech_cues,
+    suppress_bgm_and_isolated_lyrics,
 )
 from app.services.v1_engine.taxonomy import (
     CONFIDENCE_AUTO_PASS_THRESHOLD,
@@ -1016,7 +1018,9 @@ def _build_stage_b1_prompt(spec: dict[str, Any], n_shots: int) -> str:
         "   - 【严禁】把 `Face#A`、`匿名人脸 Face#L` 等内部聚类编号写进 `title` 或 `persona`（未知名主讲人请填自然称谓，如「出镜达人」「教程主讲」）。\n"
         "5. 【严禁】把同一个主讲人的连续推荐按“痛点-演示-总结”切碎；也不要把夹在同人教学中间的 <=2 秒静默展示镜单独切出来！\n"
         "6. 【一镜到底 ≥ 8 秒独立切分门槛】：独立人物/场景的连续单镜（或 1~2 镜完整情绪反转，且与后段不同主体），只要总时长 `>= 8.0s`，必须单独切分为 `FW_ONE_TAKE`（一镜到底）框架，【严禁】并入后续多人 `FW_NARRATION` 或不同人物的 `FW_RECOMMEND`；`< 8.0s` 的短开场钩子才并入后段开头。\n"
-        "7. 【人物与身份优先级】：同场原生实拍前提下，本地花名册人脸命中 > 画面角标/口播自报家门 > 文件名线索（严禁无画面/声纹证据硬套文件名）。\n"
+        "7. 【人物与身份优先级】：同场原生实拍前提下，本地花名册人脸命中 > 画面角标/口播自报家门 > 文件名线索（严禁无画面/声纹证据硬套文件名）。"
+        "口播台词里出现「携手明星 XX」「XX 同款」「XX 推荐」等品牌合作/背书口号**不等于**本段是明星本人出镜推荐，严禁仅凭口播提到明星姓名就把非本人画面归属为该明星。\n"
+        "   - 同时参考每镜本地多帧嘴部动态状态：`[Lip:ACTIVE]`=真实张嘴说话，`[Lip:SILENT_FACE]`=露脸但仅微笑/指脸/展示/静止（绝非对口型口播！），`[Lip:NO_FACE]`=无清晰正脸。未命中花名册且 `[Lip:ACTIVE]` 时长占比不足 25% 的段落优先归为 `FW_NARRATION`。\n"
         "8. 3 个自动提示标：has_festival_timing+festival_tag（仅双十一/双十二/年终宠粉/双旦等具体节日节点为 true）、is_aigc、context_dependent。\n"
         "9. 【画面硬字幕检测与样式识别（必答）】：逐段判断画面中是否烧录了【口播硬字幕】`has_burned_subtitle`（忽略底部极小的合规免责声明如「彩妆产品仅物理遮盖」「妆备字」和角落 `@品牌` 水印）；若为 true，顺带填写 `subtitle_style`（纵向位置 `position_y_ratio` 0.25–0.90、`font_size_level` small/medium/large、`text_color`/`outline_color` #RRGGBB、`has_bg_box` 布尔值）；若画面硬字幕能看出 ASR 专有名词错别字（如「三芝堂」实为「三资堂」），请在顶层 `transcript_fixes` 返回 `[{\"wrong\":\"...\",\"right\":\"...\"}]`。\n\n"
         "可选 fw_class（只能选以下 6 大类）：\n" + "\n".join(fw_lines) + "\n"
@@ -1077,13 +1081,16 @@ def _build_stage_b2_prompt(spec: dict[str, Any]) -> str:
         "3. 【替换策略规范】：\n"
         "   - `FW_NARRATION`（后期配音）内**全部开放可替换，严禁标 LOCKED**：单镜标 `FREE`，≥2 镜同人连贯动作组标 `GROUP_ONLY`。\n"
         "   - `FW_ONE_TAKE` / `FW_DRAMA` / `FW_INTERVIEW` 整段标 `LOCKED`。\n"
-        "   - `FW_RECOMMEND` / `FW_PROMO` 内仅**正面张嘴对口型说话**镜头标 `LOCKED`，穿插的手部/产品/微距/无嘴部实操/完妆空镜标 `FREE` 或 `GROUP_ONLY`。\n\n"
+        "   - `FW_RECOMMEND` / `FW_PROMO` 内仅**正面张嘴对口型说话**（`[Lip:ACTIVE]`）镜头标 `LOCKED`；凡标记 `[Lip:SILENT_FACE]` 的静默露脸镜头**严禁**以「对口型口播」理由标为 `LOCKED`，也不得在 `visual_summary` 中编造「对口型」描述，应按画面功能标为 `FREE` 或 `GROUP_ONLY`。\n\n"
         "可选 sg_function：\n" + "\n".join(sg_lines) + "\n"
         f"可选 subject_zone：{zone_lines}\n"
         "canonical_intent：4–8 字通用效果短语；若下方提供了【当前 SPU 已沉淀的标准意图词典】，**仅当画面视觉语义真正一致时**才原字复用；画面明显不同时【严禁硬套】旧词典，应给出贴合画面的新短语（SG_HOOK 仅允许 `颜值氛围` 或 `猎奇反差`）。\n"
         "replace_policy：FREE（单镜自由换）/ GROUP_ONLY（≥2镜同人连贯动作组整组互换）/ LOCKED（正面口型/一镜到底/街采/微剧情锁定）。\n"
+        "【视觉硬字幕漏句补全（可选，严禁幻觉）】\n"
+        "- 若本框架含烧录口播硬字幕，请务必读取故事板每镜第一张图（镜头开头）与最后一张图（镜头结尾）中下部的烧录口播字幕文字（忽略顶部固定栏目标题与角落备案声明），与下方 ASR 台词逐字比对：只要首帧或尾帧的口播硬字幕短语在下方 ASR 及相邻镜头中完全缺失，就必须原字填入顶层 `missing_phrases`（格式 `[{\"shot\": 镜号, \"position\": \"head\"|\"tail\", \"text\": \"原样抄录的短语\"}]`）；无漏句返回 `[]`，严禁编造或重复已有台词。\n"
         "严格返回 JSON：\n"
         "{\n"
+        '  "missing_phrases": [],\n'
         '  "groups": [{"sg_function": "SG_DEMO", "subject_zone": "ZONE_FACE", "canonical_intent": "上脸涂抹展示", "replace_policy": "GROUP_ONLY", "title": "上脸涂抹流程", "shot_indices": [1, 2], "action_tags": ["轻拍推开"], "trimmable": "CORE", "cluster_reason": "同人连贯上脸演示", "confidence": 0.90, "doubts": []}],\n'
         '  "shot_details": [{"index": 1, "sg_function": "SG_DEMO", "subject_zone": "ZONE_FACE", "canonical_intent": "上脸涂抹展示", "replace_policy": "GROUP_ONLY", "action_tags": ["上脸涂抹"], "visual_summary": "室内自然光女生演示涂抹", "vo_text": "", "confidence": 0.90}]\n'
         "}\n"
@@ -1558,6 +1565,40 @@ def _pick_mode(values: list[str], default: str = "") -> str:
     return max(counts.items(), key=lambda kv: kv[1])[0]
 
 
+_LIPSYNC_HALLUCINATION_RE = re.compile(r"(正面)?指脸对口型分享|对口型口播|对口型说话|对口型分享|对口型")
+
+
+def _clean_hallucinated_lipsync_text(text: str) -> str:
+    if not text or "对口型" not in text:
+        return text
+    cleaned = _LIPSYNC_HALLUCINATION_RE.sub("微笑展示", text)
+    return cleaned.strip()
+
+
+def _span_active_lip_ratio(
+    start_shot: int,
+    end_shot: int,
+    shots_input: list[dict[str, Any]] | None,
+    lip_motion_by_shot: dict[int, dict[str, Any]] | None,
+) -> float | None:
+    """Return cumulative ACTIVE lip-motion duration ratio in `[start_shot, end_shot]`, or None if unavailable."""
+    if not lip_motion_by_shot or not shots_input:
+        return None
+    total = 0.0
+    active = 0.0
+    for s in shots_input:
+        ix = int(s["index"])
+        if not (int(start_shot) <= ix <= int(end_shot)):
+            continue
+        dur = max(0.0, float(s.get("end_sec", 0.0) or 0.0) - float(s.get("start_sec", 0.0) or 0.0))
+        total += dur
+        if (lip_motion_by_shot.get(ix) or {}).get("status") == "ACTIVE":
+            active += dur
+    if total <= 0.0:
+        return None
+    return active / total
+
+
 def _enforce_l2_group_boundaries(
     groups: list[dict[str, Any]],
     shots_input: list[dict[str, Any]],
@@ -1567,6 +1608,7 @@ def _enforce_l2_group_boundaries(
     long_shot_sec: float = 8.0,
     fw_class: str = "",
     audio_mode: str = "",
+    lip_motion_by_shot: dict[int, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Enforce deterministic L2 grouping & replace_policy guardrails:
     1. Hard face-change split: Face#A -> (optional None inserts) -> Face#B MUST split at Face#B.
@@ -1576,6 +1618,7 @@ def _enforce_l2_group_boundaries(
     4. LOCKED policy guardrails:
        - FW_NARRATION / VOICEOVER / BGM_ONLY: NEVER LOCKED (1-shot -> FREE, >=2 -> GROUP_ONLY).
        - FW_ONE_TAKE / FW_DRAMA / FW_INTERVIEW: ALWAYS LOCKED.
+       - SILENT_FACE (lip_motion): NEVER LOCKED for lip-sync outside protected classes; clean hallucinated "对口型".
     """
     shot_map = {int(s["index"]): s for s in shots_input}
     out: list[dict[str, Any]] = []
@@ -1583,6 +1626,15 @@ def _enforce_l2_group_boundaries(
     amode = str(audio_mode or "").upper()
     force_unlocked = fw_cls == "FW_NARRATION" or amode in ("VOICEOVER", "BGM_ONLY")
     force_locked = fw_cls in ("FW_ONE_TAKE", "FW_DRAMA", "FW_INTERVIEW")
+    lip_map = lip_motion_by_shot or {}
+
+    # Always sanitize hallucinated "对口型" descriptions on SILENT_FACE shots
+    if lip_map:
+        for si, sd in shot_details_by_ix.items():
+            if (lip_map.get(int(si)) or {}).get("status") == "SILENT_FACE":
+                vs = str(sd.get("visual_summary") or "")
+                if "对口型" in vs:
+                    sd["visual_summary"] = _clean_hallucinated_lipsync_text(vs)
 
     for g in groups:
         if not isinstance(g, dict):
@@ -1678,6 +1730,20 @@ def _enforce_l2_group_boundaries(
                     sd = shot_details_by_ix.get(si)
                     if sd is not None and (str(sd.get("replace_policy") or "").upper() == "LOCKED" or (len(sub_ixs) == 1 and str(sd.get("replace_policy") or "").upper() == "GROUP_ONLY")):
                         sd["replace_policy"] = target_pol
+            elif not force_locked and lip_map and all((lip_map.get(si) or {}).get("status") == "SILENT_FACE" for si in sub_ixs):
+                target_pol = "FREE" if len(sub_ixs) == 1 else "GROUP_ONLY"
+                if str(ng.get("replace_policy") or "").upper() == "LOCKED":
+                    ng["replace_policy"] = target_pol
+                for si in sub_ixs:
+                    sd = shot_details_by_ix.get(si)
+                    if sd is not None and str(sd.get("replace_policy") or "").upper() == "LOCKED":
+                        sd["replace_policy"] = target_pol
+            elif not force_locked and lip_map and str(ng.get("replace_policy") or "").upper() == "LOCKED":
+                for si in sub_ixs:
+                    if (lip_map.get(si) or {}).get("status") == "SILENT_FACE":
+                        sd = shot_details_by_ix.get(si)
+                        if sd is not None:
+                            sd["replace_policy"] = "FREE"
             elif len(sub_ixs) == 1 and str(ng.get("replace_policy") or "").upper() == "GROUP_ONLY":
                 ng["replace_policy"] = "FREE"
                 sd = shot_details_by_ix.get(sub_ixs[0])
@@ -1775,11 +1841,16 @@ def _apply_roster_authority(
     *,
     speaker_voice_hits: dict[str, dict[str, Any]] | None = None,
     speech_by_shot: dict[int, dict[str, Any]] | None = None,
+    shot_embeddings: dict[int, list[float]] | None = None,
+    raw_voice_scores_by_speaker: dict[str, dict[str, float]] | None = None,
+    shots_input: list[dict[str, Any]] | None = None,
+    lip_motion_by_shot: dict[int, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Enforce brand persona roster voiceprint priority + face/name identity binding."""
+    """Enforce brand persona roster voiceprint priority, bidirectional falsification, & lip-motion L3 gate."""
     protected_classes = {"FW_ONE_TAKE", "FW_DRAMA", "FW_INTERVIEW", "FW_PROMO"}
     voice_hits = speaker_voice_hits or {}
     spk_map = speech_by_shot or {}
+    raw_v_by_spk = raw_voice_scores_by_speaker or {}
     out: list[dict[str, Any]] = []
     for fw in fws:
         item = dict(fw)
@@ -1793,14 +1864,24 @@ def _apply_roster_authority(
         elif "Face" in str(item.get("persona") or ""):
             item["persona"] = "出镜达人" if str(item.get("fw_class") or "").upper() == "FW_RECOMMEND" else "通用主体"
 
-        if not brand_roster:
-            out.append(item)
-            continue
-
         st_s, ed_s = int(item["start_shot"]), int(item["end_shot"])
         reasons = list(item.get("reasons") or [])
         fw_cls = str(item.get("fw_class") or "").upper()
         n_fw_shots = max(1, ed_s - st_s + 1)
+
+        if not brand_roster:
+            # Non-roster lip-motion L3 gate
+            active_ratio = _span_active_lip_ratio(st_s, ed_s, shots_input, lip_motion_by_shot)
+            if fw_cls == "FW_RECOMMEND" and active_ratio is not None and active_ratio < 0.25:
+                item["fw_class"] = "FW_NARRATION"
+                item["fw_subform"] = "LISTICLE"
+                item["audio_mode"] = "VOICEOVER"
+                item["persona"] = "通用旁白"
+                item["persona_role"] = "GENERIC"
+                reasons.append(f"唇动门禁：非花名册段真实说话占比仅 {active_ratio:.0%}（<25%），已归为N段式口播")
+                item["reasons"] = reasons[:6]
+            out.append(item)
+            continue
 
         # Tier 1: Direct voiceprint hit on the framework's dominant speaker (>= 50% of spoken shots)
         matched_voice: dict[str, Any] | None = None
@@ -1842,12 +1923,13 @@ def _apply_roster_authority(
             out.append(item)
             continue
 
-        # Tier 2: Existing face/cluster/speaker/asr_name authority (never turn pure FW_NARRATION montage into KOL by 1-2 spliced faces)
+        # Tier 2: Existing face/cluster/speaker authority (never turn pure FW_NARRATION montage into KOL by 1-2 spliced faces)
         if fw_cls == "FW_NARRATION":
             item["reasons"] = reasons[:6]
             out.append(item)
             continue
 
+        roster_hit_locked = False
         votes: dict[str, tuple[int, float, dict[str, Any]]] = {}
         for ix in range(st_s, ed_s + 1):
             h = face_hits.get(ix)
@@ -1862,18 +1944,66 @@ def _apply_roster_authority(
                 item["persona"] = best_name
                 item["persona_role"] = h["persona_role"]
                 item["confidence"] = max(_safe_float(item.get("confidence"), 0.85, lo=0.0, hi=1.0), 0.92 if best_sc >= 0.42 else 0.86)
-                src_label = {"face": "花名册人脸比对", "face+cluster": "花名册整簇联动", "face+speaker": "花名册人脸+声纹联动", "asr_name": "花名册口播姓名", "voiceprint": "花名册声纹"}.get(h["source"], "花名册")
+                src_label = {"face": "花名册人脸比对", "face+cluster": "花名册整簇联动", "face+speaker": "花名册人脸+声纹联动", "voiceprint": "花名册声纹"}.get(h["source"], "花名册")
                 reasons.append(f"{src_label}锁定：{best_name}({PERSONA_ROLE_LABELS.get(h['persona_role'], h['persona_role'])}, 相似度 {best_sc:.2f})")
                 if h.get("status") == "expired":
                     doubts = list(item.get("doubts") or [])
                     doubts.append(f"人物「{best_name}」在花名册中标记为授权已到期")
                     item["doubts"] = doubts[:6]
-        else:
-            matched = persona_registry.resolve_persona_by_name(brand_roster, str(item.get("persona") or ""))
+                roster_hit_locked = True
+
+        if not roster_hit_locked:
+            claimed_name = str(item.get("persona") or "").strip()
+            matched = persona_registry.resolve_persona_by_name(brand_roster, claimed_name)
             if matched is not None:
-                item["persona"] = str(matched.name)
-                item["persona_role"] = str(matched.persona_role)
-                reasons.append(f"花名册身份校准：{matched.name}({PERSONA_ROLE_LABELS.get(matched.persona_role, matched.persona_role)})")
+                raw_face_max = persona_registry.compute_raw_face_max_by_name(brand_roster, shot_embeddings, st_s, ed_s)
+                raw_voice_max: dict[str, float] = {}
+                if raw_v_by_spk and spk_map:
+                    for ix in range(st_s, ed_s + 1):
+                        for spk in (spk_map.get(ix) or {}).get("speakers") or []:
+                            for pn, sc in (raw_v_by_spk.get(str(spk)) or {}).items():
+                                if pn not in raw_voice_max or sc > raw_voice_max[pn]:
+                                    raw_voice_max[pn] = sc
+                verdict = persona_registry.verify_roster_claim(
+                    brand_roster,
+                    claimed_name,
+                    face_hits,
+                    voice_hits,
+                    st_s,
+                    ed_s,
+                    speech_by_shot=spk_map,
+                    raw_face_max_by_name=raw_face_max or None,
+                    raw_voice_max_by_name=raw_voice_max or None,
+                )
+                if verdict.get("rejected"):
+                    item["persona"] = "通用旁白"
+                    item["persona_role"] = "GENERIC"
+                    t_orig = str(item.get("title") or "")
+                    if matched.name and matched.name in t_orig:
+                        t_clean = t_orig.replace(matched.name, "").strip(" ·-—_")
+                        if t_clean:
+                            item["title"] = t_clean
+                    reasons.append(str(verdict.get("reason") or "花名册双向证伪：已否决"))
+                    active_ratio = _span_active_lip_ratio(st_s, ed_s, shots_input, lip_motion_by_shot)
+                    if fw_cls == "FW_RECOMMEND" and (active_ratio is None or active_ratio < 0.25):
+                        item["fw_class"] = "FW_NARRATION"
+                        item["fw_subform"] = "LISTICLE"
+                        item["audio_mode"] = "VOICEOVER"
+                        fw_cls = "FW_NARRATION"
+                else:
+                    item["persona"] = str(matched.name)
+                    item["persona_role"] = str(matched.persona_role)
+                    reasons.append(f"花名册身份校准：{matched.name}({PERSONA_ROLE_LABELS.get(matched.persona_role, matched.persona_role)})")
+            # Generic non-roster lip-motion L3 gate
+            active_ratio = _span_active_lip_ratio(st_s, ed_s, shots_input, lip_motion_by_shot)
+            if fw_cls == "FW_RECOMMEND" and active_ratio is not None and active_ratio < 0.25:
+                item["fw_class"] = "FW_NARRATION"
+                item["fw_subform"] = "LISTICLE"
+                item["audio_mode"] = "VOICEOVER"
+                item["persona"] = "通用旁白"
+                item["persona_role"] = "GENERIC"
+                reasons.append(f"唇动门禁：非花名册段真实说话占比仅 {active_ratio:.0%}（<25%），已归为N段式口播")
+
         item["reasons"] = reasons[:6]
         out.append(item)
     return out
@@ -1927,6 +2057,7 @@ def run_stage_b_structure(
             spu_name=spu_name,
             vocabulary=roster_vocab,
             adapter=client,
+            audio_path=source_path if info.get("has_audio") else None,
         )
         _save_speech_cache(
             work_dir,
@@ -1939,11 +2070,15 @@ def run_stage_b_structure(
             base_cues=base_cues,
         )
     speech_by_shot = assign_speech_to_shots(shots_input, speech_cues)
-    turns = _build_speaker_turns(speech_cues)
+    turns = _build_speaker_turns([c for c in speech_cues if not c.get("suppressed_bgm")])
     shot_embeddings = persona_registry.extract_shot_face_embeddings(source_path, shots_input)
+    lip_motion_by_shot = lip_motion.analyze_shots_lip_motion(source_path, shots_input)
     face_clusters = persona_registry.cluster_shot_faces(shot_embeddings)
+    raw_voice_scores_by_speaker: dict[str, dict[str, float]] = {}
     speaker_voice_hits = (
-        persona_registry.match_speakers_against_roster_voices(roster, source_path, speech_cues)
+        persona_registry.match_speakers_against_roster_voices(
+            roster, source_path, speech_cues, raw_scores_out=raw_voice_scores_by_speaker,
+        )
         if roster and info.get("has_audio") and speech_cues
         else {}
     )
@@ -1997,12 +2132,14 @@ def run_stage_b_structure(
             fh_str = f" [{fh_tag}:{fh['name']}/{fh['persona_role']} {fh['source']}={fh['score']:.2f}]"
         else:
             fh_str = ""
+        lip_st = (lip_motion_by_shot.get(ix) or {}).get("status")
+        lip_str = f" [Lip:{lip_st}]" if lip_st else ""
         markers = s.get("semantic_markers") or []
         mk_str = f" [软转折:{len(markers)}]" if markers else ""
         vo_disp = (sp["vo_text"][:100] + "...") if len(sp["vo_text"]) > 100 else (sp["vo_text"] or "（无人声）")
         shot_lines.append(
             f"S{ix:02d} [{float(s['start_sec']):6.2f}-{float(s['end_sec']):6.2f}s | {float(s['end_sec'])-float(s['start_sec']):4.1f}s] "
-            f"[Speaker:{dom_spk}]{sw}{fc_str}{fh_str}{mk_str} 口播：{vo_disp}"
+            f"[Speaker:{dom_spk}]{sw}{fc_str}{lip_str}{fh_str}{mk_str} 口播：{vo_disp}"
         )
 
     roster_block = persona_registry.format_roster_for_prompt(roster, video_name) if roster else ""
@@ -2064,9 +2201,21 @@ def run_stage_b_structure(
     repaired_fws = _enforce_bgm_and_face_invariants(repaired_fws, shots_input, speech_by_shot, face_clusters)
     repaired_fws = _split_opening_or_ending_one_take(repaired_fws, shots_input, speech_by_shot, face_clusters, min_sec=8.0)
     repaired_fws = _apply_roster_authority(
-        repaired_fws, roster, face_hits,
-        speaker_voice_hits=speaker_voice_hits, speech_by_shot=speech_by_shot,
+        repaired_fws,
+        roster,
+        face_hits,
+        speaker_voice_hits=speaker_voice_hits,
+        speech_by_shot=speech_by_shot,
+        shot_embeddings=shot_embeddings,
+        raw_voice_scores_by_speaker=raw_voice_scores_by_speaker,
+        shots_input=shots_input,
+        lip_motion_by_shot=lip_motion_by_shot,
     )
+    speech_cues, bgm_cleared_shots = suppress_bgm_and_isolated_lyrics(
+        shots_input, speech_cues, repaired_fws, work_dir=work_dir,
+    )
+    if bgm_cleared_shots:
+        speech_by_shot = assign_speech_to_shots(shots_input, speech_cues)
     if progress:
         progress(84)
 
@@ -2096,6 +2245,7 @@ def run_stage_b_structure(
             sub_lines = [
                 f"S{int(s['index']):02d} [{float(s['start_sec']):.2f}-{float(s['end_sec']):.2f}s | {max(0.0, float(s['end_sec']) - float(s['start_sec'])):.1f}s] "
                 + (f"[Face:{face_clusters[int(s['index'])]}] " if int(s['index']) in face_clusters else "")
+                + (f"[Lip:{lip_motion_by_shot[int(s['index'])]['status']}] " if int(s['index']) in lip_motion_by_shot else "")
                 + "（后期配音画面：仅按视觉内容打标）"
                 for s in chunk_shots
             ]
@@ -2104,6 +2254,7 @@ def run_stage_b_structure(
             sub_lines = [
                 f"S{int(s['index']):02d} [{float(s['start_sec']):.2f}-{float(s['end_sec']):.2f}s | {max(0.0, float(s['end_sec']) - float(s['start_sec'])):.1f}s] "
                 + (f"[Face:{face_clusters[int(s['index'])]}] " if int(s['index']) in face_clusters else "")
+                + (f"[Lip:{lip_motion_by_shot[int(s['index'])]['status']}] " if int(s['index']) in lip_motion_by_shot else "")
                 + f"[Speaker:{(speech_by_shot.get(int(s['index'])) or {}).get('speakers', ['none'])[0] if (speech_by_shot.get(int(s['index'])) or {}).get('speakers') else 'none'}] "
                 + f"{(speech_by_shot.get(int(s['index'])) or {}).get('vo_text') or '（无人声）'}"
                 for s in chunk_shots
@@ -2115,12 +2266,17 @@ def run_stage_b_structure(
             if compact_retry
             else "\n\n【提示】shot_details 中 vo_text 可留空（系统将自动回填真实 ASR 台词），请保持 JSON 简洁完整。"
         )
+        subtitle_check_note = (
+            "\n【核对任务】请对照故事板首帧与尾帧的烧录口播字幕，检查上述 ASR 开头或结尾是否漏吞短句；若漏吞请原字写入 missing_phrases。"
+            if (not is_voiceover_fw and fw.get("has_burned_subtitle", True))
+            else ""
+        )
         b2_user = (
             f"所属框架 F{fi}：{fw.get('title')} ({fw.get('fw_class')}/{fw.get('fw_subform')}, "
             f"人设：{fw.get('persona')}, 身份：{fw.get('persona_role')}, 音轨：{fw.get('audio_mode')})\n"
             f"当前分片镜头范围：S{c_start:02d}–S{c_end:02d}（共 {len(chunk_shots)} 镜）。"
             f"请只覆盖 S{c_start:02d}–S{c_end:02d}，不要遗漏或超出范围。\n"
-            + line_header + "\n".join(sub_lines) + intent_block + compact_note
+            + line_header + "\n".join(sub_lines) + subtitle_check_note + intent_block + compact_note
         )
         try:
             return client.complete_json(
@@ -2145,6 +2301,7 @@ def run_stage_b_structure(
                 left = _call_b2_chunk(fi, fw, chunk_shots[:mid], compact_retry=True)
                 right = _call_b2_chunk(fi, fw, chunk_shots[mid:], compact_retry=True)
                 return {
+                    "missing_phrases": [*(left.get("missing_phrases") or []), *(right.get("missing_phrases") or [])],
                     "groups": [*(left.get("groups") or []), *(right.get("groups") or [])],
                     "shot_details": [*(left.get("shot_details") or []), *(right.get("shot_details") or [])],
                 }
@@ -2176,6 +2333,7 @@ def run_stage_b_structure(
         by_fw.setdefault(fi, []).append((ci, chunk, part))
 
     b2_outputs: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    collected_missing_phrases: list[dict[str, Any]] = []
     for fi, fw in enumerate(repaired_fws, 1):
         parts = sorted(by_fw.get(fi, []), key=lambda x: x[0])
         merged_groups: list[dict[str, Any]] = []
@@ -2183,6 +2341,13 @@ def run_stage_b_structure(
         seen_group_shots: set[int] = set()
         for _ci, chunk, part in parts:
             chunk_set = {int(s["index"]) for s in chunk}
+            for mp in part.get("missing_phrases") or []:
+                if isinstance(mp, dict) and mp.get("shot") is not None:
+                    try:
+                        if int(mp["shot"]) in chunk_set and int(mp["shot"]) not in bgm_cleared_shots:
+                            collected_missing_phrases.append(mp)
+                    except (TypeError, ValueError):
+                        continue
             for g in part.get("groups") or []:
                 if not isinstance(g, dict):
                     continue
@@ -2202,6 +2367,14 @@ def run_stage_b_structure(
             merged_details.extend(part.get("shot_details") or [])
         b2_outputs.append((fi, fw, {"groups": merged_groups, "shot_details": merged_details}))
 
+    # Apply visually recovered missing hardcoded-subtitle phrases before VO backfill
+    if collected_missing_phrases:
+        speech_cues, added_mp = apply_missing_phrases_to_cues(
+            shots_input, speech_cues, collected_missing_phrases, work_dir=work_dir,
+        )
+        if added_mp > 0:
+            speech_by_shot = assign_speech_to_shots(shots_input, speech_cues)
+
     # Assemble combined payload, enforce deterministic L2 guardrails, & backfill true ASR vo_text
     combined_fws: list[dict[str, Any]] = []
     combined_shot_details: list[dict[str, Any]] = []
@@ -2218,9 +2391,12 @@ def run_stage_b_structure(
                     continue
                 detail_seen.add(ix)
                 copy_sd = dict(sd)
-                real_vo = str((speech_by_shot.get(ix) or {}).get("vo_text") or "").strip()
-                if real_vo and not str(copy_sd.get("vo_text") or "").strip():
-                    copy_sd["vo_text"] = real_vo[:480]
+                if ix in bgm_cleared_shots:
+                    copy_sd["vo_text"] = ""
+                else:
+                    real_vo = str((speech_by_shot.get(ix) or {}).get("vo_text") or "").strip()
+                    if real_vo and not str(copy_sd.get("vo_text") or "").strip():
+                        copy_sd["vo_text"] = real_vo[:480]
                 shot_details_by_ix[ix] = copy_sd
                 combined_shot_details.append(copy_sd)
 
@@ -2229,13 +2405,14 @@ def run_stage_b_structure(
         merged_fw["groups"] = _enforce_l2_group_boundaries(
             b2_res.get("groups") or [], shots_input, face_clusters, shot_details_by_ix,
             fw_class=str(fw.get("fw_class") or ""), audio_mode=str(fw.get("audio_mode") or ""),
+            lip_motion_by_shot=lip_motion_by_shot,
         )
         combined_fws.append(merged_fw)
 
-    # Ensure every shot with ASR text gets vo_text backfilled even if VLM skipped shot_details
+    # Ensure every shot with active ASR text gets vo_text backfilled even if VLM skipped shot_details
     for s in shots_input:
         ix = int(s["index"])
-        if ix not in detail_seen:
+        if ix not in detail_seen and ix not in bgm_cleared_shots:
             real_vo = str((speech_by_shot.get(ix) or {}).get("vo_text") or "").strip()
             if real_vo:
                 combined_shot_details.append({"index": ix, "vo_text": real_vo[:480]})

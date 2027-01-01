@@ -340,7 +340,7 @@ def build_shot_storyboards(
         if compact_frames:
             picks = [a + min(2, span // 4), max(a, b - 2)] if span >= 12 else [a + span // 2]
         elif dur >= 8.0:
-            picks = [a + 1, a + span // 3, a + (2 * span) // 3, max(a, b - 2)]
+            picks = [a + min(10, max(1, span // 12)), a + span // 3, a + (2 * span) // 3, max(a, b - 2)]
         elif dur >= 2.0 or span >= 24:
             picks = [a + min(2, span // 4), a + span // 2, max(a, b - 2)]
         else:
