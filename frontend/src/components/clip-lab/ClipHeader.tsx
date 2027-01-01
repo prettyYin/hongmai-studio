@@ -44,7 +44,7 @@ interface Props {
   children?: ReactNode;
 }
 
-export function ClipHeader({ actions, count, search, placeholder, maxLength, onSearch, onRefresh, refreshing,
+export function ClipHeader({ actions, search, placeholder, maxLength, onSearch, onRefresh, refreshing,
   expanded, onExpand, filtered, onReset, tools, brandBar, children }: Props) {
   const id = useId();
   return <header className="hm-clip-head">
@@ -53,9 +53,7 @@ export function ClipHeader({ actions, count, search, placeholder, maxLength, onS
       {sections.map(({ path, label, icon: Icon }) => <NavLink key={path} to={"/clip-lab/" + path}
         className={({ isActive }) => "inline-flex items-center justify-center gap-1.5 px-1 sm:px-4 h-9 rounded-xl text-sm font-semibold whitespace-nowrap max-sm:flex-1 transition-colors " +
           (isActive ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] shadow-sm" : "text-[var(--text-muted)] hover:text-[var(--text-main)]")}>
-        {({ isActive }) => <><Icon size={16} className="max-sm:hidden" />{label}
-          {isActive && count != null && <span className="hm-tab-count">{count}</span>}
-        </>}
+        {() => <><Icon size={16} className="max-sm:hidden" />{label}</>}
       </NavLink>)}
     </nav></WorkspaceTabs>
     <div data-tour="clip-tools" className="hm-catalog-tools">

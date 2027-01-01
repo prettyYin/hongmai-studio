@@ -258,7 +258,7 @@ export function ClipOutputsPage() {
               </button> : <div className={"absolute inset-x-2 bottom-2 flex flex-col items-center justify-center gap-3 text-center " +
                 (o.error || o.trial ? "top-10" : "top-2")}>
                 {!o.error && <Film size={28} className="theme-text-muted" />}
-                <span className={"shrink-0 text-xs rounded-full px-2 py-1 border " + (o.status === "failed" ? "badge-rose" : "badge-slate")}>
+                <span className={"shrink-0 whitespace-nowrap text-xs rounded-full px-2 py-1 border " + (o.status === "failed" ? "badge-rose" : "badge-slate")}>
                   {o.paused ? "存储空间不足，已暂停生成" : o.status === "queued" ? <Waiting>准备生成</Waiting> : states[o.status]}
                 </span>
                 {o.error && <p className="overflow-y-auto wrap-anywhere text-xs text-[var(--tone-rose-text)]">{o.error}</p>}

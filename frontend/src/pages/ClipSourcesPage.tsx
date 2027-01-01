@@ -137,13 +137,7 @@ function SourceCard({ source: s, check, preview, retry, quick, tourAnchor }: {
         <span className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 rounded-md bg-black/65 px-2 py-1 text-xs text-white tabular-nums">
           <Play size={11} fill="currentColor" />{duration(s.duration_ms)}
         </span>
-      </> : <div className="grid place-items-center gap-3 w-4/5 max-w-44">
-        <Film size={28} className="theme-text-muted" />
-        <span className={"text-xs rounded-full px-2 py-1 border tabular-nums " + badge}>
-          {s.status === "queued" ? <Waiting>{label}</Waiting> : label}{s.status === "processing" && " " + s.progress + "%"}
-        </span>
-        {s.status === "processing" && <ProgressBar label="视频分析进度" percent={s.progress} />}
-      </div>}
+      </> : <Film size={26} className="theme-text-muted opacity-75" />}
     </button>
     <div className="hm-source-info">
       <button type="button" className="text-left font-semibold enabled:hover:text-[var(--accent-1)]"
@@ -153,7 +147,26 @@ function SourceCard({ source: s, check, preview, retry, quick, tourAnchor }: {
       {s.error && <p role="alert" className="text-xs break-words text-[var(--tone-rose-text)]">{s.error}</p>}
       {ready ? <div className="hm-source-remix flex">
         <RemixActions source={s.id} quick={quick} />
-      </div> : s.status === "failed" && retry && <button className={action + " mt-2"} onClick={retry}>重新分析</button>}
+      </div> : s.status === "queued" ? (
+        <div className={"mt-auto h-8 px-3 rounded-[9px] border text-xs font-medium flex items-center justify-center whitespace-nowrap " + badge}>
+          <Waiting>{label}</Waiting>
+        </div>
+      ) : s.status === "processing" ? (
+        <div className="mt-auto space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className={"inline-flex items-center whitespace-nowrap rounded-md px-2 py-0.5 border font-medium " + badge}>
+              <Waiting>{label}</Waiting>
+            </span>
+            <span className="theme-text-muted tabular-nums whitespace-nowrap">{s.progress}%</span>
+          </div>
+          <ProgressBar label="视频分析进度" percent={s.progress} />
+        </div>
+      ) : (
+        <div className="mt-auto flex items-center justify-between gap-2">
+          <span className={"text-xs rounded-lg px-2 py-1 border whitespace-nowrap " + badge}>{label}</span>
+          {retry && <button type="button" className={action + " !h-8 !px-3 !text-xs whitespace-nowrap"} onClick={retry}>重新分析</button>}
+        </div>
+      )}
     </div>
   </article>;
 }
