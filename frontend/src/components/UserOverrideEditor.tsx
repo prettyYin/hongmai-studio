@@ -1,9 +1,10 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { RotateCcw, Search } from "lucide-react";
 import { Modal, ModalActions, ModalButton } from "@/components/Modal";
+import { PermissionModuleMobileSelect, PermissionModuleTree } from "@/components/PermissionModuleTree";
 import { useToast } from "@/components/Toast";
 import { api } from "@/lib/api";
-import { PERMISSION_MODULE_LABELS } from "@/lib/permissions";
+import { buildPermissionTree, findPermissionTreeNode } from "@/lib/accessFilters";
 import type { PermissionDef, UserPermissionOverrideItem, UserRecord } from "@/types/api";
 
 interface UserOverrideEditorProps {
@@ -24,30 +25,29 @@ export function UserOverrideEditor({ user, permissions, onClose, onSaved }: User
     return map;
   });
   const [query, setQuery] = useState("");
-  const [onlyOverrides, setOnlyOverrides] = useState(false);
+  const [onlyAuthorized, setOnlyAuthorized] = useState(false);
   const [moduleKey, setModuleKey] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const groups = useMemo(() => {
-    const kw = query.trim().toLowerCase();
-    const byMod = new Map<string, PermissionDef[]>();
+  const effectiveSelected = useMemo(() => {
+    const set = new Set<string>();
     for (const p of permissions) {
-      const key = p.module || "other";
-      if (!byMod.has(key)) byMod.set(key, []);
-      byMod.get(key)!.push(p);
+      const state = overrides.get(p.code);
+      if (state === "allow" || (state !== "deny" && inherited.has(p.code))) {
+        set.add(p.code);
+      }
     }
-    return Array.from(byMod, ([key, items]) => {
-      const label = PERMISSION_MODULE_LABELS[key] || key;
-      const matches = items.filter(p =>
-        (!onlyOverrides || overrides.has(p.code)) &&
-        (!kw || [label, p.name, p.code].some(v => v.toLowerCase().includes(kw)))
-      );
-      const ovCount = items.filter(p => overrides.has(p.code)).length;
-      return { key, label, matches, ovCount, total: items.length };
-    }).filter(g => g.matches.length);
-  }, [permissions, overrides, query, onlyOverrides]);
+    return set;
+  }, [permissions, overrides, inherited]);
 
-  const active = groups.find(g => g.key === moduleKey) ?? groups[0];
+  const overrideSet = useMemo(() => new Set(overrides.keys()), [overrides]);
+
+  const sections = useMemo(
+    () => buildPermissionTree(permissions, effectiveSelected, query, onlyAuthorized, overrideSet),
+    [permissions, effectiveSelected, query, onlyAuthorized, overrideSet]
+  );
+
+  const active = findPermissionTreeNode(sections, moduleKey);
   const allowCount = Array.from(overrides.values()).filter(v => v === "allow").length;
   const denyCount = Array.from(overrides.values()).filter(v => v === "deny").length;
 
@@ -70,24 +70,48 @@ export function UserOverrideEditor({ user, permissions, onClose, onSaved }: User
         effect,
       }));
       await api.patch(`/api/v1/rbac/users/${user.id}`, { permission_overrides: payload });
-      showToast(`已保存「${user.display_name || user.username}」的个人权限微调`, "success");
+      showToast(`已保存「${user.display_name || user.username}」的权限配置`, "success");
       onSaved();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "保存微调失败", "error");
+      showToast(err instanceof Error ? err.message : "保存权限失败", "error");
     } finally {
       setSaving(false);
     }
   }
 
+  function renderPermissionRow(p: PermissionDef) {
+    const baseAllowed = inherited.has(p.code);
+    const state = overrides.get(p.code) ?? "inherit";
+    return (
+      <div key={p.code} className="flex flex-wrap items-center justify-between gap-2 py-2.5 px-1">
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium truncate" title={p.code}>{p.name}</div>
+          <div className="text-[11px] theme-text-muted">
+            默认：{baseAllowed ? <span className="text-[var(--tone-emerald-text)]">已开通</span> : <span>未开通</span>}
+          </div>
+        </div>
+        <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-0.5 text-xs shrink-0">
+          {([["inherit", "默认"], ["allow", "允许"], ["deny", "禁止"]] as const).map(([key, label]) => (
+            <button key={key} type="button" onClick={() => setState(p.code, key)}
+              className={"px-2.5 py-1 rounded-md transition-colors " + (
+                state === key
+                  ? key === "allow" ? "bg-emerald-600 text-white font-semibold"
+                    : key === "deny" ? "bg-rose-600 text-white font-semibold"
+                    : "bg-[var(--surface-hover)] text-[var(--text-main)] font-semibold"
+                  : "theme-text-muted hover:text-[var(--text-main)]"
+              )}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <Modal open onClose={() => { if (!saving) onClose(); }} maxWidthClass="max-w-3xl"
-      title={`个人权限微调 ${user.display_name || user.username}`}>
+      title="用户权限">
       <form onSubmit={save} className="space-y-4 [&_button:enabled]:cursor-pointer">
-        <p className="text-xs theme-text-muted leading-relaxed">
-          公式：<span className="theme-text-main font-medium">（角色权限 ∩ 平台上限 ∩ 品牌上限）∪ 单独允许 − 单独禁止</span>。
-          默认保持「继承」即可；仅对该账号做例外放行或收回时再切换。
-        </p>
-
         <div className="rounded-2xl overflow-hidden border border-[var(--border-subtle)]">
           <div className="flex flex-wrap items-center justify-between gap-2 p-3 border-b border-[var(--border-subtle)]">
             <label className="relative flex-1 min-w-0 max-w-64">
@@ -98,80 +122,81 @@ export function UserOverrideEditor({ user, permissions, onClose, onSaved }: User
             </label>
             <div className="flex items-center gap-3 text-xs">
               <label className="flex items-center gap-1.5 cursor-pointer">
-                <input type="checkbox" className="size-4 accent-[var(--accent-1)]" checked={onlyOverrides} onChange={e => setOnlyOverrides(e.target.checked)} />
-                仅看已微调
+                <input type="checkbox" className="size-4 accent-[var(--accent-1)]" checked={onlyAuthorized} onChange={e => setOnlyAuthorized(e.target.checked)} />
+                已授权
               </label>
               {overrides.size > 0 && (
                 <button type="button" onClick={() => setOverrides(new Map())}
                   className="inline-flex items-center gap-1 theme-text-muted hover:text-[var(--text-main)]">
-                  <RotateCcw size={13} /> 清空微调
+                  <RotateCcw size={13} /> 恢复默认
                 </button>
               )}
             </div>
           </div>
 
           {active ? (
-            <div className="sm:grid sm:grid-cols-[200px_minmax(0,1fr)] sm:h-[clamp(220px,calc(90dvh_-_340px),360px)]">
-              <div className="hidden sm:block overflow-y-auto bg-[var(--surface-inset)] border-r border-[var(--border-subtle)] p-2 space-y-1">
-                {groups.map(group => (
-                  <button key={group.key} type="button" onClick={() => setModuleKey(group.key)}
-                    className={"flex w-full items-center gap-1 justify-between rounded-lg py-2 px-2.5 text-left text-[13px] " +
-                      (active.key === group.key ? "badge-crimson font-semibold" : "hover:bg-[var(--surface-hover)]")}>
-                    <span>{group.label.replace(/^系统配置 /, "")}</span>
-                    {group.ovCount > 0 && <span className="shrink-0 text-[11px] px-1.5 rounded-full bg-amber-500/20 text-amber-300 tabular-nums">{group.ovCount}</span>}
-                  </button>
-                ))}
-              </div>
+            <div className="sm:grid sm:grid-cols-[220px_minmax(0,1fr)] sm:h-[clamp(240px,calc(90dvh_-_290px),400px)]">
+              <PermissionModuleTree
+                sections={sections}
+                activeKey={active.key}
+                onSelect={setModuleKey}
+                forceExpandAll={Boolean(query.trim())}
+              />
               <div className="min-w-0 min-h-0 flex flex-col">
-                <div className="mx-4 py-2.5 border-b border-[var(--border-subtle)] text-sm font-semibold">{active.label}</div>
-                <div className="min-h-0 overflow-y-auto divide-y divide-[var(--border-subtle)]/50 px-3">
-                  {active.matches.map(p => {
-                    const baseAllowed = inherited.has(p.code);
-                    const state = overrides.get(p.code) ?? "inherit";
-                    return (
-                      <div key={p.code} className="flex flex-wrap items-center justify-between gap-2 py-2.5 px-1">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-sm font-medium truncate" title={p.code}>{p.name}</div>
-                          <div className="text-[11px] theme-text-muted">
-                            默认继承：{baseAllowed ? <span className="text-emerald-400">允许</span> : <span>未开放</span>}
-                          </div>
+                <PermissionModuleMobileSelect
+                  sections={sections}
+                  activeKey={active.key}
+                  onSelect={setModuleKey}
+                />
+                <div className="mx-4 py-2.5 border-b border-[var(--border-subtle)] text-sm font-semibold">{active.fullLabel}</div>
+                <div className="min-h-0 overflow-y-auto px-3 max-sm:max-h-[clamp(160px,calc(90dvh_-_460px),280px)]">
+                  {active.children.length > 0 ? (
+                    active.children.map(child => (
+                      <div key={child.key} className="mb-1 last:mb-0">
+                        <div className="sticky top-0 z-10 bg-[var(--surface)]/95 backdrop-blur-sm px-1 py-1.5 text-xs font-semibold theme-text-muted border-b border-[var(--border-subtle)]">
+                          {child.label}
                         </div>
-                        <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-0.5 text-xs shrink-0">
-                          {([["inherit", "继承"], ["allow", "+允许"], ["deny", "−禁止"]] as const).map(([key, label]) => (
-                            <button key={key} type="button" onClick={() => setState(p.code, key)}
-                              className={"px-2.5 py-1 rounded-md transition-colors " + (
-                                state === key
-                                  ? key === "allow" ? "bg-emerald-600 text-white font-semibold"
-                                    : key === "deny" ? "bg-rose-600 text-white font-semibold"
-                                    : "bg-[var(--surface-hover)] text-[var(--text-main)] font-semibold"
-                                  : "theme-text-muted hover:text-[var(--text-main)]"
-                              )}>
-                              {label}
-                            </button>
-                          ))}
+                        <div className="divide-y divide-[var(--border-subtle)]/50">
+                          {child.matches.map(renderPermissionRow)}
                         </div>
                       </div>
-                    );
-                  })}
+                    ))
+                  ) : (
+                    <div className="divide-y divide-[var(--border-subtle)]/50">
+                      {active.matches.map(renderPermissionRow)}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
           ) : (
-            <div className="grid place-content-center h-40 text-sm theme-text-muted">
-              {onlyOverrides ? "该账号暂未设置个人微调" : "没有匹配的权限"}
+            <div className="grid place-content-center text-center h-40 text-sm theme-text-muted">
+              {query.trim() ? "没有匹配的权限" : onlyAuthorized ? "当前没有已授权的权限" : "暂无可用权限"}
+              {(query.trim() || onlyAuthorized) && (
+                <button type="button" className="theme-text-accent mt-2"
+                  onClick={() => { setQuery(""); setOnlyAuthorized(false); }}>
+                  查看全部权限
+                </button>
+              )}
             </div>
           )}
         </div>
 
         <ModalActions>
           <span className="text-xs theme-text-muted tabular-nums mr-auto">
-            已微调：<span className="text-emerald-400 font-semibold">+{allowCount} 允许</span>
-            {" "}
-            <span className="text-rose-400 font-semibold">−{denyCount} 禁止</span>
+            已授权 <strong className="theme-text-main">{effectiveSelected.size}</strong> 项
+            {(allowCount > 0 || denyCount > 0) && (
+              <>
+                {" · "}
+                {allowCount > 0 && <span className="text-[var(--tone-emerald-text)] font-semibold">允许 +{allowCount}</span>}
+                {allowCount > 0 && denyCount > 0 && " "}
+                {denyCount > 0 && <span className="text-[var(--tone-rose-text)] font-semibold">禁止 −{denyCount}</span>}
+              </>
+            )}
           </span>
           <ModalButton onClick={onClose} disabled={saving}>取消</ModalButton>
           <ModalButton variant="primary" type="submit" disabled={saving}>
-            {saving ? "保存中…" : "保存微调"}
+            {saving ? "保存中…" : "保存"}
           </ModalButton>
         </ModalActions>
       </form>

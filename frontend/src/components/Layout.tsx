@@ -54,13 +54,6 @@ const NAV_ITEMS: NavItem[] = [
     section: "main",
   },
   {
-    to: "/feishu",
-    label: "飞书通知",
-    icon: <Bell className="w-4 h-4" />,
-    perm: PERMS.FEISHU_READ,
-    section: "main",
-  },
-  {
     to: "/materials",
     label: "包装台账",
     icon: <Layers className="w-4 h-4" />,
@@ -86,6 +79,13 @@ const NAV_ITEMS: NavItem[] = [
     label: "视频可见性",
     icon: <EyeOff className="w-4 h-4" />,
     perm: PERMS.VISIBILITY_READ,
+    section: "main",
+  },
+  {
+    to: "/feishu",
+    label: "飞书通知",
+    icon: <Bell className="w-4 h-4" />,
+    perm: PERMS.FEISHU_READ,
     section: "main",
   },
   {

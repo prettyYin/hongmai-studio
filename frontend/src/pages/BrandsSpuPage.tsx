@@ -796,7 +796,7 @@ export function BrandsSpuPage() {
       <Modal
         open={brandModalOpen}
         onClose={() => setBrandModalOpen(false)}
-        title={editingBrand ? `编辑品牌 ${editingBrand.name}` : "新增品牌"}
+        title={editingBrand ? "编辑品牌" : "新增品牌"}
       >
         <form onSubmit={handleSaveBrand} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -894,11 +894,7 @@ export function BrandsSpuPage() {
       <Modal
         open={spuModalOpen}
         onClose={() => setSpuModalOpen(false)}
-        title={
-          editingSpu
-            ? `编辑商品 ${editingSpu.name}`
-            : `新增商品 ${selectedBrand?.name || ""}`
-        }
+        title={editingSpu ? "编辑商品" : "新增商品"}
       >
         <form onSubmit={handleSaveSpu} className="space-y-4">
           <div>
@@ -956,7 +952,7 @@ export function BrandsSpuPage() {
       <Modal
         open={batchModalOpen}
         onClose={() => setBatchModalOpen(false)}
-        title={`批量导入商品 ${selectedBrand?.name || ""}`}
+        title="批量导入商品"
         subtitle="每行一条，支持「商品名称」或「商品名称|商品编码|商品说明」格式，重名条目将自动幂等跳过"
       >
         <form onSubmit={handleBatchImportSpu} className="space-y-4">

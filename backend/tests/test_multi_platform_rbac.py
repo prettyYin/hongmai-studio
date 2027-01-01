@@ -47,6 +47,7 @@ def test_seed_presets_and_clip_lab_backfill():
     try:
         platforms = {p.code: p for p in db.scalars(select(Platform)).all()}
         assert set(platforms.keys()) == {"douyin", "kuaishou", "xiaohongshu", "wechat_channels", "tmall"}
+        assert all(p.is_system is False for p in platforms.values())
         assert platforms["kuaishou"].restrict_permissions is False
         for code in ("douyin", "xiaohongshu", "wechat_channels", "tmall"):
             assert platforms[code].restrict_permissions is True
@@ -312,6 +313,65 @@ def test_brand_ceiling_requires_rbac_update_and_platform_code_filters():
         )
         assert r_admin_brand.status_code == 200
         assert r_admin_brand.json()["restrict_permissions"] is True
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+def test_default_platforms_deletable_and_not_reseeded():
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import StaticPool
+    from app.api.deps import get_db
+    from app.core.security import create_access_token
+    from app.main import app
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
+    Base.metadata.create_all(bind=engine)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    db = TestingSession()
+    seed_database(db)
+
+    def _override_db():
+        s = TestingSession()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    try:
+        app.dependency_overrides[get_db] = _override_db
+        client = TestClient(app)
+
+        admin = db.scalar(select(User).where(User.username == "admin"))
+        assert admin is not None
+        admin_tok, _ = create_access_token(admin.id, admin.username, ["super_admin"])
+        headers = {"Authorization": f"Bearer {admin_tok}"}
+
+        tmall = db.scalar(select(Platform).where(Platform.code == "tmall"))
+        ks = db.scalar(select(Platform).where(Platform.code == "kuaishou"))
+        assert tmall is not None and ks is not None
+        assert tmall.is_system is False and ks.is_system is False
+
+        # Bound platform still returns 409
+        ks_user = _new_user(db, "ks_bound_u", "operation_specialist", [], [ks])
+        assert ks_user.id is not None
+        r_bound = client.delete(f"/api/v1/platforms/{ks.id}", headers=headers)
+        assert r_bound.status_code == 409
+
+        # Unbound default platform can be deleted
+        r_del = client.delete(f"/api/v1/platforms/{tmall.id}", headers=headers)
+        assert r_del.status_code == 200
+
+        # Re-running seed_database must NOT recreate the deleted platform
+        db.expire_all()
+        seed_database(db)
+        remaining_codes = {p.code for p in db.scalars(select(Platform)).all()}
+        assert "tmall" not in remaining_codes
     finally:
         app.dependency_overrides.clear()
         db.close()

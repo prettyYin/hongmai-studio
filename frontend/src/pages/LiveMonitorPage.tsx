@@ -1197,7 +1197,7 @@ export function LiveMonitorPage() {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editingRoom ? `编辑直播间 ${editingRoom.anchor_name}` : "新增监控直播间"}
+        title={editingRoom ? "编辑直播间" : "新增监控直播间"}
       >
         <form onSubmit={handleSubmitRoom} className="space-y-4">
           {brands.length > 0 && (
@@ -1605,7 +1605,7 @@ export function LiveMonitorPage() {
       <Modal
         open={Boolean(logsRoom)}
         onClose={() => setLogsRoom(null)}
-        title={`状态与异常日志 ${logsRoom?.anchor_name || ""}`}
+        title="状态与异常日志"
         maxWidthClass="max-w-2xl"
       >
         {logsLoading ? (

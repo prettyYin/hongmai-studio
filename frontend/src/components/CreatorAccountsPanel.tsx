@@ -417,7 +417,7 @@ export function CreatorAccountsPanel({
           setCookieOpen(false);
           setEditingAccount(null);
         }}
-        title={editingAccount ? `编辑创作者账号：${editingAccount.label}` : "粘贴 Cookie 绑定创作者账号"}
+        title={editingAccount ? "编辑创作者账号" : "粘贴 Cookie 绑定创作者账号"}
       >
         <form onSubmit={handleSaveCookie} className="space-y-4">
           {brands.length > 0 && (
@@ -521,7 +521,7 @@ export function CreatorAccountsPanel({
       <Modal
         open={qrOpen}
         onClose={closeQrModal}
-        title={qrTargetAccount ? `重新扫码续登：${qrTargetAccount.label}` : "扫描二维码登录"}
+        title={qrTargetAccount ? "重新扫码续登" : "扫描二维码登录"}
       >
         <div className="space-y-4">
           {!qrTargetAccount && brands.length > 0 && (

@@ -174,8 +174,6 @@ def delete_platform(
     platform = db.scalar(select(Platform).where(Platform.id == platform_id))
     if platform is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="平台不存在")
-    if platform.is_system:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="系统内置平台不可删除，可设为停用")
     bound_count = int(
         db.scalar(
             select(func.count(User.id))

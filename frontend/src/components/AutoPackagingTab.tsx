@@ -304,7 +304,6 @@ export function AutoPackagingTab({
     kind: "dry_run" | "run_now";
   } | null>(null);
   const [dryRunResult, setDryRunResult] = useState<AutoPackagingDryRunResponse | null>(null);
-  const [dryRunRuleRef, setDryRunRuleRef] = useState<AutoPackagingRule | null>(null);
   const [runsModalRule, setRunsModalRule] = useState<AutoPackagingRule | null>(null);
   const [runsList, setRunsList] = useState<AutoPackagingRun[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
@@ -740,7 +739,6 @@ export function AutoPackagingTab({
       const res = await api.post<AutoPackagingDryRunResponse>(
         `/api/v1/automation/rules/${rule.id}/dry-run`
       );
-      setDryRunRuleRef(rule);
       setDryRunResult(res);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "试运行预览失败", "error");
@@ -1087,7 +1085,7 @@ export function AutoPackagingTab({
       <Modal
         open={editorOpen}
         onClose={() => !savingRule && setEditorOpen(false)}
-        title={editingRule ? `编辑自动化规则 ${editingRule.name}` : "新建规则"}
+        title={editingRule ? "编辑自动化规则" : "新建规则"}
         subtitle="新规则默认关闭，开启前可试运行"
         maxWidthClass="max-w-4xl"
       >
@@ -1633,9 +1631,8 @@ export function AutoPackagingTab({
         open={Boolean(dryRunResult)}
         onClose={() => {
           setDryRunResult(null);
-          setDryRunRuleRef(null);
         }}
-        title={`试运行预览 ${dryRunRuleRef?.name || ""}`}
+        title="试运行预览"
         subtitle="本次仅扫描匹配，不会入库或扣费下单"
         maxWidthClass="max-w-5xl"
       >
@@ -1767,7 +1764,7 @@ export function AutoPackagingTab({
       <Modal
         open={Boolean(runsModalRule)}
         onClose={() => setRunsModalRule(null)}
-        title={`执行日志 ${runsModalRule?.name || ""}`}
+        title="执行日志"
         maxWidthClass="max-w-3xl"
       >
         {runsLoading ? (

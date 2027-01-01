@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from "react";
 import { LockKeyhole, Search } from "lucide-react";
 import { Modal, ModalActions, ModalButton } from "@/components/Modal";
+import { PermissionModuleMobileSelect, PermissionModuleTree } from "@/components/PermissionModuleTree";
 import { useToast } from "@/components/Toast";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { permissionGroups, setPermissionsChecked } from "@/lib/accessFilters";
+import { buildPermissionTree, findPermissionTreeNode, setPermissionsChecked } from "@/lib/accessFilters";
 import { PERMS } from "@/lib/permissions";
 import type { PermissionDef, RoleRecord } from "@/types/api";
 
@@ -34,8 +35,8 @@ export function RoleEditor({ role, permissions, onClose, onSaved }: RoleEditorPr
   const [onlySelected, setOnlySelected] = useState(false);
   const [moduleKey, setModuleKey] = useState("");
 
-  const modules = permissionGroups(permissions, selected, query, onlySelected);
-  const active = modules.find(group => group.key === moduleKey) ?? modules[0];
+  const sections = buildPermissionTree(permissions, selected, query, onlySelected);
+  const active = findPermissionTreeNode(sections, moduleKey);
   const allChecked = active?.matches.every(p => selected.has(p.code));
   const limited = active && active.matches.length < active.total;
 
@@ -67,6 +68,18 @@ export function RoleEditor({ role, permissions, onClose, onSaved }: RoleEditorPr
     } finally {
       setSaving(false);
     }
+  }
+
+  function renderCheckboxRow(p: PermissionDef) {
+    return (
+      <label key={p.code} title={p.code}
+        className={"flex gap-3 px-2 py-3 sm:py-2 text-sm items-center rounded-lg hover:bg-[var(--surface-hover)] " +
+          (editable && !fixed ? "cursor-pointer" : "")}>
+        <input type="checkbox" className={checkbox} checked={selected.has(p.code)}
+          disabled={!editable || fixed || saving} onChange={e => change([p], e.target.checked)} />
+        {p.name}
+      </label>
+    );
   }
 
   return (
@@ -107,52 +120,51 @@ export function RoleEditor({ role, permissions, onClose, onSaved }: RoleEditorPr
             </label>
           </div>
           {active ? (
-            <div className="sm:grid sm:grid-cols-[216px_minmax(0,1fr)] sm:grid-rows-1 sm:h-[clamp(210px,calc(90dvh_-_308px),364px)]">
-              <div className="hidden sm:block overflow-y-auto bg-[var(--surface-inset)] border-r border-[var(--border-subtle)] p-2 space-y-1"
-                role="group" aria-label="权限模块">
-                {modules.map(group => (
-                  <button key={group.key} type="button" aria-pressed={active.key === group.key}
-                    title={group.label} onClick={() => setModuleKey(group.key)}
-                    className={"flex w-full items-center gap-1 justify-between rounded-lg py-2.5 px-2.5 text-left text-[13px] cursor-pointer " +
-                      (active.key === group.key ? "badge-crimson font-semibold" : "hover:bg-[var(--surface-hover)]")}>
-                    <span>{group.label.replace(/^系统配置 /, "")}</span>
-                    <span className="shrink-0 text-xs tabular-nums opacity-75">{group.count}/{group.total}</span>
-                  </button>
-                ))}
-              </div>
+            <div className="sm:grid sm:grid-cols-[220px_minmax(0,1fr)] sm:grid-rows-1 sm:h-[clamp(220px,calc(90dvh_-_308px),380px)]">
+              <PermissionModuleTree
+                sections={sections}
+                activeKey={active.key}
+                onSelect={setModuleKey}
+                forceExpandAll={Boolean(query.trim())}
+              />
               <div className="min-w-0 min-h-0 flex flex-col">
-                <select className="sm:hidden theme-select h-9 text-sm rounded-lg mx-3 mt-3 px-2"
-                  aria-label="选择权限模块" value={active.key} onChange={e => setModuleKey(e.target.value)}>
-                  {modules.map(group => <option value={group.key} key={group.key}>
-                    {group.label}（{group.count}/{group.total}）
-                  </option>)}
-                </select>
+                <PermissionModuleMobileSelect
+                  sections={sections}
+                  activeKey={active.key}
+                  onSelect={setModuleKey}
+                />
                 <div className="flex items-center justify-between gap-2 mx-4 py-3 border-b border-[var(--border-subtle)]">
-                  <h4 className="hidden sm:block text-sm font-semibold">{active.label}</h4>
+                  <h4 className="hidden sm:block text-sm font-semibold">{active.fullLabel}</h4>
                   <span className="sm:hidden text-xs theme-text-muted">{active.matches.length} 项权限</span>
                   {editable && !fixed && (
                     <button type="button" disabled={saving} className="shrink-0 text-xs font-medium theme-text-accent hover:underline cursor-pointer"
                       onClick={() => change(active.matches, !allChecked)}>
-                      {limited ? (allChecked ? "取消这 " : "全选这 ") + active.matches.length + " 项"
-                        : allChecked ? "清空本模块" : "全选本模块"}
+                      {limited
+                        ? (allChecked ? "取消这 " : "全选这 ") + active.matches.length + " 项"
+                        : active.children.length > 0
+                          ? allChecked ? "清空本组" : "全选本组"
+                          : allChecked ? "清空本模块" : "全选本模块"}
                     </button>
                   )}
                 </div>
                 <div key={active.key} className="min-h-0 overflow-y-auto max-sm:max-h-[clamp(128px,calc(90dvh_-_480px),256px)] px-2 py-0.5">
-                  {active.matches.map(p => (
-                    <label key={p.code} title={p.code}
-                      className={"flex gap-3 px-2 py-3 sm:py-2 text-sm items-center rounded-lg hover:bg-[var(--surface-hover)] " +
-                        (editable && !fixed ? "cursor-pointer" : "")}>
-                      <input type="checkbox" className={checkbox} checked={selected.has(p.code)}
-                        disabled={!editable || fixed || saving} onChange={e => change([p], e.target.checked)} />
-                      {p.name}
-                    </label>
-                  ))}
+                  {active.children.length > 0 ? (
+                    active.children.map(child => (
+                      <div key={child.key} className="mb-1 last:mb-0">
+                        <div className="sticky top-0 z-10 bg-[var(--surface)]/95 backdrop-blur-sm px-2 py-1.5 text-xs font-semibold theme-text-muted border-b border-[var(--border-subtle)]">
+                          {child.label}
+                        </div>
+                        {child.matches.map(renderCheckboxRow)}
+                      </div>
+                    ))
+                  ) : (
+                    active.matches.map(renderCheckboxRow)
+                  )}
                 </div>
               </div>
             </div>
           ) : (
-            <div className="grid place-content-center text-center text-sm theme-text-muted h-48 sm:h-[clamp(210px,calc(90dvh_-_308px),364px)]">
+            <div className="grid place-content-center text-center text-sm theme-text-muted h-48 sm:h-[clamp(220px,calc(90dvh_-_308px),380px)]">
               {query.trim() ? "没有匹配的权限" : onlySelected ? "还没有选择权限" : "暂无可用权限"}
               {(query.trim() || onlySelected) && <button type="button" className="theme-text-accent mt-2"
                 onClick={() => { setQuery(""); setOnlySelected(false); }}>查看全部权限</button>}

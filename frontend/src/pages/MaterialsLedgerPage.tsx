@@ -4628,7 +4628,7 @@ export function MaterialsLedgerPage() {
       <Modal
         open={Boolean(pkgMaterial)}
         onClose={() => !submittingOrder && setPkgMaterial(null)}
-        title={`一站式包装工作台 素材ID ${pkgMaterial?.photo_id || ""}`}
+        title="一站式包装工作台"
         maxWidthClass="max-w-4xl"
       >
         {pkgMaterial && (() => {

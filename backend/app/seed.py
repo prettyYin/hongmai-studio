@@ -23,7 +23,7 @@ DEFAULT_PLATFORMS: list[dict[str, object]] = [
         "accent_color": "#fe2c55",
         "sort_order": 1,
         "is_active": True,
-        "is_system": True,
+        "is_system": False,
         "restrict_permissions": True,
         "allowed_permissions": DEFAULT_CLIP_ONLY_ALLOWED_PERMS,
     },
@@ -33,7 +33,7 @@ DEFAULT_PLATFORMS: list[dict[str, object]] = [
         "accent_color": "#ff5000",
         "sort_order": 2,
         "is_active": True,
-        "is_system": True,
+        "is_system": False,
         "restrict_permissions": False,
         "allowed_permissions": [],
     },
@@ -43,7 +43,7 @@ DEFAULT_PLATFORMS: list[dict[str, object]] = [
         "accent_color": "#ff2442",
         "sort_order": 3,
         "is_active": True,
-        "is_system": True,
+        "is_system": False,
         "restrict_permissions": True,
         "allowed_permissions": DEFAULT_CLIP_ONLY_ALLOWED_PERMS,
     },
@@ -53,7 +53,7 @@ DEFAULT_PLATFORMS: list[dict[str, object]] = [
         "accent_color": "#07c160",
         "sort_order": 4,
         "is_active": True,
-        "is_system": True,
+        "is_system": False,
         "restrict_permissions": True,
         "allowed_permissions": DEFAULT_CLIP_ONLY_ALLOWED_PERMS,
     },
@@ -63,7 +63,7 @@ DEFAULT_PLATFORMS: list[dict[str, object]] = [
         "accent_color": "#ff0036",
         "sort_order": 5,
         "is_active": True,
-        "is_system": True,
+        "is_system": False,
         "restrict_permissions": True,
         "allowed_permissions": DEFAULT_CLIP_ONLY_ALLOWED_PERMS,
     },
@@ -300,25 +300,39 @@ def seed_database(db: Session) -> None:
                 by_name.code = code
                 existing_brands_by_lower_code[code.lower()] = by_name
 
-    # 6. Default Platforms (create if missing; preserve admin-edited policies)
+    # 6. Default Platforms (one-time init & clear is_system so deleted platforms stay deleted)
     all_platforms = list(db.scalars(select(Platform)).all())
     existing_platforms = {p.code.lower(): p for p in all_platforms}
-    for p_cfg in DEFAULT_PLATFORMS:
-        p_code = str(p_cfg["code"]).lower()
-        if p_code not in existing_platforms:
-            platform = Platform(
-                code=str(p_cfg["code"]),
-                name=str(p_cfg["name"]),
-                accent_color=str(p_cfg["accent_color"]),
-                sort_order=int(p_cfg["sort_order"]),  # type: ignore[arg-type]
-                is_active=bool(p_cfg["is_active"]),
-                is_system=bool(p_cfg["is_system"]),
-                restrict_permissions=bool(p_cfg["restrict_permissions"]),
-                allowed_permissions=list(p_cfg["allowed_permissions"]),  # type: ignore[arg-type]
+    default_platforms_flag = db.scalar(
+        select(SystemConfig).where(SystemConfig.key == "rbac_default_platforms_seeded_v1")
+    )
+    if default_platforms_flag is None:
+        for p in all_platforms:
+            if p.is_system:
+                p.is_system = False
+        for p_cfg in DEFAULT_PLATFORMS:
+            p_code = str(p_cfg["code"]).lower()
+            if p_code not in existing_platforms:
+                platform = Platform(
+                    code=str(p_cfg["code"]),
+                    name=str(p_cfg["name"]),
+                    accent_color=str(p_cfg["accent_color"]),
+                    sort_order=int(p_cfg["sort_order"]),  # type: ignore[arg-type]
+                    is_active=bool(p_cfg["is_active"]),
+                    is_system=False,
+                    restrict_permissions=bool(p_cfg["restrict_permissions"]),
+                    allowed_permissions=list(p_cfg["allowed_permissions"]),  # type: ignore[arg-type]
+                )
+                db.add(platform)
+                existing_platforms[p_code] = platform
+        db.add(
+            SystemConfig(
+                key="rbac_default_platforms_seeded_v1",
+                value=True,
+                description="One-time default platforms initialization and clearing is_system",
             )
-            db.add(platform)
-            existing_platforms[p_code] = platform
-    db.flush()
+        )
+        db.flush()
 
     # 7. One-time backfill: grant clip_lab:* to existing operation_specialist & operations_manager
     clip_roles_flag = db.scalar(select(SystemConfig).where(SystemConfig.key == "rbac_clip_lab_roles_backfilled_v1"))

@@ -1133,7 +1133,7 @@ export function CommentLibraryPage() {
       <Modal
         open={groupModalOpen}
         onClose={() => setGroupModalOpen(false)}
-        title={editingGroup ? `编辑评论内容分组 ${editingGroup.name}` : "新建评论内容分组"}
+        title={editingGroup ? "编辑评论内容分组" : "新建评论内容分组"}
       >
         <form onSubmit={handleSaveGroup} className="space-y-4">
           <div>

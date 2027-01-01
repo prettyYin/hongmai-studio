@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { Search, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Modal, ModalActions, ModalButton } from "@/components/Modal";
+import { PermissionModuleMobileSelect, PermissionModuleTree } from "@/components/PermissionModuleTree";
 import { useToast } from "@/components/Toast";
 import { api } from "@/lib/api";
-import { permissionGroups, setPermissionsChecked } from "@/lib/accessFilters";
+import { buildPermissionTree, findPermissionTreeNode, setPermissionsChecked } from "@/lib/accessFilters";
 import { invalidateClipPlatformsCache } from "@/lib/clipPlatforms";
 import type { BrandItem, PermissionDef, PlatformRecord } from "@/types/api";
 
@@ -53,8 +54,8 @@ export function ScopePolicyEditor(props: ScopePolicyEditorProps) {
   const [moduleKey, setModuleKey] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const modules = permissionGroups(permissions, selected, query, onlySelected);
-  const active = modules.find(g => g.key === moduleKey) ?? modules[0];
+  const sections = buildPermissionTree(permissions, selected, query, onlySelected);
+  const active = findPermissionTreeNode(sections, moduleKey);
   const allChecked = active?.matches.every(p => selected.has(p.code));
   const limited = active && active.matches.length < active.total;
 
@@ -94,25 +95,35 @@ export function ScopePolicyEditor(props: ScopePolicyEditorProps) {
           await api.post("/api/v1/platforms", { ...payload, code: code.trim().toLowerCase() });
         }
         invalidateClipPlatformsCache();
-        showToast(editingPlatform ? "平台与权限策略已更新" : "已新增平台", "success");
+        showToast(editingPlatform ? "平台权限已更新" : "已新增平台", "success");
       } else if (editingBrand) {
         await api.patch(`/api/v1/brands/${editingBrand.id}`, {
           restrict_permissions: restrict,
           allowed_permissions: restrict ? Array.from(selected) : [],
         });
-        showToast(`已更新品牌「${editingBrand.name}」权限上限`, "success");
+        showToast(`已更新品牌「${editingBrand.name}」的权限范围`, "success");
       }
       onSaved();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "保存策略失败", "error");
+      showToast(err instanceof Error ? err.message : "保存失败", "error");
     } finally {
       setSaving(false);
     }
   }
 
+  function renderCheckboxRow(p: PermissionDef) {
+    return (
+      <label key={p.code} title={p.code} className="flex gap-3 px-2 py-2 text-sm items-center rounded-lg hover:bg-[var(--surface-hover)] cursor-pointer">
+        <input type="checkbox" className={checkbox} checked={selected.has(p.code)} disabled={saving}
+          onChange={e => setSelected(prev => setPermissionsChecked(prev, [p], e.target.checked))} />
+        {p.name}
+      </label>
+    );
+  }
+
   const title = isPlatform
-    ? (editingPlatform ? `编辑平台策略 ${editingPlatform.name}` : "新增平台")
-    : `配置品牌权限上限 ${editingBrand?.name ?? ""}`;
+    ? (editingPlatform ? "平台权限" : "新增平台")
+    : "品牌权限";
 
   return (
     <Modal open onClose={() => { if (!saving) onClose(); }} maxWidthClass="max-w-3xl" title={title}>
@@ -150,19 +161,12 @@ export function ScopePolicyEditor(props: ScopePolicyEditorProps) {
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-4 py-3">
-          <label className="flex items-start gap-2.5 cursor-pointer">
-            <input type="checkbox" className={checkbox + " mt-0.5"} checked={restrict} onChange={e => setRestrict(e.target.checked)} />
-            <div>
-              <div className="text-sm font-semibold inline-flex items-center gap-1.5">
-                {restrict ? <ShieldAlert size={15} className="text-amber-400" /> : <ShieldCheck size={15} className="text-emerald-400" />}
-                启用权限上限约束
-              </div>
-              <p className="text-xs theme-text-muted mt-0.5">
-                {restrict
-                  ? "仅属该范围的用户，其角色权限将与下方勾选列表取交集（同维度多选取并集，跨维度取交集）。"
-                  : "当前不限制：保持用户原有角色的完整权限。"}
-              </p>
-            </div>
+          <label className="flex items-center gap-2.5 cursor-pointer">
+            <input type="checkbox" className={checkbox} checked={restrict} onChange={e => setRestrict(e.target.checked)} />
+            <span className="text-sm font-semibold inline-flex items-center gap-1.5">
+              {restrict ? <ShieldAlert size={15} className="text-[var(--tone-amber-text)]" /> : <ShieldCheck size={15} className="text-[var(--tone-emerald-text)]" />}
+              限制可用权限
+            </span>
           </label>
           {isPlatform && (
             <label className="flex items-center gap-2 text-xs cursor-pointer shrink-0">
@@ -177,7 +181,7 @@ export function ScopePolicyEditor(props: ScopePolicyEditorProps) {
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="theme-text-muted">快捷模板：</span>
               <button type="button" onClick={() => applyPreset("clip_plus_read")} className="px-2.5 py-1 rounded-lg badge-crimson hover:brightness-110">
-                仅剪辑全开 + 其余仅查看
+                剪辑全开 + 其余只读
               </button>
               <button type="button" onClick={() => applyPreset("read_only")} className="px-2.5 py-1 rounded-lg theme-btn-secondary">
                 全站仅查看
@@ -204,33 +208,44 @@ export function ScopePolicyEditor(props: ScopePolicyEditorProps) {
                 </label>
               </div>
               {active ? (
-                <div className="sm:grid sm:grid-cols-[200px_minmax(0,1fr)] sm:h-[clamp(200px,calc(90dvh_-_380px),320px)]">
-                  <div className="hidden sm:block overflow-y-auto bg-[var(--surface-inset)] border-r border-[var(--border-subtle)] p-2 space-y-1">
-                    {modules.map(group => (
-                      <button key={group.key} type="button" onClick={() => setModuleKey(group.key)}
-                        className={"flex w-full items-center gap-1 justify-between rounded-lg py-2 px-2.5 text-left text-[13px] " +
-                          (active.key === group.key ? "badge-crimson font-semibold" : "hover:bg-[var(--surface-hover)]")}>
-                        <span>{group.label.replace(/^系统配置 /, "")}</span>
-                        <span className="shrink-0 text-xs tabular-nums opacity-75">{group.count}/{group.total}</span>
-                      </button>
-                    ))}
-                  </div>
+                <div className="sm:grid sm:grid-cols-[220px_minmax(0,1fr)] sm:h-[clamp(220px,calc(90dvh_-_360px),360px)]">
+                  <PermissionModuleTree
+                    sections={sections}
+                    activeKey={active.key}
+                    onSelect={setModuleKey}
+                    forceExpandAll={Boolean(query.trim())}
+                  />
                   <div className="min-w-0 min-h-0 flex flex-col">
+                    <PermissionModuleMobileSelect
+                      sections={sections}
+                      activeKey={active.key}
+                      onSelect={setModuleKey}
+                    />
                     <div className="flex items-center justify-between gap-2 mx-4 py-2.5 border-b border-[var(--border-subtle)]">
-                      <h4 className="text-sm font-semibold">{active.label}</h4>
+                      <h4 className="hidden sm:block text-sm font-semibold">{active.fullLabel}</h4>
+                      <span className="sm:hidden text-xs theme-text-muted">{active.matches.length} 项权限</span>
                       <button type="button" disabled={saving} className="shrink-0 text-xs font-medium theme-text-accent hover:underline"
                         onClick={() => setSelected(prev => setPermissionsChecked(prev, active.matches, !allChecked))}>
-                        {limited ? (allChecked ? "取消这 " : "全选这 ") + active.matches.length + " 项" : allChecked ? "清空本模块" : "全选本模块"}
+                        {limited
+                          ? (allChecked ? "取消这 " : "全选这 ") + active.matches.length + " 项"
+                          : active.children.length > 0
+                            ? allChecked ? "清空本组" : "全选本组"
+                            : allChecked ? "清空本模块" : "全选本模块"}
                       </button>
                     </div>
-                    <div className="min-h-0 overflow-y-auto px-2 py-0.5">
-                      {active.matches.map(p => (
-                        <label key={p.code} title={p.code} className="flex gap-3 px-2 py-2 text-sm items-center rounded-lg hover:bg-[var(--surface-hover)] cursor-pointer">
-                          <input type="checkbox" className={checkbox} checked={selected.has(p.code)} disabled={saving}
-                            onChange={e => setSelected(prev => setPermissionsChecked(prev, [p], e.target.checked))} />
-                          {p.name}
-                        </label>
-                      ))}
+                    <div className="min-h-0 overflow-y-auto px-2 py-0.5 max-sm:max-h-[clamp(140px,calc(90dvh_-_480px),260px)]">
+                      {active.children.length > 0 ? (
+                        active.children.map(child => (
+                          <div key={child.key} className="mb-1 last:mb-0">
+                            <div className="sticky top-0 z-10 bg-[var(--surface)]/95 backdrop-blur-sm px-2 py-1.5 text-xs font-semibold theme-text-muted border-b border-[var(--border-subtle)]">
+                              {child.label}
+                            </div>
+                            {child.matches.map(renderCheckboxRow)}
+                          </div>
+                        ))
+                      ) : (
+                        active.matches.map(renderCheckboxRow)
+                      )}
                     </div>
                   </div>
                 </div>
@@ -243,11 +258,11 @@ export function ScopePolicyEditor(props: ScopePolicyEditorProps) {
 
         <ModalActions>
           <span className="text-xs theme-text-muted tabular-nums mr-auto">
-            {restrict ? <>允许上限 <strong className="theme-text-main">{selected.size}</strong> / {permissions.length}</> : "当前不限制权限"}
+            {restrict ? <>已开放 <strong className="theme-text-main">{selected.size}</strong> / {permissions.length} 项</> : "不限制权限"}
           </span>
           <ModalButton onClick={onClose} disabled={saving}>取消</ModalButton>
           <ModalButton variant="primary" type="submit" disabled={saving}>
-            {saving ? "保存中…" : "保存策略"}
+            {saving ? "保存中…" : "保存"}
           </ModalButton>
         </ModalActions>
       </form>

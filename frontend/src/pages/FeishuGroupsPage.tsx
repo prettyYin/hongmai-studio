@@ -431,7 +431,7 @@ export function FeishuGroupsPage() {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editingGroup ? `编辑通知组 ${editingGroup.name}` : "新建通知组"}
+        title={editingGroup ? "编辑通知组" : "新建通知组"}
         maxWidthClass="max-w-2xl"
       >
         <form onSubmit={handleSave} className="space-y-4">
@@ -576,7 +576,7 @@ export function FeishuGroupsPage() {
       <Modal
         open={Boolean(logsGroup)}
         onClose={() => setLogsGroup(null)}
-        title={`推送记录 ${logsGroup?.name || ""}`}
+        title="推送记录"
         maxWidthClass="max-w-2xl"
       >
         {logsLoading ? (

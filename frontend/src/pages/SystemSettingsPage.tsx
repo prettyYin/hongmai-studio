@@ -2199,7 +2199,7 @@ export function SystemSettingsPage() {
           setQrTargetItem(null);
           setQrModalOpen(false);
         }}
-        title={qrTargetItem ? `重新扫码续登：${qrTargetItem.label}` : "扫描二维码登录"}
+        title={qrTargetItem ? "重新扫码续登" : "扫描二维码登录"}
       >
         <div className="space-y-4 text-xs text-center">
           <p className="text-[var(--text-muted)]">
