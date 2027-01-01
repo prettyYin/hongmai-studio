@@ -7,7 +7,7 @@ from typing import Literal
 from zipfile import ZipFile
 import shutil
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import select, update
@@ -18,7 +18,7 @@ from app.api.v1.clip_lab import DB, Exporter, PRIVATE_MEDIA, Reader, _one, _sour
 from app.api.v1.clip_remix import _checked, _file, _job, _require_script
 from app.config import settings
 from app.core.rbac import is_admin_or_super, user_has_permissions
-from app.services import clip_dialogue, clip_dub
+from app.services import clip_custom_replace, clip_dialogue, clip_dub
 from app.models.clip_studio import ClipSpeechDraft
 from app.models import ClipJob, ClipSource, utcnow_naive
 from app.models.clip_studio import ClipLocks, ClipOutput
@@ -94,6 +94,16 @@ class Items(BaseModel):
     ids: list[StrictInt] = Field(min_length=1)
 
 
+class CustomReplaceSave(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    audio_mode: Literal["original", "donor"]
+    has_subtitles: bool = False
+    trim_start_ms: StrictInt = Field(default=0, ge=0)
+    trim_end_ms: StrictInt | None = Field(default=None, gt=0)
+    override_children: bool = False
+    apply_staged: bool = True
+
+
 def _commit(db):
     try:
         db.commit()
@@ -149,7 +159,16 @@ def _current(db, user, source, data, *, result=None):
             if not (result or data.trial):
                 _editor_script(inputs, parent)
             pins = locks.items if locks else []
-            dialogue = clip_dialogue.Dialogue(inputs, user, parent, pins) if data.editor else None
+            custom_rows = (
+                []
+                if result
+                else clip_custom_replace.list_active_custom_replacements(db, user.id, source.id)
+            )
+            dialogue = (
+                clip_dialogue.Dialogue(inputs, user, parent, pins, custom_replacements=custom_rows)
+                if data.editor
+                else None
+            )
             if dialogue:
                 # Normal matching excludes every used visual. Explicit reuse checks the
                 # exact script as well. Never relax deduplication for unrelated pictures.
@@ -166,6 +185,7 @@ def _current(db, user, source, data, *, result=None):
                 dialogue=dialogue,
                 history_footage=hist_footage,
                 max_inter_overlap=None if data.reuse else 0.40,
+                custom_replacements=custom_rows,
             )
             studio.parent = parent
             if data.reuse:
@@ -262,9 +282,14 @@ def _pins(items):
 
 def _lock_state(db, user, source, items, version, unlocked, main=None, entries=None):
     if not unlocked:
-        with _checked():
-            main = main or remix.movie(db, source)
-            items = with_opening(main, items, entries)
+        custom_rows = clip_custom_replace.list_active_custom_replacements(db, user.id, source.id)
+        has_opening_custom = any(
+            clip_custom_replace.parse_slot_key(cr.slot_key)[0] == 0 for cr in custom_rows
+        )
+        if not has_opening_custom:
+            with _checked():
+                main = main or remix.movie(db, source)
+                items = with_opening(main, items, entries)
     return dict(version=version, pins=_pins(items), development=settings.CLIP_LAB_DEV)
 
 
@@ -320,6 +345,8 @@ def pin(source_id: int, data: Pin, user: Reader, db: DB):
                 main = remix.movie(db, source)
             entries, nodes, _ = shot_tree(main)
             entry = nodes[root]
+            if clip_custom_replace.has_overlapping_active(db, user.id, source_id, entry.start, entry.end):
+                raise HTTPException(409, "该槽位已由自定义替换锁定，请先移除自定义替换")
             item = dict(template, key=data.key) if template else snapshot(main, entry, job, sub)
             if not data.confirm and old and any(
                     t["frames"][0] < entry.end and t["frames"][-1] > entry.start
@@ -344,10 +371,11 @@ def _book(db, user, source_id, parent_id):
     if parent and (parent.source_id != source.id or parent.status != "ready" or not db.get(ClipOutput, parent.id)):
         raise HTTPException(409, "上版成片不可用")
     locks = _locks(db, user, source.id)
+    custom_rows = clip_custom_replace.list_active_custom_replacements(db, user.id, source.id)
     with _checked():
         inputs = remix.Inputs(db, source)
         _editor_script(inputs, parent)
-        return clip_dialogue.Dialogue(inputs, user, parent, locks.items if locks else [])
+        return clip_dialogue.Dialogue(inputs, user, parent, locks.items if locks else [], custom_replacements=custom_rows)
 
 
 @router.patch("/{source_id}/speech")
@@ -415,7 +443,14 @@ def plan_source(source_id: int, data: Request, user: Reader, db: DB, result: int
     if not result and not data.parent and not data.trial:
         pending = db.scalar(select(ClipJob.status).filter_by(source_id=source.id, kind="recommend")
                             .order_by(ClipJob.id.desc()).limit(1)) in ("queued", "processing")
+    custom_list = []
+    if not result:
+        for slot_key, cr in studio.custom_replacements.items():
+            node = studio.nodes.get(slot_key)
+            slot_ms = float(studio.main.times[node.end] - studio.main.times[node.start]) if node else None
+            custom_list.append(clip_custom_replace.serialize_custom_replacement(cr, slot_ms))
     return dict(plan=plan, reuse=data.reuse, speech=speech, version=version, pins=_pins(studio.locks.values()), tree=tree,
+                custom_replacements=custom_list,
                 provisional=getattr(studio.main, "provisional", False), groups_pending=pending,
                 conflict=studio.conflict,
                 capacity=cap, repeat=repeat, total=studio.total, scale=studio.scale, limits=studio.limits(),
@@ -599,9 +634,74 @@ def retry(key: int, user: Exporter, db: DB):
     return dict(id=key)
 
 
+@router.post("/sources/{source_id}/custom-replace/upload")
+def custom_replace_upload(
+    source_id: int,
+    user: Exporter,
+    db: DB,
+    file: UploadFile = File(...),
+    slot_key: str = Form(...),
+    level: Literal["framework", "group", "shot"] = Form(...),
+):
+    source = _one(db, user, source_id, ready=True)[0]
+    return clip_custom_replace.upload_custom_media(db, user, source, file, slot_key, level)
+
+
+@router.put("/sources/{source_id}/custom-replace/{slot_key}")
+def custom_replace_save(
+    source_id: int,
+    slot_key: str,
+    data: CustomReplaceSave,
+    user: Exporter,
+    db: DB,
+):
+    source = _one(db, user, source_id, ready=True)[0]
+    return clip_custom_replace.save_custom_config(
+        db,
+        user,
+        source,
+        slot_key,
+        audio_mode=data.audio_mode,
+        has_subtitles=data.has_subtitles,
+        trim_start_ms=data.trim_start_ms,
+        trim_end_ms=data.trim_end_ms,
+        override_children=data.override_children,
+        apply_staged=data.apply_staged,
+    )
+
+
+@router.delete("/sources/{source_id}/custom-replace/{slot_key}")
+def custom_replace_delete(
+    source_id: int,
+    slot_key: str,
+    user: Exporter,
+    db: DB,
+    staged_only: bool = False,
+):
+    source = _one(db, user, source_id, ready=True)[0]
+    return clip_custom_replace.delete_custom_replacement(db, user, source, slot_key, staged_only=staged_only)
+
+
+@router.get("/sources/{source_id}/custom-replace/{slot_key}/media")
+def custom_replace_media(
+    source_id: int,
+    slot_key: str,
+    user: Reader,
+    db: DB,
+    kind: Literal["video", "cover"] = "video",
+    staged: bool = False,
+):
+    source = _one(db, user, source_id, ready=True)[0]
+    path, mime = clip_custom_replace.resolve_custom_media_path(
+        db, user, source, slot_key, kind, staged=staged
+    )
+    return FileResponse(path, media_type=mime, headers=PRIVATE_MEDIA)
+
+
 @router.post("/outputs/delete")
 def delete(items: Items, user: Exporter, db: DB):
     targets: list[tuple[int, str | None]] = []
+    custom_keys: list[str] = []
     for key in set(items.ids):
         job, out = _owned(db, user, key)
         if job.status not in ("ready", "failed", "cancelled"):
@@ -613,12 +713,20 @@ def delete(items: Items, user: Exporter, db: DB):
                 path = media_path(folder + "/" + name)
                 if path.parent.parent != media_path(f"Remixes/{job.id}") or path.name != name:
                     raise HTTPException(409, "成片位置异常")
+        for item in (out.details or {}).get("custom_replacements") or []:
+            if isinstance(item, dict):
+                for field in ("storage_key", "cover_key"):
+                    val = item.get(field)
+                    if isinstance(val, str) and val:
+                        custom_keys.append(val)
         targets.append((job.id, folder))
         out.deleted_at, out.reservation = utcnow_naive(), None
     _commit(db)
     total_bytes_freed = 0
     for job_id, folder in targets:
         total_bytes_freed += clip_media_cleanup.purge_output_media(job_id, folder)["bytes_freed"]
+    if custom_keys:
+        total_bytes_freed += clip_media_cleanup.purge_custom_replacement_files(db, custom_keys)["bytes_freed"]
     return dict(deleted=len(set(items.ids)), bytes_freed=total_bytes_freed)
 
 

@@ -48,10 +48,53 @@ export interface Pins {
   pins: { key: string; name: string; job: number | null }[];
   development: boolean;
 }
+export type CustomReplaceLevel = "framework" | "group" | "shot";
+export type CustomAudioMode = "original" | "donor";
+
+export interface CustomReplacement {
+  id: number;
+  slot_key: string;
+  level: CustomReplaceLevel;
+  original_name: string;
+  duration_ms: number;
+  width: number;
+  height: number;
+  has_audio: boolean;
+  size_bytes: number;
+  audio_mode: CustomAudioMode;
+  has_subtitles: boolean;
+  trim_start_ms: number;
+  trim_end_ms: number | null;
+  use_ms: number;
+  speed: number;
+  has_cover: boolean;
+  updated_at: string | null;
+}
+
+export interface CustomReplaceProbe {
+  id: number;
+  slot_key: string;
+  level: CustomReplaceLevel;
+  slot_ms: number;
+  staged: boolean;
+  original_name: string;
+  duration_ms: number;
+  width: number;
+  height: number;
+  has_audio: boolean;
+  size_bytes: number;
+  ratio: number;
+  suggested_mode: "speed" | "trim" | "too_short" | "donor" | "no_audio";
+  default_audio_mode: CustomAudioMode;
+  default_trim_start_ms: number;
+  default_trim_end_ms: number | null;
+}
+
 export interface Snapshot extends Pins {
   provisional?: boolean;
   groups_pending?: boolean;
   speech?: SpeechBook;
+  custom_replacements?: CustomReplacement[];
   reuse?: "parent" | "original";
   conflict: boolean;
   plan: Plan;
@@ -142,6 +185,48 @@ export const studio = {
     api.get<{ items: Output[]; admin: boolean }>(outputs, params),
   manage: (id: number, action: "cancel" | "retry") => api.post(outputs + "/" + id + "/" + action, {}),
   remove: (ids: number[]) => api.post<{ deleted: number }>(outputs + "/delete", { ids }),
+  uploadCustomReplace: (sourceId: number, file: File, slotKey: string, level: CustomReplaceLevel) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("slot_key", slotKey);
+    form.append("level", level);
+    return apiRequest<CustomReplaceProbe>(root + "sources/" + sourceId + "/custom-replace/upload", {
+      method: "POST",
+      body: form,
+      isFormData: true,
+    });
+  },
+  saveCustomReplace: (
+    sourceId: number,
+    slotKey: string,
+    body: {
+      audio_mode: CustomAudioMode;
+      has_subtitles: boolean;
+      trim_start_ms: number;
+      trim_end_ms: number | null;
+      override_children?: boolean;
+      apply_staged?: boolean;
+    },
+  ) =>
+    api.put<CustomReplacement>(root + "sources/" + sourceId + "/custom-replace/" + encodeURIComponent(slotKey), body),
+  deleteCustomReplace: (sourceId: number, slotKey: string, stagedOnly = false) =>
+    apiRequest<{ deleted: boolean; bytes_freed: number }>(
+      root + "sources/" + sourceId + "/custom-replace/" + encodeURIComponent(slotKey),
+      { method: "DELETE", params: stagedOnly ? { staged_only: true } : undefined },
+    ),
+  customMediaUrl: (
+    playbackBase: string,
+    sourceId: number,
+    slotKey: string,
+    kind: "video" | "cover",
+    staged = false,
+    cacheKey?: string | null,
+  ) => {
+    const qs = new URLSearchParams({ slot_key: slotKey, media: kind });
+    if (staged) qs.set("staged", "1");
+    if (cacheKey) qs.set("v", cacheKey);
+    return playbackBase + "/custom/" + sourceId + "?" + qs.toString();
+  },
   cover: (id: number, signal: AbortSignal) =>
     apiRequest<Blob>(outputs + "/" + id + "/cover", { binary: true, signal }),
   async zip(ids: number[]) {

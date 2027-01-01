@@ -10,7 +10,7 @@ interface Range {
 }
 
 export interface Replacement extends Range {
-  whole?: "kol" | "one_take" | "interview" | "promo" | null;
+  whole?: "narration" | "kol" | "one_take" | "interview" | "promo" | "drama" | null;
   edits?: Record<string, Replacement>;
   asset_id: number;
   source_id: number;
@@ -20,6 +20,12 @@ export interface Replacement extends Range {
   segment: number | null;
   duration_ms: number;
   speed: number;
+  custom_id?: number | null;
+  custom_storage_key?: string | null;
+  custom_audio_mode?: "original" | "donor" | null;
+  custom_has_subtitles?: boolean;
+  custom_trim_start_ms?: number;
+  custom_trim_end_ms?: number | null;
 }
 
 export interface Position extends Range {

@@ -1,7 +1,7 @@
 """Build the lock tree and the eligible picture combinations for one original."""
 from collections import Counter, defaultdict
 
-from app.schemas.clip_remix import RemixPlan, Replacement
+from app.schemas.clip_remix import Position, RemixPlan, Replacement
 from app.services import clip_dialogue as speech
 from types import SimpleNamespace
 class _VisualDeduper:
@@ -64,7 +64,7 @@ def assemble(*args, **kwargs):
     raise ValueError("旧版子镜重组已停用，请使用 v1.0 双轨框架")
 def intervals(*args, **kwargs):
     return []
-from app.services import clip_candidates as match, clip_remix as remix
+from app.services import clip_candidates as match, clip_custom_replace, clip_remix as remix
 from app.services.clip_combinations import INTER_OUTPUT_MAX_OVERLAP, Pick, Space, picture, recipe
 
 REVIEW = "固定画面、切点或素材已变化，请复核固定项"
@@ -233,6 +233,7 @@ class Studio:
         dialogue=None,
         history_footage=None,
         max_inter_overlap: float | None = INTER_OUTPUT_MAX_OVERLAP,
+        custom_replacements=None,
     ):
         self.dialogue = dialogue
         self.inputs, self.main, self.trial = inputs, inputs.main, trial
@@ -242,7 +243,26 @@ class Studio:
         denominator = info["time_base"][1]
         self.scale = denominator * max(1, 1_000_000 // denominator)
         self.entries, self.nodes, self.ranges = shot_tree(self.main)
-        if not opening_unlocked:
+        self.custom_replacements = {}
+        for cr in (custom_replacements or []):
+            if not getattr(cr, "is_active", False) or getattr(cr, "deleted_at", None) is not None:
+                continue
+            if cr.slot_key not in self.nodes:
+                continue
+            try:
+                if not remix.media_path(cr.storage_key).is_file():
+                    continue
+            except ValueError:
+                continue
+            self.custom_replacements[cr.slot_key] = cr
+        custom_spans = [clip_custom_replace.parse_slot_key(k) for k in self.custom_replacements]
+        if custom_spans:
+            locks = [
+                item for item in locks
+                if not any(item["frames"][0] < cb and item["frames"][-1] > ca for ca, cb in custom_spans)
+            ]
+        has_opening_custom = any(ca == 0 for ca, _ in custom_spans)
+        if not opening_unlocked and not has_opening_custom:
             locks = with_opening(self.main, locks, self.entries)
         self.locks = {item["key"]: item for item in locks}
         for key, item in self.locks.items():
@@ -276,7 +296,8 @@ class Studio:
                     self.evidence[t].append((a, b))
         self.portraits = [v for v in inputs.assets.values() if v.family_key and v.origin_key]
         self.base = {str(r["start_frame"]): [r["replacement"]["asset_id"], r["replacement"]["segment"]]
-                     for r in parent.result["plan"]["positions"] if r["replacement"]} if parent else {}
+                     for r in parent.result["plan"]["positions"]
+                     if r["replacement"] and not r["replacement"].get("custom_id")} if parent else {}
         if parent:
             for row in parent.result["plan"]["positions"]:
                 for at, edit in (row["replacement"] or {}).get("edits", {}).items():
@@ -285,6 +306,23 @@ class Studio:
         covered = -1
         for entry in self.entries:
             if entry.start < covered:
+                continue
+            custom_fw_key = next(
+                (
+                    f"{r.start_frame}-{r.end_frame}"
+                    for r in self.ranges
+                    if r.start_frame == entry.start
+                    and r.kind in clip_custom_replace.WHOLE_FRAMEWORK_KINDS
+                    and f"{r.start_frame}-{r.end_frame}" in self.custom_replacements
+                ),
+                None,
+            )
+            if custom_fw_key:
+                root = self.nodes[custom_fw_key]
+                cr = self.custom_replacements[custom_fw_key]
+                pick = self._custom_pick(root, cr, is_framework=True)
+                self.groups.append([pick])
+                covered = root.end
                 continue
             lock = next((item for item in locks if item["frames"][0] == entry.start
                          and len(item["rows"]) == 1 and (a := inputs.assets.get(item["rows"][0]["asset"]))
@@ -355,12 +393,59 @@ class Studio:
                     self.conflict = True
         self.total = round(self.main.times[-1]*self.scale/1000)
 
+    def _custom_pick(self, entry, cr, *, is_framework: bool = False):
+        slot_ms = float(self.main.times[entry.end] - self.main.times[entry.start])
+        _idx, file_stamp, start_f, end_f, use_ms, speed = clip_custom_replace.custom_slice(cr, slot_ms)
+        whole_kind = entry.kind if is_framework else None
+        reason = "自定义框架替换（使用素材原声）" if is_framework else (
+            "自定义素材替换（使用素材原声）" if cr.audio_mode == "donor" else "自定义素材替换（沿用原片原声）"
+        )
+        row = Position(
+            first_shot=entry.first,
+            last_shot=entry.last,
+            start_frame=entry.start,
+            end_frame=entry.end,
+            start_ms=self.main.times[entry.start],
+            end_ms=self.main.times[entry.end],
+            name=entry.data["name"],
+            speech="" if cr.audio_mode == "donor" else self.main.speech(entry.start, entry.end),
+            requires=[],
+            reason=reason,
+            replacement=Replacement(
+                whole=whole_kind,
+                asset_id=-int(cr.id),
+                source_id=0,
+                version=0,
+                original_name=cr.original_name,
+                name=cr.original_name,
+                original=False,
+                segment=None,
+                first_shot=entry.first,
+                last_shot=entry.last,
+                start_frame=start_f,
+                end_frame=end_f,
+                duration_ms=use_ms,
+                speed=1.0 if cr.audio_mode == "donor" else speed,
+                speech="",
+                custom_id=int(cr.id),
+                custom_storage_key=cr.storage_key,
+                custom_audio_mode=cr.audio_mode,
+                custom_has_subtitles=bool(cr.has_subtitles),
+                custom_trim_start_ms=int(cr.trim_start_ms or 0),
+                custom_trim_end_ms=int(cr.trim_end_ms) if cr.trim_end_ms is not None else None,
+            ),
+        )
+        visual = remix.digest(["custom", cr.id, cr.storage_key, file_stamp, cr.audio_mode, start_f, end_f])
+        return Pick(row, visual, frozenset(), 0, pinned=True, whole=False, exempt=True)
+
     def protect_speech(self):
         # A whole pick skips the inner groups. Block only alternatives that remove
         # edited speech. Ordinary B-roll at those same frames remains eligible.
         for group in self.groups:
             for pick in group:
                 r, v = pick.row, pick.row.replacement
+                if v and v.custom_id:
+                    continue
                 if v and v.whole and self.dialogue.on(r.start_ms, r.end_ms):
                     pick.blocked = True
                 for edit in self.dialogue.edits.values():
@@ -371,6 +456,19 @@ class Studio:
                         pick.blocked = True
 
     def add(self, e, local=False):
+        slot_key = code(e)
+        if slot_key in self.custom_replacements:
+            cr = self.custom_replacements[slot_key]
+            self.groups.append([self._custom_pick(e, cr, is_framework=False)])
+            return
+        has_custom_descendant = any(
+            e.start <= ca and cb <= e.end and (ca, cb) != (e.start, e.end)
+            for ca, cb in (clip_custom_replace.parse_slot_key(k) for k in self.custom_replacements)
+        )
+        if has_custom_descendant and e.children:
+            for child in e.children:
+                self.add(child, True)
+            return
         containing = [item for item in self.locks.values()
                       if item["frames"][0] <= e.start and item["frames"][-1] >= e.end]
         lock = max(containing, key=lambda t: (len(t["frames"]), "/" not in t["key"]), default=None)
@@ -537,14 +635,28 @@ class Studio:
         remix.summarize(plan)
         for row in rows:
             repl = row.replacement
-            if repl and not allowed_in_whole(self.protected, row.start_frame, row.end_frame, repl.whole):
+            if repl and not repl.custom_id and not allowed_in_whole(self.protected, row.start_frame, row.end_frame, repl.whole):
                 raise ValueError("完整段落只允许同类型整段替换")
-        plan.has_audio = any((self.inputs.movies[r.replacement.source_id].source if r.replacement
-                              and r.replacement.whole else s).stream_info["has_audio"] for r in rows)
+        plan.has_audio = any(
+            True if (r.replacement and r.replacement.custom_id and r.replacement.custom_audio_mode == "donor")
+            else (
+                self.inputs.movies[r.replacement.source_id].source
+                if r.replacement and r.replacement.whole and not r.replacement.custom_id
+                else s
+            ).stream_info["has_audio"]
+            for r in rows
+        )
         frozen = self.inputs.freeze(plan)
         # Unrelated catalogue additions don't invalidate a frozen choice.
         frozen.pop("catalog")
-        basis = [frozen, picture(picks), recipe(picks), list(self.locks.values())]
+        custom_basis = [
+            [
+                cr.id, cr.slot_key, cr.storage_key, cr.audio_mode,
+                bool(cr.has_subtitles), int(cr.trim_start_ms or 0), cr.trim_end_ms,
+            ]
+            for cr in self.custom_replacements.values()
+        ]
+        basis = [frozen, picture(picks), recipe(picks), list(self.locks.values()), custom_basis]
         if self.dialogue:
             self.dialogue.apply(plan)
             basis.extend([self.dialogue.version, self.dialogue.edits])
@@ -598,6 +710,13 @@ class Studio:
             if e.kind in remix.clip_library.WHOLE_NAMES:
                 info["section"] = e.kind
             row = actual.get(e.start)
+            if row and row.replacement.custom_id and row.end_frame == e.end:
+                children = [node(c) for c in e.children]
+                original = saved.get((e.start, e.end))
+                return dict(info, start_ms=self.main.times[e.start], end_ms=self.main.times[e.end],
+                            children=children,
+                            speech="" if row.replacement.custom_audio_mode == "donor" else (
+                                original.speech if original else self.main.speech(e.start, e.end, display=True)))
             if row and row.replacement.whole and row.end_frame == e.end:
                 return dict(info, start_ms=row.start_ms, end_ms=row.end_ms, children=[], whole_asset=row.replacement.asset_id, speech=row.replacement.speech)
             if e.kind in ("promo",):

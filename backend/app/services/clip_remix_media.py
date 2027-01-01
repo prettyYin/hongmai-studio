@@ -1,6 +1,7 @@
 """Render local picture edits and intact audiovisual inserts on one output clock."""
 from __future__ import annotations
 
+import logging
 from bisect import bisect_left
 from fractions import Fraction
 from pathlib import Path
@@ -57,10 +58,90 @@ def _soundtrack(graph, parts, *, dub=False):
     graph.append("".join(pins) + f"concat=n={len(parts)}:v=0:a=1"+target)
 
 
-def render(source, plan, clips, output, preview, progress, *, main=None, inputs=None, result=None):
+def _load_source_black_spans(source, main) -> list[dict]:
+    if main is None or getattr(main, "revision", None) is None:
+        return []
+    try:
+        from app.services.v1_engine import catalog_v1
+
+        with database.SessionLocal() as db:
+            payload = catalog_v1.latest_v1_payload(db, source.id, main.revision.id)
+        if isinstance(payload, dict):
+            hygiene = payload.get("hygiene")
+            if isinstance(hygiene, dict):
+                return list(hygiene.get("black_spans") or [])
+    except Exception:
+        pass
+    return []
+
+
+def _subtract_spans(a: int, b: int, spans: list[tuple[int, int]]) -> list[tuple[str, int, int]]:
+    """Split [a, b) into ('keep', x, y) and ('cut', x, y) segments."""
+    out: list[tuple[str, int, int]] = []
+    cur = a
+    for sa, sb in spans:
+        if sb <= cur:
+            continue
+        if sa >= b:
+            break
+        if sa > cur:
+            out.append(("keep", cur, sa))
+        cut_a = max(cur, sa)
+        cut_b = min(b, sb)
+        if cut_b > cut_a:
+            out.append(("cut", cut_a, cut_b))
+        cur = cut_b
+    if cur < b:
+        out.append(("keep", cur, b))
+    return out
+
+
+def _nearest_valid_frame(
+    ba: int, bb: int, kind: str, frame_count: int, all_black: set[int],
+) -> int | None:
+    if kind == "tail_black":
+        order = [*range(ba - 1, -1, -1), *range(bb, frame_count)]
+    else:
+        order = [*range(bb, frame_count), *range(ba - 1, -1, -1)]
+    for f in order:
+        if f not in all_black:
+            return f
+    return None
+
+
+def _split_cover_pieces(
+    ka: int, kb: int, cover_spans: list[tuple[int, int, str]], frame_count: int, all_black: set[int],
+) -> list[tuple[str, int, int, int | None]]:
+    out: list[tuple[str, int, int, int | None]] = []
+    cur = ka
+    for ba, bb, kind in cover_spans:
+        if bb <= cur:
+            continue
+        if ba >= kb:
+            break
+        if ba > cur:
+            out.append(("normal", cur, ba, None))
+        ca, cb = max(cur, ba), min(kb, bb)
+        if cb > ca:
+            ref_f = _nearest_valid_frame(ba, bb, kind, frame_count, all_black)
+            if ref_f is None:
+                logging.getLogger(__name__).warning(
+                    "No non-black reference frame found for cover span [%d, %d)", ca, cb
+                )
+                out.append(("normal", ca, cb, None))
+            else:
+                out.append(("cover", ca, cb, ref_f))
+        cur = cb
+    if cur < kb:
+        out.append(("normal", cur, kb, None))
+    return out
+
+
+def render(source, plan, clips, output, preview, progress, *, main=None, inputs=None, result=None, black_spans=None):
     info = engine._load_index(media_path(source.work_key))
     path = media_path(source.storage_key)
     clock = media.clock(info)
+    frame_count = int(info["frame_count"])
     w, h = (info[k] + info[k] % 2 for k in ("width", "height"))
     base = f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
     source_args = [*engine._INPUT_OPTIONS, "-i", str(path)]
@@ -74,18 +155,78 @@ def render(source, plan, clips, output, preview, progress, *, main=None, inputs=
     if edits:
         from app.services import clip_dub_render
         tracks, overlays, patches = clip_dub_render.build(inputs, plan, result, output.parent, w, h)
+
+    raw_black = black_spans if black_spans is not None else (_load_source_black_spans(source, main) if main is not None else [])
+    cut_raw: list[tuple[int, int]] = []
+    cover_spans: list[tuple[int, int, str]] = []
+    all_black: set[int] = set()
+    for sp in raw_black or []:
+        ba = max(0, min(frame_count, int(sp["start_frame"])))
+        bb = max(ba, min(frame_count, int(sp["end_frame"])))
+        if bb <= ba:
+            continue
+        all_black.update(range(ba, bb))
+        if sp.get("action") == "cover":
+            cover_spans.append((ba, bb, str(sp.get("kind") or "head_black")))
+        else:
+            cut_raw.append((ba, bb))
+    cut_raw.sort()
+    cut_spans: list[tuple[int, int]] = []
+    for sa, sb in cut_raw:
+        if cut_spans and sa <= cut_spans[-1][1]:
+            cut_spans[-1] = (cut_spans[-1][0], max(cut_spans[-1][1], sb))
+        else:
+            cut_spans.append((sa, sb))
+    cover_spans.sort()
+
     shift, voice, sound_start = 0., [], 0
+    next_input_idx = 1
+    cover_pin_idx = 0
+    audio_cut_used = False
     for row in plan.positions:
         a, b, v = row.start_frame, row.end_frame, row.replacement
         if not v:
-            expected.extend(t+shift for t in clock[a:b])
-            if keep and keep[-1][1] == a:
-                keep[-1] = (keep[-1][0], b, shift)
-            else:
-                keep.append((a, b, shift))
+            for seg_kind, sa, sb in _subtract_spans(a, b, cut_spans):
+                if seg_kind == "cut":
+                    if sa > sound_start:
+                        voice.append((0, info, sound_start, sa))
+                    sound_start = sb
+                    audio_cut_used = True
+                    shift -= (clock[sb] - clock[sa])
+                    continue
+                for pkind, pa, pb, ref_f in _split_cover_pieces(sa, sb, cover_spans, frame_count, all_black):
+                    if pkind == "normal":
+                        expected.extend(t + shift for t in clock[pa:pb])
+                        if keep and keep[-1][1] == pa and abs(keep[-1][2] - shift) < 1e-6:
+                            keep[-1] = (keep[-1][0], pb, shift)
+                        else:
+                            keep.append((pa, pb, shift))
+                    else:
+                        assert ref_f is not None
+                        mapped = [t + shift for t in clock[pa:pb]]
+                        expected.extend(mapped)
+                        pts = info["frame_pts"]
+                        previous = bisect_left(info["keyframes"], ref_f) - 1
+                        source_args.extend(engine._INPUT_OPTIONS)
+                        if previous > 0:
+                            seek = pts[info["keyframes"][previous]] * Fraction(*info["time_base"])
+                            source_args.extend(["-seek_timestamp", "1", "-ss", f"{float(seek):.9f}"])
+                        source_args.extend(["-i", str(path)])
+                        inp_idx = next_input_idx
+                        next_input_idx += 1
+                        cover_pin_idx += 1
+                        loop_count = max(0, pb - pa - 1)
+                        graph.append(
+                            f"[{inp_idx}:{info['video_stream']}]trim=start_pts={pts[ref_f]}:end_pts={pts[ref_f]+1},"
+                            f"settb=AVTB,setpts=PTS-STARTPTS,loop=loop={loop_count}:size=1:start=0,"
+                            f"setpts='{_clock_expr(mapped)}',{base}[cov{cover_pin_idx}]"
+                        )
+                        pins.append(f"[cov{cover_pin_idx}]")
             continue
         whole = getattr(v, "whole", None)
-        if whole and len(pieces[a]) != 1:
+        is_donor_audio = bool(whole or getattr(v, "custom_audio_mode", None) == "donor")
+        skip_captions = bool(is_donor_audio or getattr(v, "custom_has_subtitles", False))
+        if is_donor_audio and len(pieces[a]) != 1:
             raise ValueError(clip_remix.UNAVAILABLE)
         for part in pieces[a]:
             file = media_path(part["key"])
@@ -98,7 +239,7 @@ def render(source, plan, clips, output, preview, progress, *, main=None, inputs=
                 raise ValueError(clip_remix.UNAVAILABLE)
             # Normalize every slice against one donor clock, including VFR and cross-file views.
             offset = part["offset_ms"]
-            factor = 1 if whole else (clock[b] - clock[a]) / v.duration_ms
+            factor = 1 if is_donor_audio else (clock[b] - clock[a]) / v.duration_ms
             first = clock[a] + offset * factor
             factor *= part.get("stretch", 1)
             mapped = [first + (t-local[x])*factor for t in local[x:y]]
@@ -108,8 +249,9 @@ def render(source, plan, clips, output, preview, progress, *, main=None, inputs=
                 file, idx = fixed
                 x, y = 0, y-x
                 expression = "'" + _clock_expr(mapped) + "'"
-            i = len(pins) + 1
-            if whole:
+            i = next_input_idx
+            next_input_idx += 1
+            if is_donor_audio:
                 if a > sound_start:
                     voice.append((0, info, sound_start, a))
                 voice.append((i, idx, x, y))
@@ -126,13 +268,13 @@ def render(source, plan, clips, output, preview, progress, *, main=None, inputs=
                 f"[{i}:{idx['video_stream']}]trim=start_pts={pts[x]}:end_pts={stop},"
                 f"settb=AVTB,setpts={expression},"
                 f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,{base}"
-                + (",ass=voice.ass" if captions and not whole else "")
+                + (",ass=voice.ass" if captions and not skip_captions else "")
                 + f",setpts=PTS+({round(shift*1000)})[d{i}]")
             pins.append(f"[d{i}]")
-        if whole:
+        if is_donor_audio:
             shift += v.duration_ms - (clock[b]-clock[a])
     expected.append(clock[-1]+shift)
-    if (not pins and not edits) or any(a >= b for a, b in zip(expected, expected[1:])):
+    if (not pins and not keep and not edits) or any(a >= b for a, b in zip(expected, expected[1:])):
         raise ValueError("替换时间范围不完整，请重新匹配")
     if keep:
         expr = "+".join(f"between(n,{a},{b-1})" for a, b, _ in keep)
@@ -145,20 +287,20 @@ def render(source, plan, clips, output, preview, progress, *, main=None, inputs=
     combine = f"interleave=n={len(pins)}:duration=longest" if len(pins) > 1 else "null"
     graph.append("".join(pins) + combine + ("[timeline]" if edits else ",split[master][small]"))
     if edits:
-        n = clip_dub_render.video(graph, source_args, 1+sum(len(p) for p in pieces.values()), overlays, patches, base)
+        n = clip_dub_render.video(graph, source_args, next_input_idx, overlays, patches, base)
         if not voice:
             voice.append((0, info, 0, info["frame_count"]))
             sound_start = info["frame_count"]
     scale = "scale=960:960:force_original_aspect_ratio=decrease:force_divisible_by=2" if max(w, h) > 960 else "null"
     graph.append(f"[small]{scale}[proxy]")
     sound = info["has_audio"]
-    if voice:
+    if voice or audio_cut_used:
         if sound_start < info["frame_count"]:
             voice.append((0, info, sound_start, info["frame_count"]))
         sound = any(item["has_audio"] for _, item, _, _ in voice)
         if not sound and edits:
             raise ValueError("当前画面缺少可用音轨，无法应用配音")
-        if sound:
+        if sound and voice:
             _soundtrack(graph, voice, dub=bool(edits))
             if edits:
                 clip_dub_render.audio(graph, source_args, n, tracks, output.parent, expected[-1])

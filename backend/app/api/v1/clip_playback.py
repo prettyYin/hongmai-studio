@@ -44,12 +44,15 @@ def end_session(request: Request, response: Response):
 @router.get("/{user_id}/{kind}/{item_id}")
 def stream(
     user_id: int,
-    kind: Literal["sources", "remixes", "assets"],
+    kind: Literal["sources", "remixes", "assets", "custom"],
     item_id: int,
     request: Request,
     db: DB,
     edition: Literal["default", "original"] = "default",
     segment: int | None = None,
+    slot_key: str | None = None,
+    media: Literal["video", "cover"] = "video",
+    staged: bool = False,
 ) -> FileResponse:
     try:
         claims = jwt.decode(request.cookies.get(COOKIE, ""), settings.JWT_SECRET_KEY,
@@ -63,6 +66,16 @@ def stream(
     user = load_active_user(user_id, db)
     if not user_has_permissions(user, ("clip_lab:read",)):
         raise HTTPException(403, "无权预览视频")
+    if kind == "custom":
+        from app.services import clip_custom_replace
+
+        if not slot_key:
+            raise HTTPException(400, "缺少槽位参数")
+        source = clip_lab._one(db, user, item_id, ready=True)[0]
+        path, mime = clip_custom_replace.resolve_custom_media_path(
+            db, user, source, slot_key, media, staged=staged
+        )
+        return FileResponse(path, media_type=mime, headers=clip_lab.PRIVATE_MEDIA)
     if kind == "assets":
         return clip_library.preview(item_id, user, db, segment=segment, edition=edition)
     preview = clip_lab.preview if kind == "sources" else clip_remix.preview

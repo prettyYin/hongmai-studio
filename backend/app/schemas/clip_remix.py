@@ -11,7 +11,7 @@ class RemixRequest(BaseModel):
 
 
 class Replacement(BaseModel):
-    whole: Literal["kol", "one_take", "interview", "promo"] | None = None
+    whole: Literal["narration", "kol", "one_take", "interview", "promo", "drama"] | None = None
     asset_id: int
     source_id: int
     version: int
@@ -27,6 +27,12 @@ class Replacement(BaseModel):
     speed: float
     speech: str
     edits: dict[int, "Replacement"] = Field(default_factory=dict)
+    custom_id: int | None = None
+    custom_storage_key: str | None = None
+    custom_audio_mode: Literal["original", "donor"] | None = None
+    custom_has_subtitles: bool = False
+    custom_trim_start_ms: int = 0
+    custom_trim_end_ms: int | None = None
 
 
 class Position(BaseModel):
@@ -61,7 +67,7 @@ class RemixPlan(BaseModel):
 
 def output_duration(row):
     v = row.replacement
-    return v.duration_ms if v and v.whole else row.end_ms - row.start_ms
+    return v.duration_ms if v and (v.whole or getattr(v, "custom_audio_mode", None) == "donor") else row.end_ms - row.start_ms
 
 
 class RemixJob(BaseModel):

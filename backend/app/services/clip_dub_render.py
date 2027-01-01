@@ -16,11 +16,14 @@ def build(inputs, plan, result, folder, w, h):
     shift = 0.
     for r in plan.positions:
         v = r.replacement
-        if v and v.whole:
-            movie = inputs.movies[v.source_id]
-            start = movie.times[v.start_frame]
-            place = f"{r.start_frame}/{v.asset_id}"
-            segments.append((place, start, movie.times[v.end_frame], r.start_ms+shift-start))
+        if v and (v.whole or v.custom_audio_mode == "donor"):
+            if v.custom_id:
+                segments.append((f"custom:{r.start_frame}", 0.0, v.duration_ms, shift))
+            else:
+                movie = inputs.movies[v.source_id]
+                start = movie.times[v.start_frame]
+                place = f"{r.start_frame}/{v.asset_id}"
+                segments.append((place, start, movie.times[v.end_frame], r.start_ms+shift-start))
             shift += v.duration_ms-(r.end_ms-r.start_ms)
         else:
             segments.append(("local" if v else "main", r.start_ms, r.end_ms, shift))

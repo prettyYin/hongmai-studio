@@ -33,7 +33,9 @@ export function remixClock(plan?: Plan) {
   let elapsed = 0;
   const spans = (plan?.positions ?? []).map(row => {
     const at = elapsed;
-    const duration = row.replacement?.whole ? row.replacement.duration_ms : row.end_ms - row.start_ms;
+    const duration = (row.replacement?.whole || row.replacement?.custom_audio_mode === "donor")
+      ? row.replacement.duration_ms
+      : row.end_ms - row.start_ms;
     elapsed += duration;
     return { at, end: elapsed, row, scale: duration / (row.end_ms - row.start_ms) };
   });

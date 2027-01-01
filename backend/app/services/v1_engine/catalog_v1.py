@@ -37,7 +37,7 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.services.clip_lab_storage import media_path
-from app.services.v1_engine import intent_registry, visual_dedup
+from app.services.v1_engine import frame_hygiene, intent_registry, visual_dedup
 from app.services.v1_engine.taxonomy import (
     AUDIO_MODE_LABELS,
     CUT_TYPE_LABELS,
@@ -329,6 +329,19 @@ def sync_source_assets(
     db.flush()
 
     shot_map = {s.index: s for s in result.shots}
+    hygiene = getattr(result, "hygiene", None)
+    clean_shot_map: dict[int, tuple[int, int, int]] = {}
+    seq_cursor = 0
+    for s in sorted(result.shots, key=lambda x: x.index):
+        cleaned = frame_hygiene.clean_shot_bounds(
+            s.start_frame,
+            s.end_frame,
+            hygiene,
+            apply_opening_cover=True,
+        )
+        if cleaned is not None:
+            seq_cursor += 1
+            clean_shot_map[s.index] = (cleaned[0], cleaned[1], seq_cursor)
     created_assets = 0
     dedup_candidates: list[ClipAsset] = []
 
@@ -336,9 +349,6 @@ def sync_source_assets(
         fw_label = FW_LABELS[fw.fw_class]
         sf_label = SUBFORM_LABELS.get(fw.fw_subform, fw.fw_subform)
         role_label = PERSONA_ROLE_LABELS.get(fw.persona_role, fw.persona_role)
-        fw_dur_ms = round((fw.end_frame - fw.start_frame) * 1000.0 / fps)
-        fw_first_shot = min(ix for g in fw.groups for ix in g.shot_indices)
-        fw_last_shot = max(ix for g in fw.groups for ix in g.shot_indices)
 
         fw_child_assets: list[ClipAsset] = []
         fw_all_tags: list[str] = []
@@ -351,13 +361,15 @@ def sync_source_assets(
             )
             g_slot = build_slot_key(g.sg_function, g.subject_zone, g_intent)
             g_policy_label = REPLACE_POLICY_LABELS.get(g.replace_policy, g.replace_policy)
-            g_dur_ms = round((g.end_frame - g.start_frame) * 1000.0 / fps)
-            g_first = min(g.shot_indices)
-            g_last = max(g.shot_indices)
             shot_assets: list[ClipAsset] = []
+            surviving_indices: list[int] = []
 
             for ix in g.shot_indices:
+                if ix not in clean_shot_map:
+                    continue
+                cs, ce, seq_idx = clean_shot_map[ix]
                 shot = shot_map[ix]
+                surviving_indices.append(ix)
                 s_sg_label = SG_LABELS[shot.sg_function]
                 s_zone_label = SUBJECT_ZONE_LABELS.get(shot.subject_zone, shot.subject_zone)
                 s_intent, _ = intent_registry.register_or_resolve_intent(
@@ -366,11 +378,11 @@ def sync_source_assets(
                 s_slot = build_slot_key(shot.sg_function, shot.subject_zone, s_intent)
                 s_policy_label = REPLACE_POLICY_LABELS.get(shot.replace_policy, shot.replace_policy)
                 s_type_label = CUT_TYPE_LABELS.get(shot.shot_type, shot.shot_type)
-                s_dur_ms = round((shot.end_frame - shot.start_frame) * 1000.0 / fps)
+                s_dur_ms = round((ce - cs) * 1000.0 / fps)
                 s_tags = clean_action_tags(shot.action_tags, s_intent, s_sg_label)
                 s_display = f"{s_sg_label} · {s_intent}"
                 s_replaceable = shot.replace_policy in ("FREE", "GROUP_ONLY") or g.replace_policy in ("FREE", "GROUP_ONLY")
-                s_clean_hit = _find_clean_media(clean_medias, shot.start_frame, shot.end_frame) if s_replaceable else None
+                s_clean_hit = _find_clean_media(clean_medias, cs, ce) if s_replaceable else None
                 s_media_id = s_clean_hit[0].id if s_clean_hit else media.id
                 s_is_clean = s_clean_hit is not None
                 s_profile = {
@@ -419,7 +431,7 @@ def sync_source_assets(
                     "visual_group_id": shot.visual_group_id,
                     "copies": shot.copies,
                 }
-                s_key = f"v1:{source.id}:r{revision.version}:shot:{shot.start_frame}:{shot.end_frame}"
+                s_key = f"v1:{source.id}:r{revision.version}:shot:{cs}:{ce}"
                 s_groups = [
                     s_sg_label, fw_label, "单镜", shot.sg_function, fw.fw_class,
                     shot.subject_zone, f"rp:{shot.replace_policy}", s_slot,
@@ -434,10 +446,10 @@ def sync_source_assets(
                     source=source,
                     revision=revision,
                     kind="shot",
-                    start_frame=shot.start_frame,
-                    end_frame=shot.end_frame,
-                    first_shot=shot.index,
-                    last_shot=shot.index,
+                    start_frame=cs,
+                    end_frame=ce,
+                    first_shot=seq_idx,
+                    last_shot=seq_idx,
                     duration_ms=s_dur_ms,
                     media_id=s_media_id,
                     name=f"{fw_label}_{s_sg_label}_{s_intent}",
@@ -447,7 +459,7 @@ def sync_source_assets(
                     person=fw.persona if fw.persona != "通用主体" else None,
                     profile=s_profile,
                     groups=s_groups,
-                    actions=[(s_intent, shot.start_frame, shot.end_frame), *[(tag, shot.start_frame, shot.end_frame) for tag in s_tags if tag != s_intent]],
+                    actions=[(s_intent, cs, ce), *[(tag, cs, ce) for tag in s_tags if tag != s_intent]],
                     terms=[
                         spu_name, source.original_name, fw_label, sf_label, s_sg_label,
                         s_zone_label, s_intent, s_type_label, fw.persona, role_label,
@@ -460,14 +472,21 @@ def sync_source_assets(
                 dedup_candidates.append(s_asset)
                 created_assets += 1
 
+            if not shot_assets:
+                continue
             g_tags = clean_action_tags(g.action_tags, g_intent, sg_label)
             fw_all_tags.extend([g_intent, *g_tags])
             # Do NOT wrap a 1-shot unit in a redundant kind="group" asset; attach the shot directly to its framework.
             if len(shot_assets) == 1:
                 fw_child_assets.append(shot_assets[0])
                 continue
+            g_start = min(s.start_frame for s in shot_assets)
+            g_end = max(s.end_frame for s in shot_assets)
+            g_first = min(s.first_shot for s in shot_assets)
+            g_last = max(s.last_shot for s in shot_assets)
+            g_dur_ms = round((g_end - g_start) * 1000.0 / fps)
             g_replaceable = g.replace_policy in ("FREE", "GROUP_ONLY")
-            g_clean_hit = _find_clean_media(clean_medias, g.start_frame, g.end_frame) if g_replaceable else None
+            g_clean_hit = _find_clean_media(clean_medias, g_start, g_end) if g_replaceable else None
             g_media_id = g_clean_hit[0].id if g_clean_hit else media.id
             g_is_clean = g_clean_hit is not None
             g_profile = {
@@ -513,7 +532,7 @@ def sync_source_assets(
                 "visual_group_id": g.visual_group_id,
                 "copies": g.copies,
             }
-            g_key = f"v1:{source.id}:r{revision.version}:group:{g.start_frame}:{g.end_frame}"
+            g_key = f"v1:{source.id}:r{revision.version}:group:{g_start}:{g_end}"
             g_groups = [
                 sg_label, fw_label, "镜头组", g.sg_function, fw.fw_class,
                 g.subject_zone, f"rp:{g.replace_policy}", g_slot,
@@ -528,8 +547,8 @@ def sync_source_assets(
                 source=source,
                 revision=revision,
                 kind="group",
-                start_frame=g.start_frame,
-                end_frame=g.end_frame,
+                start_frame=g_start,
+                end_frame=g_end,
                 first_shot=g_first,
                 last_shot=g_last,
                 duration_ms=g_dur_ms,
@@ -541,12 +560,12 @@ def sync_source_assets(
                 person=fw.persona if fw.persona != "通用主体" else None,
                 profile=g_profile,
                 groups=g_groups,
-                actions=[(g_intent, g.start_frame, g.end_frame), *[(tag, g.start_frame, g.end_frame) for tag in g_tags if tag != g_intent]],
+                actions=[(g_intent, g_start, g_end), *[(tag, g_start, g_end) for tag in g_tags if tag != g_intent]],
                 terms=[
                     spu_name, source.original_name, fw_label, sf_label, sg_label,
                     g_zone_label, g_intent, g.title, fw.persona, role_label, fw.festival_tag,
                     g.cluster_reason, *g_tags,
-                    *(shot_map[ix].visual_summary for ix in g.shot_indices),
+                    *(shot_map[ix].visual_summary for ix in surviving_indices),
                 ],
             )
             g_asset.original = not g_is_clean
@@ -556,18 +575,25 @@ def sync_source_assets(
             dedup_candidates.append(g_asset)
             created_assets += 1
 
+        if not fw_child_assets:
+            continue
+        fw_start = min(c.start_frame for c in fw_child_assets)
+        fw_end = max(c.end_frame for c in fw_child_assets)
+        fw_first_shot = min(c.first_shot for c in fw_child_assets)
+        fw_last_shot = max(c.last_shot for c in fw_child_assets)
+        fw_dur_ms = round((fw_end - fw_start) * 1000.0 / fps)
         fw_tags = list(dict.fromkeys(fw_all_tags))[:8]
         fw_shot_vgs = [
             shot_map[ix].visual_group_id
             for g in fw.groups
             for ix in g.shot_indices
-            if shot_map[ix].visual_group_id
+            if ix in clean_shot_map and shot_map[ix].visual_group_id
         ]
         fw_vo_text = "".join(
             shot_map[ix].vo_text.strip()
             for g in fw.groups
             for ix in g.shot_indices
-            if (shot_map[ix].vo_text or "").strip()
+            if ix in clean_shot_map and (shot_map[ix].vo_text or "").strip()
         )
         fw_profile = {
             "v1": True,
@@ -608,7 +634,7 @@ def sync_source_assets(
             "vo_text": fw_vo_text,
             "copies": fw.copies,
         }
-        fw_key = f"v1:{source.id}:r{revision.version}:fw:{fw.start_frame}:{fw.end_frame}"
+        fw_key = f"v1:{source.id}:r{revision.version}:fw:{fw_start}:{fw_end}"
         fw_groups = [fw_label, "框架", fw.fw_class, "rp:FREE"]
         if fw.has_festival_timing:
             fw_groups.append("flag:festival")
@@ -618,8 +644,8 @@ def sync_source_assets(
             source=source,
             revision=revision,
             kind="framework",
-            start_frame=fw.start_frame,
-            end_frame=fw.end_frame,
+            start_frame=fw_start,
+            end_frame=fw_end,
             first_shot=fw_first_shot,
             last_shot=fw_last_shot,
             duration_ms=fw_dur_ms,
@@ -631,7 +657,7 @@ def sync_source_assets(
             person=fw.persona if fw.persona != "通用主体" else None,
             profile=fw_profile,
             groups=fw_groups,
-            actions=[(tag, fw.start_frame, fw.end_frame) for tag in fw_tags],
+            actions=[(tag, fw_start, fw_end) for tag in fw_tags],
             terms=[
                 spu_name, source.original_name, fw_label, sf_label,
                 fw.title, fw.persona, role_label, fw.festival_tag, fw.visual_pack, fw.boundary_reason,

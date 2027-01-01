@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from app.services.v1_engine import persona_registry
+from app.services.v1_engine import frame_hygiene, persona_registry
 from app.services.v1_engine.contact_sheets import (
     build_candidate_sheets,
     build_overview_storyboards,
@@ -72,11 +72,23 @@ def _clamp_frame(value: Any, frame_count: int) -> int:
     return max(0, min(frame_count, n))
 
 
-def _dedupe_cuts(raw_cuts: list[int], frame_count: int, min_gap: int = 4) -> list[int]:
-    valid = sorted(set(int(c) for c in raw_cuts if 0 < int(c) < frame_count))
+def _dedupe_cuts(
+    raw_cuts: list[int],
+    frame_count: int,
+    min_gap: int = 4,
+    *,
+    protected_early_cuts: set[int] | None = None,
+) -> list[int]:
+    protected = {int(c) for c in (protected_early_cuts or ()) if 0 < int(c) < frame_count}
+    valid = sorted(set(int(c) for c in raw_cuts if 0 < int(c) < frame_count) | protected)
     kept: list[int] = []
     for c in valid:
-        if not kept or c - kept[-1] >= min_gap:
+        if c in protected:
+            if kept and c - kept[-1] < min_gap and kept[-1] not in protected:
+                kept[-1] = c
+            elif not kept or c != kept[-1]:
+                kept.append(c)
+        elif not kept or c - kept[-1] >= min_gap:
             kept.append(c)
     return kept
 
@@ -169,7 +181,8 @@ def _build_stage_a_prompt(spec: dict[str, Any]) -> str:
         '  "kept_cuts": [{"frame": 120, "cut_type": "HARD_CUT", "confidence": 0.92, "reason": "切换为手部特写"}],\n'
         '  "filtered_cuts": [{"frame": 45, "rule_id": "FP_BURST_CLUSTER", "reason": "挥笔动作簇"}],\n'
         '  "missed_cuts": [{"frame": 310, "time_sec": 10.33, "confidence": 0.85, "reason": "深色膏体硬切至眼部微距"}],\n'
-        '  "long_take_markers": [{"time_sec": 15.4, "from_func": "SG_DEMO", "to_func": "SG_COMPARE", "desc": "放下刷子睁眼对比"}]\n'
+        '  "long_take_markers": [{"time_sec": 15.4, "from_func": "SG_DEMO", "to_func": "SG_COMPARE", "desc": "放下刷子睁眼对比"}],\n'
+        '  "opening_cover": {"frame": 30, "is_opening_cover": false, "reason": "仅当提示中附带片头静态封面候选时填写"}\n'
         "}\n"
         "约束：\n"
         "- cut_type 仅允许 HARD_CUT / JUMP_CUT / LONG_TAKE / MISSED_RECOVERED。\n"
@@ -208,6 +221,39 @@ def run_stage_a_cuts(
     if progress:
         progress(56)
 
+    # Opening cover L1 fast visual detection (<=0.5s) and L2 VLM candidate (0.5..1.5s)
+    opening_probe = frame_hygiene.detect_opening_cover(sample_video, scores, fps)
+    opening_cover_end_frame = int(opening_probe.get("fast_cover_end_frame") or 0)
+    opening_cover_method: str | None = "fast_visual" if opening_cover_end_frame > 0 else None
+    vlm_cand = opening_probe.get("vlm_candidate_frame")
+    protected_early: set[int] = set()
+    if 0 < opening_cover_end_frame < frame_count:
+        kept_meta[opening_cover_end_frame] = {
+            "cut_type": "HARD_CUT",
+            "confidence": 0.96,
+            "reason": "片头静态封面硬切（L1确定性检测）",
+        }
+        protected_early.add(opening_cover_end_frame)
+    if vlm_cand is not None and 0 < int(vlm_cand) < frame_count:
+        vlm_cand = int(vlm_cand)
+        if all(abs(int(c["frame"]) - vlm_cand) > 2 for c in ordered):
+            ordered.append({
+                "frame": vlm_cand,
+                "score": float((opening_probe.get("stats") or {}).get("score", 40.0)),
+                "source": "opening_cover_l2",
+                "is_opening_cover_candidate": True,
+            })
+            ordered.sort(key=lambda c: int(c["frame"]))
+            score_map.setdefault(vlm_cand, float((opening_probe.get("stats") or {}).get("score", 40.0)))
+        else:
+            for c in ordered:
+                if abs(int(c["frame"]) - vlm_cand) <= 2:
+                    c["is_opening_cover_candidate"] = True
+                    vlm_cand = int(c["frame"])
+                    break
+    else:
+        vlm_cand = None
+
     # Fast-path isolated, unmistakably sharp hard cuts (skip redundant VLM roundtrip).
     # Never fast-path a motion plateau even if raw score is high.
     normal_audit: list[dict[str, Any]] = []
@@ -225,6 +271,9 @@ def run_stage_a_cuts(
         enriched["is_hard_plateau"] = metrics["is_hard_plateau"]
         prev_gap = (f - frames_sorted[idx - 1]) if idx > 0 else 999
         next_gap = (frames_sorted[idx + 1] - f) if idx + 1 < len(frames_sorted) else 999
+        if c.get("is_opening_cover_candidate"):
+            normal_audit.append(enriched)
+            continue
         if scores and metrics["is_hard_plateau"]:
             fp_log.append(FilteredCut(
                 frame=f,
@@ -276,7 +325,13 @@ def run_stage_a_cuts(
                 f"- f={int(c['frame'])} (t={int(c['frame']) / fps:.2f}s, "
                 f"score={float(c.get('score', 0.0)):.1f}, peak/med={r_val:.2f}x)"
             )
-            if is_wide or c.get("is_motion_plateau"):
+            if c.get("is_opening_cover_candidate"):
+                line += (
+                    " 【片头静态封面候选：请重点核对红线左侧 [0, f) 是否为纯静态图文封面卡片"
+                    "（非真实人物动态开场），并在顶层 JSON 返回 "
+                    '"opening_cover": {"frame": ' + str(int(c["frame"])) + ', "is_opening_cover": true/false, "reason": "..."}】'
+                )
+            elif is_wide or c.get("is_motion_plateau"):
                 line += (
                     " 【连续运镜/动作平台嫌疑：已拉宽为前后±0.4s共6帧，"
                     "若首尾仍为同场景/同主体连续运镜（如手部上摇至正脸、推进、缓慢转头、彩纸飘落）"
@@ -408,6 +463,16 @@ def run_stage_a_cuts(
             for mk in data.get("long_take_markers") or []:
                 if isinstance(mk, dict):
                     markers_raw.append(mk)
+            oc = data.get("opening_cover")
+            if vlm_cand is not None and isinstance(oc, dict) and oc.get("is_opening_cover") is True:
+                opening_cover_end_frame = vlm_cand
+                opening_cover_method = "vlm_confirmed"
+                kept_meta[vlm_cand] = {
+                    "cut_type": "HARD_CUT",
+                    "confidence": 0.92,
+                    "reason": str(oc.get("reason") or "片头静态封面硬切（L2 VLM确认）")[:200],
+                }
+                protected_early.add(vlm_cand)
 
     if progress:
         progress(66)
@@ -441,7 +506,7 @@ def run_stage_a_cuts(
             if float(c.get("score", 0.0)) >= 45:
                 kept_meta[int(c["frame"])] = {"cut_type": "HARD_CUT", "confidence": 0.65, "reason": "模型未确认切点，高分兜底保留"}
 
-    cuts = _dedupe_cuts(list(kept_meta.keys()), frame_count, min_gap=4)
+    cuts = _dedupe_cuts(list(kept_meta.keys()), frame_count, min_gap=4, protected_early_cuts=protected_early)
     shots = _shots_from_cuts(cuts, frame_count, fps, score_map)
     for shot in shots:
         meta = kept_meta.get(shot["start_frame"])
@@ -474,11 +539,21 @@ def run_stage_a_cuts(
         except Exception:
             continue
 
+    raw_black = frame_hygiene.detect_edge_black_spans(sample_video, cuts, frame_count)
+    classified_black = frame_hygiene.classify_black_spans_audio(source_path, info, raw_black, speech_cues=None)
+    hygiene_meta = frame_hygiene.build_hygiene_meta(
+        opening_cover_end_frame=opening_cover_end_frame,
+        opening_cover_method=opening_cover_method,
+        vlm_candidate_frame=vlm_cand,
+        black_spans=classified_black,
+    )
+
     return {
         "cuts": cuts,
         "shots": shots,
         "raw_candidate_count": len(candidates),
         "fp_filtered_log": fp_log,
+        "hygiene": hygiene_meta,
     }
 
 
@@ -2223,6 +2298,12 @@ def run_full_pipeline(
     finally:
         if asr_pool is not None:
             asr_pool.shutdown(wait=False)
+    hygiene_meta = stage_a.get("hygiene")
+    if isinstance(hygiene_meta, dict) and hygiene_meta.get("black_spans") and preloaded_cues:
+        hygiene_meta = dict(hygiene_meta)
+        hygiene_meta["black_spans"] = frame_hygiene.classify_black_spans_audio(
+            source_path, info, hygiene_meta["black_spans"], speech_cues=preloaded_cues,
+        )
     result = run_stage_b_structure(
         source_path,
         work_dir,
@@ -2240,4 +2321,6 @@ def run_full_pipeline(
         progress=progress,
         preloaded_speech_cues=preloaded_cues,
     )
+    if isinstance(hygiene_meta, dict):
+        result.hygiene = hygiene_meta
     return stage_a["cuts"], result

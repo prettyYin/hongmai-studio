@@ -22,6 +22,7 @@ from typing import Any
 
 from app.services import clip_engine, clip_library_media
 from app.services.clip_lab_storage import media_path
+from app.services.v1_engine import frame_hygiene
 from app.services.v1_engine.mediakit_client import DEFAULT_COMPLIANCE_SAFE_BOX, MediaKitClient, MediaKitError
 from app.services.v1_engine.taxonomy import V1AnalysisResult
 
@@ -34,19 +35,27 @@ CLEAN_UPLOAD_CRF = 21
 
 
 def collect_replaceable_ranges(v1_result: V1AnalysisResult) -> list[tuple[int, int]]:
-    """Collect and merge contiguous frame intervals that are locally replaceable."""
+    """Collect and merge contiguous clean frame intervals that are locally replaceable."""
     shot_map = {s.index: s for s in v1_result.shots}
+    hygiene = getattr(v1_result, "hygiene", None)
     raw_spans: list[tuple[int, int]] = []
     for fw in v1_result.frameworks:
         for g in fw.groups:
-            if g.replace_policy in ("FREE", "GROUP_ONLY"):
-                if g.start_frame < g.end_frame:
-                    raw_spans.append((int(g.start_frame), int(g.end_frame)))
-            else:
-                for ix in g.shot_indices:
-                    shot = shot_map.get(ix)
-                    if shot and shot.replace_policy in ("FREE", "GROUP_ONLY") and shot.start_frame < shot.end_frame:
-                        raw_spans.append((int(shot.start_frame), int(shot.end_frame)))
+            group_rep = g.replace_policy in ("FREE", "GROUP_ONLY")
+            for ix in g.shot_indices:
+                shot = shot_map.get(ix)
+                if not shot or shot.start_frame >= shot.end_frame:
+                    continue
+                if not (group_rep or shot.replace_policy in ("FREE", "GROUP_ONLY")):
+                    continue
+                cleaned = frame_hygiene.clean_shot_bounds(
+                    shot.start_frame,
+                    shot.end_frame,
+                    hygiene,
+                    apply_opening_cover=True,
+                )
+                if cleaned is not None:
+                    raw_spans.append(cleaned)
     if not raw_spans:
         return []
     raw_spans.sort()

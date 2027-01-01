@@ -20,7 +20,7 @@ from app.models.clip_library import (
     ClipIntentTerm, ClipLibraryImport, ClipLibraryMedia, ClipNameAllocation, ClipNameCounter,
     ClipOutputUsage, ClipPersona,
 )
-from app.models.clip_studio import ClipSpeechDraft
+from app.models.clip_studio import ClipCustomReplacement, ClipSpeechDraft
 from app.models.live import (
     FeishuNotificationGroup,
     FeishuSendLog,
@@ -55,6 +55,7 @@ from app.models.system import (
 from app.models.visibility import CreatorAccount, VisibilityLog
 
 __all__ = [
+    "ClipCustomReplacement",
     "ClipSpeechDraft",
     "Base",
     "BigIntPK",

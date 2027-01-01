@@ -28,6 +28,7 @@ from app.models import (
     ClipSource,
 )
 from app.models.clip_studio import ClipOutput
+from app.services.clip_media_cleanup import referenced_custom_storage_keys
 
 
 def _format_size(num_bytes: int) -> str:
@@ -265,6 +266,16 @@ def _collect_plan(
                 continue
             rel = f.relative_to(media_root).as_posix()
             if rel not in active_storage_keys:
+                _add("unreferenced_disk_dirs", f)
+
+    custom_dir = media_root / "Cache" / "custom-slots"
+    if custom_dir.is_dir():
+        ref_custom = referenced_custom_storage_keys(db)
+        for f in custom_dir.rglob("*"):
+            if not f.is_file():
+                continue
+            rel = f.relative_to(media_root).as_posix()
+            if rel not in ref_custom:
                 _add("unreferenced_disk_dirs", f)
 
     return categories

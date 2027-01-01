@@ -613,6 +613,7 @@ class V1AnalysisResult(BaseModel):
     auto_passed: bool = False
     needs_review: bool = False
     summary: dict[str, Any] = Field(default_factory=dict)
+    hygiene: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _validate_timeline(self) -> "V1AnalysisResult":

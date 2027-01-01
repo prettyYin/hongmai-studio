@@ -20,6 +20,7 @@ class Pick:
     visual_key: str | None = None
     shot_durations: tuple[tuple[object, int], ...] = ()
     overlap_ratio: float = 0.0
+    exempt: bool = False
 
     @property
     def at(self):
@@ -44,12 +45,22 @@ def recipe(picks):
             for p in picks if p.row.replacement}
 
 
-def durations(picks, *, fixed_ats: frozenset[str] | set[str] | None = None):
-    # Pinned/fixed constant positions never contribute to inter-output overlap so
+def durations(
+    picks,
+    *,
+    fixed_ats: frozenset[str] | set[str] | None = None,
+    exempt_positions: frozenset[str] | set[str] | None = None,
+):
+    # Pinned/fixed/exempt constant positions never contribute to inter-output overlap so
     # diversity is measured strictly across variable replaceable footage.
     result = Counter()
     for p in picks:
-        if p.pinned or (fixed_ats is not None and p.at in fixed_ats):
+        if (
+            p.pinned
+            or p.exempt
+            or (fixed_ats is not None and p.at in fixed_ats)
+            or (exempt_positions is not None and p.at in exempt_positions)
+        ):
             continue
         if p.shot_durations:
             for key, ms in p.shot_durations:
@@ -165,6 +176,10 @@ class Space:
             if group[0].whole:
                 covered = group[0].row.end_frame
         self.fixed_ats = frozenset(p.at for p in self.fixed)
+        self.exempt_positions = (
+            frozenset(p.at for p in self.fixed if p.exempt)
+            | frozenset(p.at for g in self.groups for p in g if p.exempt)
+        )
         self.after = {}
         for i, group in enumerate(self.groups):
             if group[0].whole:
@@ -235,7 +250,7 @@ class Space:
                 if us in self.capacity:
                     self.capacity[us] -= 1
                 if not has_saved_fp:
-                    t = durations(picks, fixed_ats=self.fixed_ats)
+                    t = durations(picks, fixed_ats=self.fixed_ats, exempt_positions=self.exempt_positions)
                     if t:
                         self.history_durations.append(t)
         self.capacity = {u: c for u, c in sorted(self.capacity.items()) if c > 0}
@@ -403,7 +418,7 @@ class Space:
             return True
         limit = self.max_inter_overlap if max_overlap is None else max_overlap
         if limit is not None and self.history_durations:
-            times = durations(picks, fixed_ats=self.fixed_ats)
+            times = durations(picks, fixed_ats=self.fixed_ats, exempt_positions=self.exempt_positions)
             if times and any(overlap(times, old_t) > limit for old_t in self.history_durations):
                 return True
         return False
@@ -510,7 +525,7 @@ class Space:
         key = tuple(sorted(picture(picks).items()))
         if key in seen:
             return None
-        times = durations(picks, fixed_ats=self.fixed_ats)
+        times = durations(picks, fixed_ats=self.fixed_ats, exempt_positions=self.exempt_positions)
         return key, picks, times
 
     def _sample_masks(self, levels, *, max_masks: int = 8):
@@ -549,7 +564,7 @@ class Space:
             best = None
             best_score = None
             for key, picks in self.alternatives(levels, usage, seen):
-                times = durations(picks, fixed_ats=self.fixed_ats)
+                times = durations(picks, fixed_ats=self.fixed_ats, exempt_positions=self.exempt_positions)
                 scores = [overlap(times, old) for old in selected] if selected else [0.0]
                 worst = max(scores)
                 if limit is None or worst <= limit:
@@ -588,7 +603,7 @@ class Space:
             scanned = 0
             for key, picks in self.alternatives(levels[:4], usage, seen, max_nodes=400):
                 scanned += 1
-                times = durations(picks, fixed_ats=self.fixed_ats)
+                times = durations(picks, fixed_ats=self.fixed_ats, exempt_positions=self.exempt_positions)
                 scores = [overlap(times, old) for old in selected] if selected else [0.0]
                 worst = max(scores)
                 if limit is None or worst <= limit:
@@ -607,7 +622,7 @@ class Space:
         scanned = 0
         for key, picks in self.alternatives(levels, usage, seen):
             scanned += 1
-            times = durations(picks, fixed_ats=self.fixed_ats)
+            times = durations(picks, fixed_ats=self.fixed_ats, exempt_positions=self.exempt_positions)
             scores = [overlap(times, old) for old in selected] if selected else [0.0]
             worst = max(scores)
             if limit is None or worst <= limit:
@@ -632,7 +647,7 @@ class Space:
         usage = Counter()
         for old_t in self.history_durations:
             usage.update(old_t.keys())
-        first_times = durations(first, fixed_ats=self.fixed_ats)
+        first_times = durations(first, fixed_ats=self.fixed_ats, exempt_positions=self.exempt_positions)
         selected.append(first_times)
         usage.update(first_times.keys())
         for i in range(count - 1):

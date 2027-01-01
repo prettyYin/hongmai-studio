@@ -48,9 +48,24 @@ def add(db, user, studio, picks, batch, parent, submitted, brand, product):
     db.add(job)
     db.flush()
     photos = picture(picks)
+    custom_refs = []
+    for slot_key, cr in getattr(studio, "custom_replacements", {}).items():
+        custom_refs.append({
+            "custom_id": cr.id,
+            "slot_key": slot_key,
+            "storage_key": cr.storage_key,
+            "cover_key": cr.cover_key,
+            "original_name": cr.original_name,
+            "audio_mode": cr.audio_mode,
+        })
     details = dict(brand=brand, product=product, author=user.display_name or user.username,
                    name=source.original_name, pictures=photos,
-                   footage_ms=encode_footage(durations(picks, fixed_ats=studio.space.fixed_ats)),
+                   footage_ms=encode_footage(durations(
+                       picks,
+                       fixed_ats=studio.space.fixed_ats,
+                       exempt_positions=studio.space.exempt_positions,
+                   )),
+                   custom_replacements=custom_refs,
                    speech=signature, repeat=sum(p.repeat for p in picks),
                    total=studio.total, scale=studio.scale, replaced=plan.replaced, seconds=plan.duration_ms/1000,
                    fixed=[p.row.start_frame for p in picks if p.pinned])
@@ -126,6 +141,8 @@ def publish(db, job):
                     if child:
                         credit(child, at, x, y, start, 1/v.speed)
         elif v:
+            if getattr(v, "custom_id", None):
+                continue
             credit(assets[v.asset_id], row.start_frame, v.start_frame, v.end_frame, start_ms,
                    output_duration(row)/v.duration_ms)
         elif kept and kept[-1][1] == row.start_frame:

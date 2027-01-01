@@ -24,6 +24,7 @@ from app.core.rbac import is_admin_or_super, user_has_permissions
 from app.models import (
     Brand, BrandSpu, ClipAsset, ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload, User, utcnow_naive,
 )
+from app.models.clip_studio import ClipCustomReplacement
 from app.schemas.clip_lab import (
     ClipDelete, ClipReviewRelease,
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
@@ -267,11 +268,37 @@ def remove_sources(payload: ClipDelete, db: DB, user: Importer):
         )
         if has_active_asset is None:
             src.work_key = None
+    now = utcnow_naive()
+    custom_rows = list(
+        db.scalars(
+            select(ClipCustomReplacement).where(
+                ClipCustomReplacement.source_id.in_(ids),
+                ClipCustomReplacement.deleted_at.is_(None),
+            )
+        )
+    )
+    custom_keys: list[str] = []
+    for cr in custom_rows:
+        if cr.storage_key:
+            custom_keys.append(cr.storage_key)
+        if cr.cover_key:
+            custom_keys.append(cr.cover_key)
+        if isinstance(cr.staged_media, dict):
+            for field in ("storage_key", "cover_key"):
+                val = cr.staged_media.get(field)
+                if isinstance(val, str) and val:
+                    custom_keys.append(val)
+        cr.is_active = False
+        cr.staged_media = None
+        cr.deleted_at = now
+        cr.deleted_by = user.id
     db.commit()
     total_bytes_freed = 0
     for src in sources_to_purge:
         stats = clip_media_cleanup.purge_source_media(db, src)
         total_bytes_freed += stats["bytes_freed"]
+    if custom_keys:
+        total_bytes_freed += clip_media_cleanup.purge_custom_replacement_files(db, custom_keys)["bytes_freed"]
     return {"deleted": len(ids), "bytes_freed": total_bytes_freed}
 
 

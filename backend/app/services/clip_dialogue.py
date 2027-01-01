@@ -136,7 +136,7 @@ def picture_check(dialogue, rules, features, locked):
 class Dialogue:
     """One placement may have many shots. A cue occurs just once per placement."""
 
-    def __init__(self, inputs, user, parent, locks):
+    def __init__(self, inputs, user, parent, locks, *, custom_replacements=None):
         self.inputs = inputs
         self.key = draft_key(user, inputs.main.source, parent.id if parent else None)
         saved = inputs.db.get(ClipSpeechDraft, self.key)
@@ -150,7 +150,7 @@ class Dialogue:
         if parent:
             for r in parent.result["plan"]["positions"]:
                 v = r["replacement"]
-                if v and v.get("whole"):
+                if v and v.get("whole") and not v.get("custom_id"):
                     refs[r["start_frame"]] = v["asset_id"]
         for pin in locks:
             for r in pin["rows"]:
@@ -162,6 +162,29 @@ class Dialogue:
             asset = inputs.assets.get(aid)
             if asset:
                 self.add(inputs.donor(View(asset)), f"{at}/{aid}", asset.start_frame, asset.end_frame)
+        # Suppress main cues covered by custom replacements using donor audio (without deleting draft).
+        donor_ms_spans = []
+        for cr in (custom_replacements or []):
+            if not getattr(cr, "is_active", False) or getattr(cr, "deleted_at", None) is not None:
+                continue
+            if getattr(cr, "audio_mode", None) != "donor":
+                continue
+            try:
+                ca, cb = map(int, cr.slot_key.split("-"))
+                if 0 <= ca < cb < len(inputs.main.times):
+                    donor_ms_spans.append((inputs.main.times[ca], inputs.main.times[cb]))
+            except (ValueError, IndexError):
+                continue
+        suppressed_keys = set()
+        if donor_ms_spans:
+            for key, cue in self.cues.items():
+                if cue["place"] != "main":
+                    continue
+                if any(intersects(cue, da, db) for da, db in donor_ms_spans):
+                    cue["blocked"] = "已改用替换素材原声，原片口播稿不生效"
+                    suppressed_keys.add(key)
+        for key in suppressed_keys:
+            self.edits.pop(key, None)
         # A cue that straddles an inserted voice must be reviewed before editing.
         # Fully hidden original cues are handled separately by decorate().
         edges = [inputs.main.times[f] for r in inputs.main.ranges if r.start_frame in refs
@@ -312,7 +335,7 @@ class Dialogue:
         if self.errors:
             raise HTTPException(409, next(iter(self.errors.values())))
         wholes = {f"{r.start_frame}/{r.replacement.asset_id}": r for r in plan.positions
-                  if r.replacement and r.replacement.whole}
+                  if r.replacement and (r.replacement.whole or r.replacement.custom_audio_mode == "donor")}
         for e in self.edits.values():
             if e["place"] == "main":
                 if any(e["start_ms"] < r.end_ms and e["end_ms"] > r.start_ms for r in wholes.values()):

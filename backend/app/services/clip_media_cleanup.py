@@ -22,7 +22,7 @@ from app.models import (
     ClipLibraryImport,
     ClipSource,
 )
-from app.models.clip_studio import ClipOutput, ClipPlacement
+from app.models.clip_studio import ClipCustomReplacement, ClipOutput, ClipPlacement
 from app.services.clip_lab_storage import media_path
 
 logger = logging.getLogger(__name__)
@@ -232,6 +232,72 @@ def can_purge_source_media(db: Session, source: ClipSource) -> tuple[bool, str]:
     return True, "ok"
 
 
+def referenced_custom_storage_keys(db: Session) -> set[str]:
+    """Return every custom-slot media key still referenced by an active slot or non-deleted output."""
+    keys: set[str] = set()
+    rows = db.execute(
+        select(
+            ClipCustomReplacement.storage_key,
+            ClipCustomReplacement.cover_key,
+            ClipCustomReplacement.staged_media,
+        ).where(ClipCustomReplacement.deleted_at.is_(None))
+    ).all()
+    for storage_key, cover_key, staged in rows:
+        if storage_key:
+            keys.add(storage_key.replace("\\", "/"))
+        if cover_key:
+            keys.add(cover_key.replace("\\", "/"))
+        if isinstance(staged, dict):
+            for field in ("storage_key", "cover_key"):
+                val = staged.get(field)
+                if isinstance(val, str) and val:
+                    keys.add(val.replace("\\", "/"))
+    for details in db.scalars(select(ClipOutput.details).where(ClipOutput.deleted_at.is_(None))):
+        if not isinstance(details, dict):
+            continue
+        for item in details.get("custom_replacements") or []:
+            if not isinstance(item, dict):
+                continue
+            for field in ("storage_key", "cover_key"):
+                val = item.get(field)
+                if isinstance(val, str) and val:
+                    keys.add(val.replace("\\", "/"))
+    return keys
+
+
+def purge_custom_replacement_files(
+    db: Session,
+    keys: Iterable[str],
+    *,
+    source_id: int | None = None,
+) -> dict:
+    """Physically delete unreferenced custom-slot files under Cache/custom-slots/."""
+    stats = _new_stats()
+    candidates = sorted(
+        {
+            k.replace("\\", "/")
+            for k in keys
+            if isinstance(k, str) and k.replace("\\", "/").startswith("Cache/custom-slots/")
+        }
+    )
+    if not candidates:
+        return stats
+    referenced = referenced_custom_storage_keys(db)
+    touched_dirs: set[str] = set()
+    if source_id and source_id > 0:
+        touched_dirs.add(f"Cache/custom-slots/{int(source_id)}")
+    for rel in candidates:
+        if rel in referenced:
+            continue
+        parts = rel.split("/")
+        if len(parts) >= 4 and parts[2].isdecimal():
+            touched_dirs.add(f"Cache/custom-slots/{parts[2]}")
+        _remove_file(rel, stats)
+    for rel_dir in sorted(touched_dirs):
+        _prune_empty_dir(rel_dir)
+    return stats
+
+
 def purge_source_media(
     db: Session,
     source: ClipSource,
@@ -284,5 +350,19 @@ def purge_source_media(
         f"Cache/remix-speech/{source.id}",
     ):
         _remove_dir(rel_dir, stats)
+
+    # Custom replacement files may still be referenced by surviving ClipOutput records.
+    try:
+        custom_dir = media_path(f"Cache/custom-slots/{source.id}")
+        if custom_dir.is_dir():
+            root = _safe_media_root()
+            custom_keys = [
+                f.relative_to(root).as_posix()
+                for f in custom_dir.rglob("*")
+                if f.is_file() and f.resolve().is_relative_to(root)
+            ]
+            _merge_stats(stats, purge_custom_replacement_files(db, custom_keys, source_id=source.id))
+    except (ValueError, OSError) as exc:
+        logger.warning("Failed scanning custom-slots for source %s: %s", source.id, exc)
 
     return stats

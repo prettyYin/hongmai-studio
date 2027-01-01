@@ -427,6 +427,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
           <p>当前重复 {seconds(value/data.scale)} · 原片 {seconds(data.total/data.scale)} · 每条约 {(data.estimate/1048576).toFixed(0)} MB</p>
           <p>整段推荐、一镜到底、街头采访和福利促销按素材原时长播放，保留原声与字幕。重复度以最初原片时长为分母。</p>
           <p>批内成片及同原片历史未删除成片之间，可替换画面两两重合度均控制在 ≤ 40%。</p>
+          <p>用户自定义替换的槽位计为已替换（0% 重复），并豁免批内与历史 40% 重合度门禁。</p>
           <p className="theme-text-muted">最低重复度 {percent(levels[0][0]/data.total)}，受以下条件限制</p>
           {Object.entries(data.limits).map(([reason, ticks]) => <p key={reason} className="flex justify-between gap-2">
             <span>{remixHint(reason)}</span><span className="shrink-0 tabular-nums">{seconds(ticks/data.scale)}</span>
@@ -451,7 +452,8 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
         pinned={id && !record ? [] : pendingPins && plan ? previewFrames(plan.positions, pendingPins) : data?.pinned}
         selection={new Set(selectedFrames)}
         choose={row => { setJump({ row }); setFocus({ ...row }); }} />
-      {data && plan && <ShotManager data={data} shotPath={shotPath} editor={editor} parent={parent} plan={plan} result={!!id} busy={locked} pendingPins={pendingPins} focus={focus} pin={pin}
+      {data && plan && <ShotManager sourceId={source} data={data} shotPath={shotPath} editor={editor} parent={parent} plan={plan} result={!!id} busy={locked} pendingPins={pendingPins} focus={focus} pin={pin}
+        onCustomChange={() => void refresh({})}
         scriptStatus={needsScript && (script?.status !== "ready" ?
           <ScriptJobStatus job={scriptJob} canRetry={can(PERMS.CLIP_LAB_ANNOTATE)} hint="可先调整镜头，完成后自动显示" /> :
           !script.lines.some(isSpoken) ? <p className="clip-group-message">这条原片未识别到口播</p> :

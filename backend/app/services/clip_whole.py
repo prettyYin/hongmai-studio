@@ -370,6 +370,16 @@ def integrate(studio):
                 key = str(entry.start), visual_id(entry, c.key)
                 studio.footage.aliases[key] = ("" if c.duplicate_of == target.key
                                                else visual_id(entry, c.duplicate_of))
+        if group[0].row.replacement and group[0].row.replacement.custom_id:
+            continue
+        if any(
+            ca < entry.end and cb > entry.start
+            for ca, cb in (
+                (int(k.split("-")[0]), int(k.split("-")[1]))
+                for k in getattr(studio, "custom_replacements", {})
+            )
+        ):
+            continue
         if group[0].whole:
             # A locked whole is already the only branch.
             saved = next((c for c in candidates if c.asset.id == group[0].row.replacement.asset_id), None)

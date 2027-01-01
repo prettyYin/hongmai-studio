@@ -363,6 +363,36 @@ class Inputs:
             item = row.replacement
             if not item:
                 continue
+            if item.custom_id:
+                if not item.custom_storage_key or not item.custom_storage_key.startswith("Cache/custom-slots/"):
+                    raise ValueError(STALE)
+                path = media_path(item.custom_storage_key)
+                if not path.is_file():
+                    raise ValueError(STALE)
+                file_stamp = media.stamp(path)
+                idx = media._published_index(path, file_stamp)
+                if not 0 <= item.start_frame < item.end_frame <= int(idx["frame_count"]):
+                    raise ValueError(STALE)
+                if item.custom_audio_mode == "donor" and not idx.get("has_audio"):
+                    raise ValueError("替换素材缺少可用音轨")
+                clips.append(dict(
+                    at=row.start_frame,
+                    asset=digest(["custom", item.custom_id, item.custom_storage_key, item.custom_audio_mode,
+                                  item.custom_has_subtitles, item.start_frame, item.end_frame, file_stamp]),
+                    custom=True,
+                    files=[dict(
+                        key=item.custom_storage_key,
+                        stamp=file_stamp,
+                        media_id=0,
+                        job_id=None,
+                        base=0,
+                        start=item.start_frame,
+                        end=item.end_frame,
+                        offset_ms=0.0,
+                        custom=True,
+                    )],
+                ))
+                continue
             asset = self.assets.get(item.asset_id)
             if not asset or (asset.original and not _is_clean_v1(asset) and not (plan.trial or item.whole)):
                 raise ValueError(STALE)
@@ -504,8 +534,9 @@ def validate(db, job, *, for_iteration=False):
                               BrandSpu.brand_id == Brand.id, Brand.is_active.is_(True), BrandSpu.is_active.is_(True)))
     if not source or plan.source_id != source.id or plan.version != source.version:
         raise ValueError(STALE)
-    ids = {r.replacement.asset_id for r in plan.positions if r.replacement}
-    ids.update(edit.asset_id for r in plan.positions if r.replacement for edit in r.replacement.edits.values())
+    ids = {r.replacement.asset_id for r in plan.positions if r.replacement and not r.replacement.custom_id}
+    ids.update(edit.asset_id for r in plan.positions if r.replacement for edit in r.replacement.edits.values()
+               if not edit.custom_id)
     inputs = Inputs(db, source, ids)
     # Personal jobs own the exact transcripts used to plan their pictures,
     # including unedited captions. Reconstruct their original identity while
