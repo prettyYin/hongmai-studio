@@ -14,7 +14,7 @@ import os
 from dataclasses import dataclass
 from typing import Literal
 
-from app.config import REPO_ROOT
+from app.config import BACKEND_DIR, REPO_ROOT, _read_env_kv
 
 ProviderName = Literal["ark", "gemini", "openai_compat"]
 CONFIG_KEY = "clip_v1_ai_config"
@@ -22,6 +22,18 @@ DEFAULT_ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 DEFAULT_ARK_VISION_MODEL = "doubao-seed-2-1-pro-260915"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_MEDIAKIT_ENDPOINT = "https://mediakit.cn-beijing.volces.com"
+
+
+def _get_env(name: str, default: str = "") -> str:
+    direct = os.getenv(name, "").strip()
+    if direct:
+        return direct
+    for env_path in (REPO_ROOT / ".env", BACKEND_DIR / ".env"):
+        if env_path.is_file():
+            val = _read_env_kv(env_path).get(name, "").strip()
+            if val:
+                return val
+    return default
 
 
 @dataclass(frozen=True)
@@ -46,20 +58,20 @@ def get_mediakit_config() -> MediaKitConfig:
     db_ep = str(db_cfg.get("mediakit_endpoint") or "").strip()
     if db_key:
         return MediaKitConfig(
-            endpoint=(db_ep or os.getenv("MEDIAKIT_ENDPOINT", DEFAULT_MEDIAKIT_ENDPOINT)).rstrip("/"),
+            endpoint=(db_ep or _get_env("MEDIAKIT_ENDPOINT", DEFAULT_MEDIAKIT_ENDPOINT)).rstrip("/"),
             api_key=db_key,
             source="db",
         )
-    env_key = os.getenv("MEDIAKIT_API_KEY", "").strip()
+    env_key = _get_env("MEDIAKIT_API_KEY")
     if env_key:
         return MediaKitConfig(
-            endpoint=(db_ep or os.getenv("MEDIAKIT_ENDPOINT", DEFAULT_MEDIAKIT_ENDPOINT)).rstrip("/"),
+            endpoint=(db_ep or _get_env("MEDIAKIT_ENDPOINT", DEFAULT_MEDIAKIT_ENDPOINT)).rstrip("/"),
             api_key=env_key,
             source="env",
         )
     file_key = _read_root_file("ai_mediakit.txt")
     return MediaKitConfig(
-        endpoint=(db_ep or os.getenv("MEDIAKIT_ENDPOINT", DEFAULT_MEDIAKIT_ENDPOINT)).rstrip("/"),
+        endpoint=(db_ep or _get_env("MEDIAKIT_ENDPOINT", DEFAULT_MEDIAKIT_ENDPOINT)).rstrip("/"),
         api_key=file_key,
         source="file",
     )
@@ -159,16 +171,16 @@ def get_ai_config() -> AIConfig:
         # Fall back to env/file key if user kept existing secret blank on save
         if not raw_key:
             if provider == "ark":
-                raw_key = os.getenv("ARK_API_KEY", "").strip() or ark_file_key
+                raw_key = _get_env("ARK_API_KEY") or ark_file_key
             elif provider == "gemini":
-                raw_key = os.getenv("GEMINI_API_KEY", "").strip()
+                raw_key = _get_env("GEMINI_API_KEY")
             else:
-                raw_key = os.getenv("OPENAI_API_KEY", "").strip() or ark_file_key
+                raw_key = _get_env("OPENAI_API_KEY") or ark_file_key
         base_url = str(db_cfg.get("base_url") or "").strip()
         model = str(db_cfg.get("model") or "").strip()
         if provider == "ark":
-            base_url = base_url or os.getenv("ARK_BASE_URL", DEFAULT_ARK_BASE_URL).strip()
-            model = model or os.getenv("ARK_ENDPOINT_ID", "").strip() or ark_file_ep
+            base_url = base_url or _get_env("ARK_BASE_URL", DEFAULT_ARK_BASE_URL)
+            model = model or _get_env("ARK_ENDPOINT_ID") or ark_file_ep
         elif provider == "gemini":
             base_url = base_url or "https://generativelanguage.googleapis.com/v1beta"
             model = model or DEFAULT_GEMINI_MODEL
@@ -182,43 +194,43 @@ def get_ai_config() -> AIConfig:
             source="db",
         )
 
-    env_provider = os.getenv("CLIP_AI_PROVIDER", "").strip().lower()
-    if env_provider == "gemini" and os.getenv("GEMINI_API_KEY", "").strip():
+    env_provider = _get_env("CLIP_AI_PROVIDER").lower()
+    if env_provider == "gemini" and _get_env("GEMINI_API_KEY"):
         return AIConfig(
             provider="gemini",
             base_url="https://generativelanguage.googleapis.com/v1beta",
-            model=os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip(),
-            api_key=os.getenv("GEMINI_API_KEY", "").strip(),
-            timeout_seconds=int(os.getenv("CLIP_AI_TIMEOUT", "180")),
+            model=_get_env("GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
+            api_key=_get_env("GEMINI_API_KEY"),
+            timeout_seconds=int(_get_env("CLIP_AI_TIMEOUT", "180")),
             source="env",
         )
-    if env_provider == "openai_compat" and os.getenv("OPENAI_BASE_URL", "").strip():
+    if env_provider == "openai_compat" and _get_env("OPENAI_BASE_URL"):
         return AIConfig(
             provider="openai_compat",
-            base_url=os.getenv("OPENAI_BASE_URL", "").strip().rstrip("/"),
-            model=os.getenv("OPENAI_MODEL", "").strip(),
-            api_key=os.getenv("OPENAI_API_KEY", "").strip(),
-            timeout_seconds=int(os.getenv("CLIP_AI_TIMEOUT", "180")),
+            base_url=_get_env("OPENAI_BASE_URL").rstrip("/"),
+            model=_get_env("OPENAI_MODEL"),
+            api_key=_get_env("OPENAI_API_KEY"),
+            timeout_seconds=int(_get_env("CLIP_AI_TIMEOUT", "180")),
             source="env",
         )
 
-    ark_key = os.getenv("ARK_API_KEY", "").strip() or ark_file_key
+    ark_key = _get_env("ARK_API_KEY") or ark_file_key
     # Note: endpoint.txt may point to a non-VLM endpoint (e.g. doubao-seedance video generation).
     # Allow explicit env override ARK_VISION_MODEL / ARK_MODEL; otherwise default to flagship VLM.
     ark_model = (
-        os.getenv("ARK_VISION_MODEL", "").strip()
-        or os.getenv("ARK_MODEL", "").strip()
-        or os.getenv("ARK_ENDPOINT_ID", "").strip()
+        _get_env("ARK_VISION_MODEL")
+        or _get_env("ARK_MODEL")
+        or _get_env("ARK_ENDPOINT_ID")
         or DEFAULT_ARK_VISION_MODEL
     )
-    ark_base = os.getenv("ARK_BASE_URL", DEFAULT_ARK_BASE_URL).strip().rstrip("/")
-    source = "env" if (os.getenv("ARK_API_KEY") or os.getenv("ARK_VISION_MODEL") or os.getenv("ARK_MODEL")) else "file"
+    ark_base = _get_env("ARK_BASE_URL", DEFAULT_ARK_BASE_URL).rstrip("/")
+    source = "env" if (_get_env("ARK_API_KEY") or _get_env("ARK_VISION_MODEL") or _get_env("ARK_MODEL")) else "file"
     return AIConfig(
         provider="ark",
         base_url=ark_base,
         model=ark_model,
         api_key=ark_key,
-        timeout_seconds=int(os.getenv("CLIP_AI_TIMEOUT", "240")),
+        timeout_seconds=int(_get_env("CLIP_AI_TIMEOUT", "240")),
         source=source,
     )
 
@@ -231,6 +243,8 @@ def save_ai_config(
     model: str,
     api_key: str | None = None,
     timeout_seconds: int = 180,
+    mediakit_endpoint: str | None = None,
+    mediakit_api_key: str | None = None,
 ) -> dict:
     from app.core.crypto import encrypt_str
     from app.models.system import SystemConfig
@@ -253,13 +267,28 @@ def save_ai_config(
         # Preserve previous encrypted key only if staying on the same provider
         stored_key = existing_data.get("api_key", "") if existing_data.get("provider") == provider else ""
 
-    payload = {
+    if mediakit_api_key is not None and mediakit_api_key.strip() and not mediakit_api_key.strip().startswith("****"):
+        stored_mk_key = f"enc:{encrypt_str(mediakit_api_key.strip())}"
+    else:
+        stored_mk_key = str(existing_data.get("mediakit_api_key") or "").strip()
+
+    if mediakit_endpoint is not None and mediakit_endpoint.strip():
+        stored_mk_ep = mediakit_endpoint.strip().rstrip("/")
+    else:
+        stored_mk_ep = str(existing_data.get("mediakit_endpoint") or "").strip()
+
+    payload: dict = {
         "provider": provider,
         "base_url": base_url.strip().rstrip("/"),
         "model": model.strip(),
         "api_key": stored_key,
         "timeout_seconds": max(30, min(600, int(timeout_seconds))),
     }
+    if stored_mk_ep:
+        payload["mediakit_endpoint"] = stored_mk_ep
+    if stored_mk_key:
+        payload["mediakit_api_key"] = stored_mk_key
+
     if row:
         row.value = payload
     else:

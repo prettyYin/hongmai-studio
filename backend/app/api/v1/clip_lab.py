@@ -391,6 +391,8 @@ def update_ai_config(payload: dict, db: DB, user: Reader) -> dict:
     model = str(payload.get("model") or "")
     api_key = payload.get("api_key")
     timeout_seconds = int(payload.get("timeout_seconds") or 180)
+    mediakit_endpoint = payload.get("mediakit_endpoint")
+    mediakit_api_key = payload.get("mediakit_api_key")
     return ai_config.save_ai_config(
         db,
         provider=provider,  # type: ignore[arg-type]
@@ -398,6 +400,8 @@ def update_ai_config(payload: dict, db: DB, user: Reader) -> dict:
         model=model,
         api_key=str(api_key) if api_key is not None else None,
         timeout_seconds=timeout_seconds,
+        mediakit_endpoint=str(mediakit_endpoint) if mediakit_endpoint is not None else None,
+        mediakit_api_key=str(mediakit_api_key) if mediakit_api_key is not None else None,
     )
 
 
