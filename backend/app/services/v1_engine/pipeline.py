@@ -1020,7 +1020,7 @@ def _build_stage_b1_prompt(spec: dict[str, Any], n_shots: int) -> str:
         "6. 【一镜到底 ≥ 8 秒独立切分门槛】：独立人物/场景的连续单镜（或 1~2 镜完整情绪反转，且与后段不同主体），只要总时长 `>= 8.0s`，必须单独切分为 `FW_ONE_TAKE`（一镜到底）框架，【严禁】并入后续多人 `FW_NARRATION` 或不同人物的 `FW_RECOMMEND`；`< 8.0s` 的短开场钩子才并入后段开头。\n"
         "7. 【人物与身份优先级】：同场原生实拍前提下，本地花名册人脸命中 > 画面角标/口播自报家门 > 文件名线索（严禁无画面/声纹证据硬套文件名）。"
         "口播台词里出现「携手明星 XX」「XX 同款」「XX 推荐」等品牌合作/背书口号**不等于**本段是明星本人出镜推荐，严禁仅凭口播提到明星姓名就把非本人画面归属为该明星。\n"
-        "   - 同时参考每镜本地多帧嘴部动态状态：`[Lip:ACTIVE]`=真实张嘴说话，`[Lip:SILENT_FACE]`=露脸但仅微笑/指脸/展示/静止（绝非对口型口播！），`[Lip:NO_FACE]`=无清晰正脸。未命中花名册且 `[Lip:ACTIVE]` 时长占比不足 25% 的段落优先归为 `FW_NARRATION`。\n"
+        "   - 同时参考每镜本地多帧嘴部动态状态：`[Lip:ACTIVE]`=真实张嘴说话，`[Lip:SILENT_FACE]`=露脸但仅微笑/指脸/展示/静止（绝非对口型口播！），`[Lip:NO_FACE]`=无清晰正脸。判断时仅在露脸镜头内部对比 `[Lip:ACTIVE]` 与 `[Lip:SILENT_FACE]`（忽略穿插的无脸产品微距/实操 `[Lip:NO_FACE]`）；仅当未命中花名册且露脸镜头中说话占比不足 25%（或累计说话时长极短）时优先归为 `FW_NARRATION`。\n"
         "8. 3 个自动提示标：has_festival_timing+festival_tag（仅双十一/双十二/年终宠粉/双旦等具体节日节点为 true）、is_aigc、context_dependent。\n"
         "9. 【画面硬字幕检测与样式识别（必答）】：逐段判断画面中是否烧录了【口播硬字幕】`has_burned_subtitle`（忽略底部极小的合规免责声明如「彩妆产品仅物理遮盖」「妆备字」和角落 `@品牌` 水印）；若为 true，顺带填写 `subtitle_style`（纵向位置 `position_y_ratio` 0.25–0.90、`font_size_level` small/medium/large、`text_color`/`outline_color` #RRGGBB、`has_bg_box` 布尔值）；若画面硬字幕能看出 ASR 专有名词错别字（如「三芝堂」实为「三资堂」），请在顶层 `transcript_fixes` 返回 `[{\"wrong\":\"...\",\"right\":\"...\"}]`。\n\n"
         "可选 fw_class（只能选以下 6 大类）：\n" + "\n".join(fw_lines) + "\n"
@@ -1575,6 +1575,54 @@ def _clean_hallucinated_lipsync_text(text: str) -> str:
     return cleaned.strip()
 
 
+def _span_lip_stats(
+    start_shot: int,
+    end_shot: int,
+    shots_input: list[dict[str, Any]] | None,
+    lip_motion_by_shot: dict[int, dict[str, Any]] | None,
+) -> dict[str, float] | None:
+    """Return cumulative lip-motion durations and ratios across `[start_shot, end_shot]`."""
+    if not lip_motion_by_shot or not shots_input:
+        return None
+    total = 0.0
+    active = 0.0
+    silent = 0.0
+    for s in shots_input:
+        ix = int(s["index"])
+        if not (int(start_shot) <= ix <= int(end_shot)):
+            continue
+        dur = max(0.0, float(s.get("end_sec", 0.0) or 0.0) - float(s.get("start_sec", 0.0) or 0.0))
+        total += dur
+        st = (lip_motion_by_shot.get(ix) or {}).get("status")
+        if st == "ACTIVE":
+            active += dur
+        elif st == "SILENT_FACE":
+            silent += dur
+    if total <= 0.0:
+        return None
+    face = active + silent
+    return {
+        "total_sec": total,
+        "face_sec": face,
+        "active_sec": active,
+        "active_face_ratio": (active / face) if face > 0.0 else 0.0,
+        "active_total_ratio": active / total,
+    }
+
+
+def _passes_non_roster_lip_gate(stats: dict[str, float] | None) -> tuple[bool, str]:
+    """Universal non-roster lip-motion gate: require both face-shot ratio and minimum speaking duration."""
+    if stats is None:
+        return True, ""
+    min_active_sec = min(2.5, 0.15 * stats["total_sec"])
+    if stats["face_sec"] > 0.0 and stats["active_face_ratio"] >= 0.25 and stats["active_sec"] >= min_active_sec:
+        return True, ""
+    return (
+        False,
+        f"唇动门禁：非花名册段露脸说话占比 {stats['active_face_ratio']:.0%}（活跃 {stats['active_sec']:.1f}s / 露脸 {stats['face_sec']:.1f}s），已归为N段式口播",
+    )
+
+
 def _span_active_lip_ratio(
     start_shot: int,
     end_shot: int,
@@ -1582,21 +1630,8 @@ def _span_active_lip_ratio(
     lip_motion_by_shot: dict[int, dict[str, Any]] | None,
 ) -> float | None:
     """Return cumulative ACTIVE lip-motion duration ratio in `[start_shot, end_shot]`, or None if unavailable."""
-    if not lip_motion_by_shot or not shots_input:
-        return None
-    total = 0.0
-    active = 0.0
-    for s in shots_input:
-        ix = int(s["index"])
-        if not (int(start_shot) <= ix <= int(end_shot)):
-            continue
-        dur = max(0.0, float(s.get("end_sec", 0.0) or 0.0) - float(s.get("start_sec", 0.0) or 0.0))
-        total += dur
-        if (lip_motion_by_shot.get(ix) or {}).get("status") == "ACTIVE":
-            active += dur
-    if total <= 0.0:
-        return None
-    return active / total
+    stats = _span_lip_stats(start_shot, end_shot, shots_input, lip_motion_by_shot)
+    return stats["active_total_ratio"] if stats is not None else None
 
 
 def _enforce_l2_group_boundaries(
@@ -1871,14 +1906,15 @@ def _apply_roster_authority(
 
         if not brand_roster:
             # Non-roster lip-motion L3 gate
-            active_ratio = _span_active_lip_ratio(st_s, ed_s, shots_input, lip_motion_by_shot)
-            if fw_cls == "FW_RECOMMEND" and active_ratio is not None and active_ratio < 0.25:
+            lip_stats = _span_lip_stats(st_s, ed_s, shots_input, lip_motion_by_shot)
+            lip_ok, lip_reason = _passes_non_roster_lip_gate(lip_stats)
+            if fw_cls == "FW_RECOMMEND" and not lip_ok:
                 item["fw_class"] = "FW_NARRATION"
                 item["fw_subform"] = "LISTICLE"
                 item["audio_mode"] = "VOICEOVER"
                 item["persona"] = "通用旁白"
                 item["persona_role"] = "GENERIC"
-                reasons.append(f"唇动门禁：非花名册段真实说话占比仅 {active_ratio:.0%}（<25%），已归为N段式口播")
+                reasons.append(lip_reason)
                 item["reasons"] = reasons[:6]
             out.append(item)
             continue
@@ -1984,8 +2020,9 @@ def _apply_roster_authority(
                         if t_clean:
                             item["title"] = t_clean
                     reasons.append(str(verdict.get("reason") or "花名册双向证伪：已否决"))
-                    active_ratio = _span_active_lip_ratio(st_s, ed_s, shots_input, lip_motion_by_shot)
-                    if fw_cls == "FW_RECOMMEND" and (active_ratio is None or active_ratio < 0.25):
+                    lip_stats = _span_lip_stats(st_s, ed_s, shots_input, lip_motion_by_shot)
+                    lip_ok, _ = _passes_non_roster_lip_gate(lip_stats)
+                    if fw_cls == "FW_RECOMMEND" and (lip_stats is None or not lip_ok):
                         item["fw_class"] = "FW_NARRATION"
                         item["fw_subform"] = "LISTICLE"
                         item["audio_mode"] = "VOICEOVER"
@@ -1995,14 +2032,15 @@ def _apply_roster_authority(
                     item["persona_role"] = str(matched.persona_role)
                     reasons.append(f"花名册身份校准：{matched.name}({PERSONA_ROLE_LABELS.get(matched.persona_role, matched.persona_role)})")
             # Generic non-roster lip-motion L3 gate
-            active_ratio = _span_active_lip_ratio(st_s, ed_s, shots_input, lip_motion_by_shot)
-            if fw_cls == "FW_RECOMMEND" and active_ratio is not None and active_ratio < 0.25:
+            lip_stats = _span_lip_stats(st_s, ed_s, shots_input, lip_motion_by_shot)
+            lip_ok, lip_reason = _passes_non_roster_lip_gate(lip_stats)
+            if fw_cls == "FW_RECOMMEND" and not lip_ok:
                 item["fw_class"] = "FW_NARRATION"
                 item["fw_subform"] = "LISTICLE"
                 item["audio_mode"] = "VOICEOVER"
                 item["persona"] = "通用旁白"
                 item["persona_role"] = "GENERIC"
-                reasons.append(f"唇动门禁：非花名册段真实说话占比仅 {active_ratio:.0%}（<25%），已归为N段式口播")
+                reasons.append(lip_reason)
 
         item["reasons"] = reasons[:6]
         out.append(item)

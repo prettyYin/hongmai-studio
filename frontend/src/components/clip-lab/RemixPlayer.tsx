@@ -190,12 +190,12 @@ export function RemixPlayer({ sourceId, onScriptEnabled, plan, tree, onShot, rea
   }, [playing, end, failure, master, compare]);
 
   const button = "rounded-lg h-8 w-8 grid place-items-center hover:bg-[var(--surface-hover)] disabled:opacity-40";
-  return <section data-tour="clip-remix-player" className="glass-panel rounded-2xl overflow-hidden min-w-0">
-    <header className="flex justify-between flex-wrap items-center px-4 py-3 gap-2 text-sm">
+  return <section data-tour="clip-remix-player" className="glass-panel rounded-2xl overflow-hidden min-w-0 flex flex-col">
+    <header className="flex justify-between flex-wrap items-center px-3.5 py-2 gap-2 text-sm">
       <h2 className="font-medium">{ready ? "同步对照" : "原片预览"}</h2>
       <span className="theme-text-muted text-xs">{ready ? movieLabel + "声音 " : ""}原片第 {index} 帧</span>
     </header>
-    <div className="flex bg-black/95 relative h-[clamp(220px,calc(100dvh-370px),680px)] max-lg:h-[42vh]">
+    <div className="flex bg-black/95 relative h-[clamp(210px,calc(100dvh-410px),540px)] max-lg:h-[42vh]">
       {failure ? <button className="text-sm m-auto text-white/90" onClick={() => { playback.retry(); setRetry(n => n+1); }}>{failure} 重试</button> :
         !urls.length ? <span className="m-auto text-white/75 inline-flex items-center gap-2 text-sm">
           <LoaderCircle className="animate-spin" size={18} />正在载入预览…</span> :
@@ -220,7 +220,7 @@ export function RemixPlayer({ sourceId, onScriptEnabled, plan, tree, onShot, rea
             </button>
           </div>)}
     </div>
-    <div className="px-4 pt-4 pb-3">
+    <div className="px-3.5 pt-2.5 pb-2">
       {/* Match the range thumb's travel. Draw dividers inside the blocks so cuts never drift. */}
       <div ref={strip} className="relative mx-2 h-4 rounded overflow-hidden">
         {track.blocks.map(({ row, start, end }) => {

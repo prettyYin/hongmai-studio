@@ -332,8 +332,8 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
     } catch (e) { setError(message(e)); }
     finally { setSubmitting(false); }
   }
-  return <div className="space-y-4 theme-text-main">
-    <header data-tour="clip-remix-header" className="hm-titlebar flex flex-wrap items-center gap-3">
+  return <div className="space-y-2.5 theme-text-main">
+    <header data-tour="clip-remix-header" className="hm-titlebar !pt-2.5 !mb-0 flex flex-wrap items-center gap-2.5">
       <Link className={secondary + " w-9 !px-0"} to={back} state={state} replace aria-label={backLabel} title={backLabel}><ArrowLeft size={17} /></Link>
       <div className="min-w-0 flex-1 basis-48 max-sm:basis-[75%]">
         <WorkspaceTitle>{id ? "成片对照" : parent ? "迭代成片" : "智能裂变"}</WorkspaceTitle>
@@ -373,7 +373,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
         {!id ? "正在匹配可替换的画面" : job?.status === "queued" ? "正在准备生成成片"
           : job?.status === "processing" ? "正在生成成片" : "正在加载对照画面"}
       </Waiting></p>}
-    {data && plan && <section data-tour="clip-remix-controls" className="glass-panel rounded-2xl px-4 py-3 space-y-2.5">
+    {data && plan && <section data-tour="clip-remix-controls" className="glass-panel rounded-2xl px-3.5 py-2 space-y-1.5">
       <div className="flex flex-wrap gap-x-3 xl:gap-x-5 gap-y-3 items-center">
         {id && !record ? <span className="text-sm theme-text-muted">历史试片</span> :
           <div className="flex items-center gap-2 text-sm">
@@ -451,7 +451,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
           "当前重复度上限最多可生成 "+capacity+" 条不雷同成片（成片间可替换画面重合 ≤ 40%），请减少数量、调高重复度上限或补充原料。"}
       </p>}
     </section>}
-    {(!id || ready) && <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(370px,1fr)]">
+    {(!id || ready) && <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(370px,1fr)] lg:items-stretch">
       <RemixPlayer sourceId={source} onScriptEnabled={setScriptEnabled} plan={plan} tree={data?.tree} onShot={setShotPath}
         ready={ready ? id : parent} iteration={!!parent && !id} previous={previous} jump={jump} onPlayback={(key, playing) => {
         if (playing) editor.stop();

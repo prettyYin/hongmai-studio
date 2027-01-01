@@ -183,6 +183,71 @@ def test_lip_motion_l1_and_l3_guardrails():
     assert out_l3[0]["persona"] == "通用旁白"
 
 
+def test_universal_sticker_filter_burst_windows_and_dual_lip_gate():
+    # Static small avatar sticker at any position is filtered out
+    frozen_face = _make_synth_face_112(4, brightness=150.0)
+    assert lip_motion.is_static_avatar_sticker(
+        [frozen_face.copy() for _ in range(4)],
+        [(0.12, 0.14, 0.11, 0.08)] * 4,
+    ) is True
+    # Normal moving/larger face is NOT treated as a sticker
+    assert lip_motion.is_static_avatar_sticker(
+        [frozen_face.copy() for _ in range(4)],
+        [(0.20, 0.25, 0.35, 0.30)] * 4,
+    ) is False
+
+    # Long shot (>3s) gets 3 burst windows with ~0.15s intra-burst spacing
+    windows = lip_motion._sample_burst_windows(0, 300, 10.0, fps=30.0)
+    assert len(windows) == 3
+    for w in windows:
+        assert len(w) == 4
+        assert all(1 <= (w[i + 1] - w[i]) <= 6 for i in range(len(w) - 1))
+
+    # Heavy B-roll KOL recommendation (70% NO_FACE, 20% ACTIVE, 10% SILENT_FACE) stays FW_RECOMMEND
+    broll_shots = [
+        {"index": 1, "start_sec": 0.0, "end_sec": 28.0},   # NO_FACE macro/B-roll
+        {"index": 2, "start_sec": 28.0, "end_sec": 36.0},  # ACTIVE 8s
+        {"index": 3, "start_sec": 36.0, "end_sec": 40.0},  # SILENT_FACE 4s
+    ]
+    broll_fws = [{
+        "start_shot": 1, "end_shot": 3,
+        "fw_class": "FW_RECOMMEND", "fw_subform": "TUTORIAL",
+        "persona": "出镜达人", "persona_role": "KOC", "audio_mode": "LIVE_SPEECH",
+        "title": "教程", "confidence": 0.9, "reasons": [], "doubts": [],
+    }]
+    broll_lip = {
+        1: {"status": "NO_FACE"},
+        2: {"status": "ACTIVE"},
+        3: {"status": "SILENT_FACE"},
+    }
+    out_broll = pipeline._apply_roster_authority(
+        broll_fws, [], {}, shots_input=broll_shots, lip_motion_by_shot=broll_lip,
+    )
+    assert out_broll[0]["fw_class"] == "FW_RECOMMEND"
+    assert out_broll[0]["persona"] == "出镜达人"
+
+    # Long voiceover montage with one stray 1.5s talking shot is still downgraded to FW_NARRATION
+    stray_shots = [
+        {"index": 1, "start_sec": 0.0, "end_sec": 43.5},   # NO_FACE
+        {"index": 2, "start_sec": 43.5, "end_sec": 45.0},  # ACTIVE 1.5s (< 2.5s floor)
+    ]
+    stray_fws = [{
+        "start_shot": 1, "end_shot": 2,
+        "fw_class": "FW_RECOMMEND", "fw_subform": "ENDORSE",
+        "persona": "出镜达人", "persona_role": "KOC", "audio_mode": "LIVE_SPEECH",
+        "title": "混剪", "confidence": 0.8, "reasons": [], "doubts": [],
+    }]
+    stray_lip = {
+        1: {"status": "NO_FACE"},
+        2: {"status": "ACTIVE"},
+    }
+    out_stray = pipeline._apply_roster_authority(
+        stray_fws, [], {}, shots_input=stray_shots, lip_motion_by_shot=stray_lip,
+    )
+    assert out_stray[0]["fw_class"] == "FW_NARRATION"
+    assert out_stray[0]["persona"] == "通用旁白"
+
+
 def test_acoustic_endpoint_tightening_trailing_lag_le_010s():
     pcm = _make_pcm_vocal_plus_silence(vocal_sec=2.0, silence_sec=0.45, leading_silence_sec=0.20, add_low_freq_bgm=True)
     raw = [{"start_sec": 0.0, "end_sec": 2.65, "text": "测试声学尾音收缩", "speaker": "1"}]

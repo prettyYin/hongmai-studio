@@ -149,7 +149,39 @@ def analyze_aligned_mouth_sequence(aligned_faces_112: list[np.ndarray]) -> dict[
     }
 
 
-def _detect_and_align_face_112(detector: Any, image: np.ndarray, *, min_width_ratio: float = 0.10) -> np.ndarray | None:
+def is_static_avatar_sticker(
+    aligned_faces_112: list[np.ndarray],
+    boxes_norm: list[tuple[float, float, float, float]],
+) -> bool:
+    """Detect small pixel-frozen avatar overlay stickers regardless of screen position."""
+    n = len(aligned_faces_112)
+    if n < 2 or len(boxes_norm) != n:
+        return False
+    xs = [float(b[0]) for b in boxes_norm]
+    ys = [float(b[1]) for b in boxes_norm]
+    ws = [float(b[2]) for b in boxes_norm]
+    hs = [float(b[3]) for b in boxes_norm]
+    if float(np.median(ws)) >= 0.16:
+        return False
+    max_drift = max(max(xs) - min(xs), max(ys) - min(ys), max(ws) - min(ws), max(hs) - min(hs))
+    if max_drift >= 0.01:
+        return False
+    diffs: list[float] = []
+    for i in range(n - 1):
+        a = cv2.cvtColor(aligned_faces_112[i], cv2.COLOR_BGR2GRAY) if aligned_faces_112[i].ndim == 3 else aligned_faces_112[i]
+        b = cv2.cvtColor(aligned_faces_112[i + 1], cv2.COLOR_BGR2GRAY) if aligned_faces_112[i + 1].ndim == 3 else aligned_faces_112[i + 1]
+        if a.shape != b.shape:
+            return False
+        diffs.append(float(np.mean(np.abs(b.astype(np.float32) - a.astype(np.float32)))))
+    return bool(diffs) and float(np.median(diffs)) < 1.5
+
+
+def _detect_and_align_face_112_with_box(
+    detector: Any,
+    image: np.ndarray,
+    *,
+    min_width_ratio: float = 0.10,
+) -> tuple[np.ndarray, tuple[float, float, float, float]] | None:
     h, w = image.shape[:2]
     if h < 40 or w < 40:
         return None
@@ -159,15 +191,30 @@ def _detect_and_align_face_112(detector: Any, image: np.ndarray, *, min_width_ra
         if scale < 1.0
         else image
     )
-    detector.setInputSize((resized.shape[1], resized.shape[0]))
+    rh, rw = resized.shape[:2]
+    detector.setInputSize((rw, rh))
     _, faces = detector.detect(resized)
     if faces is None or len(faces) == 0:
         return None
     face = max(faces, key=lambda f: float(f[2]) * float(f[3]))
-    min_dim = min(resized.shape[0], resized.shape[1])
+    min_dim = min(rh, rw)
     if float(face[2]) < min_width_ratio * min_dim:
         return None
-    return persona_registry._align_arcface_112(resized, face)
+    aligned = persona_registry._align_arcface_112(resized, face)
+    if aligned is None:
+        return None
+    box_norm = (
+        float(face[0]) / max(1.0, float(rw)),
+        float(face[1]) / max(1.0, float(rh)),
+        float(face[2]) / max(1.0, float(rw)),
+        float(face[3]) / max(1.0, float(rh)),
+    )
+    return aligned, box_norm
+
+
+def _detect_and_align_face_112(detector: Any, image: np.ndarray, *, min_width_ratio: float = 0.10) -> np.ndarray | None:
+    res = _detect_and_align_face_112_with_box(detector, image, min_width_ratio=min_width_ratio)
+    return res[0] if res is not None else None
 
 
 def _sample_frame_indices(start_frame: int, end_frame: int, dur_sec: float) -> list[int]:
@@ -185,6 +232,32 @@ def _sample_frame_indices(start_frame: int, end_frame: int, dur_sec: float) -> l
         max(int(start_frame), min(int(end_frame) - 1, int(start_frame) + int(round((i + 0.5) * span / n_pts))))
         for i in range(n_pts)
     })
+
+
+def _sample_burst_windows(
+    start_frame: int,
+    end_frame: int,
+    dur_sec: float,
+    fps: float = 30.0,
+) -> list[list[int]]:
+    """Use 3 short ~0.15s burst windows on shots >3s so head sway never zeroes out speech motion."""
+    if dur_sec <= 3.0:
+        return [_sample_frame_indices(start_frame, end_frame, dur_sec)]
+    sf = int(start_frame)
+    ef = max(sf + 1, int(end_frame))
+    span = ef - sf
+    safe_fps = float(fps) if fps and fps > 1.0 else 30.0
+    max_step = max(1, (span // 3) // 3)
+    step = min(max(2, int(round(safe_fps * 0.15))), max_step)
+    windows: list[list[int]] = []
+    for ratio in (0.20, 0.50, 0.80):
+        center = sf + int(round(span * ratio))
+        half = (3 * step) // 2
+        w_start = max(sf, min(ef - 1 - 3 * step, center - half))
+        pts = sorted({max(sf, min(ef - 1, w_start + k * step)) for k in range(4)})
+        if pts:
+            windows.append(pts)
+    return windows or [_sample_frame_indices(sf, ef, dur_sec)]
 
 
 def analyze_shots_lip_motion(
@@ -205,6 +278,9 @@ def analyze_shots_lip_motion(
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return {}
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+    if fps <= 1.0:
+        fps = 30.0
     results: dict[int, dict[str, Any]] = {}
     try:
         with persona_registry._cv_lock:
@@ -213,44 +289,62 @@ def analyze_shots_lip_motion(
                 a = int(shot["start_frame"])
                 b = max(a + 1, int(shot["end_frame"]))
                 dur = max(0.0, float(shot.get("end_sec", 0.0) or 0.0) - float(shot.get("start_sec", 0.0) or 0.0))
-                indices = _sample_frame_indices(a, b, dur)
+                windows = _sample_burst_windows(a, b, dur, fps)
+                frame_cache: dict[int, tuple[np.ndarray, tuple[float, float, float, float]] | None] = {}
 
-                # Fast-path: check middle probe first; if no face at all, skip remaining frames only when short
-                mid_pos = len(indices) // 2
-                mid_fr = indices[mid_pos]
-                cap.set(cv2.CAP_PROP_POS_FRAMES, mid_fr)
-                ok_mid, img_mid = cap.read()
-                aligned_map: dict[int, np.ndarray] = {}
-                if ok_mid and img_mid is not None:
-                    al_mid = _detect_and_align_face_112(detector, img_mid, min_width_ratio=min_width_ratio)
-                    if al_mid is not None:
-                        aligned_map[mid_fr] = al_mid
-                if not aligned_map and len(indices) >= 3:
-                    # Probe one extra quarter frame before concluding NO_FACE
-                    q_fr = indices[len(indices) // 4]
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, q_fr)
-                    ok_q, img_q = cap.read()
-                    if ok_q and img_q is not None:
-                        al_q = _detect_and_align_face_112(detector, img_q, min_width_ratio=min_width_ratio)
-                        if al_q is not None:
-                            aligned_map[q_fr] = al_q
-                    if not aligned_map:
-                        results[ix] = {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0}
-                        continue
-
-                for fr in indices:
-                    if fr in aligned_map:
-                        continue
+                def _probe(fr: int) -> tuple[np.ndarray, tuple[float, float, float, float]] | None:
+                    if fr in frame_cache:
+                        return frame_cache[fr]
                     cap.set(cv2.CAP_PROP_POS_FRAMES, fr)
                     ok, img = cap.read()
-                    if not ok or img is None:
-                        continue
-                    al = _detect_and_align_face_112(detector, img, min_width_ratio=min_width_ratio)
-                    if al is not None:
-                        aligned_map[fr] = al
+                    res = _detect_and_align_face_112_with_box(detector, img, min_width_ratio=min_width_ratio) if (ok and img is not None) else None
+                    frame_cache[fr] = res
+                    return res
 
-                ordered = [aligned_map[fr] for fr in indices if fr in aligned_map]
-                results[ix] = analyze_aligned_mouth_sequence(ordered)
+                # Fast-path probe before reading all frames in the shot
+                mid_win = windows[len(windows) // 2]
+                found_any = _probe(mid_win[len(mid_win) // 2]) is not None
+                if not found_any and len(windows) >= 2:
+                    first_win = windows[0]
+                    found_any = _probe(first_win[len(first_win) // 2]) is not None
+                elif not found_any and len(mid_win) >= 3:
+                    found_any = _probe(mid_win[len(mid_win) // 4]) is not None
+                if not found_any:
+                    results[ix] = {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0}
+                    continue
+
+                all_aligned: list[np.ndarray] = []
+                all_boxes: list[tuple[float, float, float, float]] = []
+                window_aligned_lists: list[list[np.ndarray]] = []
+                seen_frames: set[int] = set()
+                for win in windows:
+                    w_aligned: list[np.ndarray] = []
+                    for fr in win:
+                        res = _probe(fr)
+                        if res is not None:
+                            al, box = res
+                            w_aligned.append(al)
+                            if fr not in seen_frames:
+                                seen_frames.add(fr)
+                                all_aligned.append(al)
+                                all_boxes.append(box)
+                    if w_aligned:
+                        window_aligned_lists.append(w_aligned)
+
+                if not all_aligned or is_static_avatar_sticker(all_aligned, all_boxes):
+                    results[ix] = {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0}
+                    continue
+
+                win_results = [analyze_aligned_mouth_sequence(wa) for wa in window_aligned_lists]
+                active_results = [r for r in win_results if r["status"] == "ACTIVE"]
+                if active_results:
+                    results[ix] = max(active_results, key=lambda r: (float(r["mar_std"]), float(r["lip_diff"])))
+                else:
+                    silent_results = [r for r in win_results if r["status"] == "SILENT_FACE"]
+                    if silent_results:
+                        results[ix] = max(silent_results, key=lambda r: (float(r["mar_std"]), float(r["lip_diff"])))
+                    else:
+                        results[ix] = {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0}
     except Exception:
         logger.warning("本地唇动检测异常，已降级跳过", exc_info=True)
     finally:
