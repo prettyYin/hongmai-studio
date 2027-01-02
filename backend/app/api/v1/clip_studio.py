@@ -795,12 +795,12 @@ def batch_download_tickets(items: Items, user: Exporter, db: DB):
         out_ids.append(out.job_id)
     deduped = clip_download.dedup_arcnames(raw_entries)
     result_items = []
-    media_root = media_path(".").resolve()
+    media_root = Path(settings.CLIP_MEDIA_ROOT).resolve()
     for out_id, (final_name, path, size) in zip(out_ids, deduped):
         resolved = path.resolve()
         file_ref = (
             {"rel_path": resolved.relative_to(media_root).as_posix()}
-            if resolved.is_relative_to(media_root)
+            if resolved.is_relative_to(media_root) and resolved != media_root
             else {"path": str(resolved)}
         )
         token = clip_download.issue_ticket(

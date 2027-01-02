@@ -143,17 +143,17 @@ RESUMABLE_DOWNLOAD_HEADERS = {"Cache-Control": "private, no-cache"}
 
 def _ticket_file_payload(path: Path) -> dict:
     resolved = path.resolve()
-    root = media_path(".").resolve()
-    if resolved.is_relative_to(root):
+    root = Path(settings.CLIP_MEDIA_ROOT).resolve()
+    if resolved.is_relative_to(root) and resolved != root:
         return {"rel_path": resolved.relative_to(root).as_posix()}
     return {"path": str(resolved)}
 
 
 def _resolve_ticket_file(data: dict) -> Path | None:
     if rel_path := data.get("rel_path"):
-        root = media_path(".").resolve()
-        candidate = media_path(str(rel_path)).resolve()
-        if not candidate.is_relative_to(root):
+        try:
+            candidate = media_path(str(rel_path)).resolve()
+        except ValueError:
             return None
         return candidate if candidate.is_file() else None
     if raw_path := data.get("path"):

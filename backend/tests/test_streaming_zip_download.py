@@ -139,6 +139,7 @@ def test_download_by_ticket_resumable_headers_range_and_traversal(tmp_path, monk
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from app.api.v1 import clip_remix
+    from app.config import settings
 
     media_root = tmp_path / "media"
     movie = media_root / "Remixes" / "99" / "movie.mp4"
@@ -146,17 +147,17 @@ def test_download_by_ticket_resumable_headers_range_and_traversal(tmp_path, monk
     payload = bytes(i % 256 for i in range(4096))
     movie.write_bytes(payload)
 
-    def fake_media_path(rel: str):
-        return media_root / rel
-
-    monkeypatch.setattr(clip_remix, "media_path", fake_media_path)
+    monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(media_root))
 
     app = FastAPI()
     app.include_router(clip_remix.router, prefix="/api/v1")
     client = TestClient(app)
 
+    # Verify _ticket_file_payload produces rel_path against real CLIP_MEDIA_ROOT
+    assert clip_remix._ticket_file_payload(movie) == {"rel_path": "Remixes/99/movie.mp4"}
+
     tok = clip_download.issue_ticket(
-        {"kind": "single", "user_id": 1, "rel_path": "Remixes/99/movie.mp4", "filename": "测试成片.mp4"}
+        {"kind": "single", "user_id": 1, **clip_remix._ticket_file_payload(movie), "filename": "测试成片.mp4"}
     )
     r_full = client.get(f"/api/v1/clip-lab/remixes/download?ticket={tok}")
     assert r_full.status_code == 200
