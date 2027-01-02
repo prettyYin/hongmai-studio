@@ -19,6 +19,8 @@ import {
   runResilientBatchDownload,
   supportsDirectoryDownload,
   type BatchDownloadProgress,
+  type DirectoryHandleLike,
+  type DownloadItem,
 } from "@/lib/resilientDownload";
 import { ClipCardMetrics } from "@/components/clip-lab/ClipCardMetrics";
 import { ProgressBar, Waiting } from "@/components/clip-lab/ClipProgress";
@@ -121,6 +123,7 @@ export function ClipOutputsPage() {
   const busy = !!operation;
   const [batchDl, setBatchDl] = useState<BatchDownloadProgress>();
   const batchDlCtrl = useRef<AbortController | null>(null);
+  const resumeBatchRef = useRef<{ dirHandle: DirectoryHandleLike; items: DownloadItem[]; nextIndex: number } | null>(null);
   const batchDlActive = batchDl?.status === "downloading" || batchDl?.status === "retrying";
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -133,6 +136,35 @@ export function ClipOutputsPage() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [batchDlActive]);
   useEffect(() => () => { batchDlCtrl.current?.abort(); }, []);
+  async function startResilientBatch(dirHandle: DirectoryHandleLike, items: DownloadItem[], startIndex = 0) {
+    const ctrl = new AbortController();
+    batchDlCtrl.current = ctrl;
+    resumeBatchRef.current = { dirHandle, items, nextIndex: startIndex };
+    const initialCompletedBytes = items
+      .slice(0, startIndex)
+      .reduce((sum, item) => sum + Math.max(0, item.size_bytes || 0), 0);
+    try {
+      const res = await runResilientBatchDownload(dirHandle, items, {
+        startIndex,
+        initialCompletedBytes,
+        onProgress: progress => {
+          if (resumeBatchRef.current && progress.completedFiles > resumeBatchRef.current.nextIndex) {
+            resumeBatchRef.current.nextIndex = progress.completedFiles;
+          }
+          setBatchDl(progress);
+        },
+        signal: ctrl.signal,
+      });
+      if (!res.cancelled) {
+        resumeBatchRef.current = null;
+        showToast(`已将 ${res.completed} 条成片全部保存到所选文件夹`, "success", 5000);
+      }
+    } catch (e) {
+      showToast(failure(e), "error", 6000);
+    } finally {
+      if (batchDlCtrl.current === ctrl) batchDlCtrl.current = null;
+    }
+  }
   function update(values: Record<string, string | number | null>, resetPage = true) {
     const next = new URLSearchParams(params);
     if (resetPage) {
@@ -431,21 +463,7 @@ export function ClipOutputsPage() {
                   return;
                 }
                 setOperation(undefined);
-                const ctrl = new AbortController();
-                batchDlCtrl.current = ctrl;
-                try {
-                  const res = await runResilientBatchDownload(picked.handle, ticketRes.items, {
-                    onProgress: setBatchDl,
-                    signal: ctrl.signal,
-                  });
-                  if (!res.cancelled) {
-                    showToast(`已将 ${res.completed} 条成片全部保存到所选文件夹`, "success", 5000);
-                  }
-                } catch (e) {
-                  showToast(failure(e), "error", 6000);
-                } finally {
-                  if (batchDlCtrl.current === ctrl) batchDlCtrl.current = null;
-                }
+                await startResilientBatch(picked.handle, ticketRes.items, 0);
                 return;
               }
             }
@@ -511,12 +529,38 @@ export function ClipOutputsPage() {
           <button type="button" className="text-xs theme-text-muted hover:text-[var(--tone-rose-text)] shrink-0"
             onClick={() => batchDlCtrl.current?.abort()}>取消</button>
         ) : (
-          <button type="button" aria-label="关闭下载进度" className="theme-text-muted hover:text-[var(--text-main)] shrink-0"
-            onClick={() => setBatchDl(undefined)}><X size={15} /></button>
+          <div className="flex items-center gap-2 shrink-0">
+            {(batchDl.status === "error" || batchDl.status === "cancelled") &&
+              resumeBatchRef.current &&
+              resumeBatchRef.current.nextIndex < resumeBatchRef.current.items.length && (
+                <button
+                  type="button"
+                  className="text-xs font-medium theme-text-accent hover:underline"
+                  onClick={() => {
+                    const ref = resumeBatchRef.current;
+                    if (ref) void startResilientBatch(ref.dirHandle, ref.items, ref.nextIndex);
+                  }}
+                >
+                  继续剩余 ({resumeBatchRef.current.items.length - resumeBatchRef.current.nextIndex})
+                </button>
+              )}
+            <button type="button" aria-label="关闭下载进度" className="theme-text-muted hover:text-[var(--text-main)] shrink-0"
+              onClick={() => {
+                resumeBatchRef.current = null;
+                setBatchDl(undefined);
+              }}><X size={15} /></button>
+          </div>
         )}
       </div>
       {batchDl.status !== "done" && batchDl.currentFilename && (
-        <p className="text-xs theme-text-muted truncate" title={batchDl.currentFilename}>{batchDl.currentFilename}</p>
+        <div className="space-y-0.5">
+          <p className="text-xs theme-text-muted truncate" title={batchDl.currentFilename}>{batchDl.currentFilename}</p>
+          {batchDl.fileTotal > 0 && (
+            <p className="text-[11px] theme-text-muted tabular-nums">
+              当前文件 {formatMb(batchDl.fileLoaded)} / {formatMb(batchDl.fileTotal)}
+            </p>
+          )}
+        </div>
       )}
       {batchDl.status === "retrying" && (
         <p className="badge-amber rounded-lg px-2 py-1 text-xs">
@@ -536,7 +580,7 @@ export function ClipOutputsPage() {
         <span>
           {batchDl.status === "done"
             ? `已保存 ${formatMb(batchDl.totalBytes)}`
-            : `${formatMb(batchDl.totalLoaded)} / ${batchDl.totalBytes > 0 ? formatMb(batchDl.totalBytes) : "计算中"}`}
+            : `总计 ${formatMb(batchDl.totalLoaded)} / ${batchDl.totalBytes > 0 ? formatMb(batchDl.totalBytes) : "计算中"}`}
         </span>
         {batchDlActive && batchDl.speedBps > 0 && <span>{formatSpeed(batchDl.speedBps)}</span>}
       </div>
