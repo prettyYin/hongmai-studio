@@ -387,8 +387,12 @@ export function ClipOutputsPage() {
         </span>
         <button className={button} disabled={busy || chosen.some(o => o.status !== "ready")}
           onClick={() => action("正在准备下载", async () => {
-            const ticket = await studio.zip(chosen.map(o => o.id));
-            showToast(`已开始下载 ${ticket.count} 条成片，请在浏览器下载栏查看进度`, "success");
+            const res = await studio.downloadBatch(chosen.map(o => o.id));
+            if (res.count > 1) {
+              showToast(`已依次发起 ${res.count} 条成片下载，若浏览器提示「允许下载多个文件」请点击允许`, "success", 6000);
+            } else {
+              showToast("已开始下载成片，请在浏览器下载栏查看进度", "success");
+            }
           })}><Download size={14} />批量下载</button>
         <button className={button} disabled={busy || chosen.some(o => !o.manageable || !finished(o))}
           onClick={() => remove(chosen.map(o => o.id))}><Trash2 size={14} />删除</button>

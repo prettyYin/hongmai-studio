@@ -229,6 +229,20 @@ export const studio = {
   },
   cover: (id: number, signal: AbortSignal) =>
     apiRequest<Blob>(outputs + "/" + id + "/cover", { binary: true, signal }),
+  async downloadBatch(ids: number[]) {
+    const res = await api.post<{
+      items: { id: number; url: string; filename: string; size_bytes: number }[];
+      count: number;
+    }>(outputs + "/download-tickets", { ids });
+    for (let i = 0; i < res.items.length; i++) {
+      if (i > 0) {
+        await new Promise<void>(resolve => window.setTimeout(resolve, 300));
+      }
+      const item = res.items[i];
+      triggerBrowserDownload(item.url, item.filename);
+    }
+    return res;
+  },
   async zip(ids: number[]) {
     const ticket = await api.post<{ url: string; filename: string; size_bytes: number; count: number }>(
       outputs + "/zip/ticket",

@@ -69,3 +69,25 @@ def test_streaming_zip_empty_and_zip64_plan(tmp_path):
     z64, per_entry, _cd_off, _cd_sz = clip_download._plan_zip64([("huge.mp4", dummy, 5 * 1024**3)])
     assert z64 is True
     assert per_entry == [True]
+
+
+def test_batch_individual_download_tickets_dedup_and_distinct(tmp_path):
+    f1 = tmp_path / "m1.mp4"
+    f2 = tmp_path / "m2.mp4"
+    f1.write_bytes(b"video-one")
+    f2.write_bytes(b"video-two")
+
+    deduped = clip_download.dedup_arcnames([("成片.mp4", f1), ("成片.mp4", f2)])
+    assert [name for name, _, _ in deduped] == ["成片.mp4", "成片 (2).mp4"]
+
+    tokens = [
+        clip_download.issue_ticket(
+            {"kind": "single", "user_id": 1, "path": str(p), "filename": name},
+            ttl_seconds=300,
+        )
+        for name, p, _ in deduped
+    ]
+    assert len(set(tokens)) == 2
+    assert clip_download.get_ticket(tokens[0])["filename"] == "成片.mp4"
+    assert clip_download.get_ticket(tokens[1])["filename"] == "成片 (2).mp4"
+    assert clip_download.get_ticket(tokens[0])["kind"] == "single"

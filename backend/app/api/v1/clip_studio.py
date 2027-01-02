@@ -782,6 +782,38 @@ def archive_ticket(items: Items, user: Exporter, db: DB):
     }
 
 
+@router.post("/outputs/download-tickets")
+def batch_download_tickets(items: Items, user: Exporter, db: DB):
+    raw_entries: list[tuple[str, Path]] = []
+    out_ids: list[int] = []
+    for key in dict.fromkeys(items.ids):
+        path, _ = _file(db, user, key, "movie.mp4")
+        out = db.get(ClipOutput, key)
+        if not out:
+            raise HTTPException(404, "找不到成片")
+        raw_entries.append((out.filename or f"成片_{out.job_id}.mp4", path))
+        out_ids.append(out.job_id)
+    deduped = clip_download.dedup_arcnames(raw_entries)
+    result_items = []
+    for out_id, (final_name, path, size) in zip(out_ids, deduped):
+        token = clip_download.issue_ticket(
+            {
+                "kind": "single",
+                "user_id": user.id,
+                "path": str(path),
+                "filename": final_name,
+            },
+            ttl_seconds=300,
+        )
+        result_items.append({
+            "id": out_id,
+            "url": f"/api/v1/clip-lab/remixes/download?ticket={token}",
+            "filename": final_name,
+            "size_bytes": size,
+        })
+    return {"items": result_items, "count": len(result_items)}
+
+
 @router.get("/outputs/zip/download")
 def archive_download(ticket: str = Query(..., min_length=16)):
     data = clip_download.get_ticket(ticket)
