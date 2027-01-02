@@ -55,7 +55,7 @@ def test_voiceprint_hit_preserves_protected_classes():
         "1": {"name": "肖涵", "persona_role": "CELEBRITY", "score": 0.91, "source": "voiceprint", "status": "expired"}
     }
     speech_by_shot = {1: {"speakers": ["1"], "vo_text": "你们看我这黑眼圈"}}
-    for protected in ("FW_ONE_TAKE", "FW_DRAMA", "FW_INTERVIEW"):
+    for protected in ("FW_ONE_TAKE", "FW_DRAMA"):
         out = pipeline._apply_roster_authority(
             [_make_fw(1, 1, protected)], roster, {}, speaker_voice_hits=voice_hits, speech_by_shot=speech_by_shot
         )
@@ -63,6 +63,12 @@ def test_voiceprint_hit_preserves_protected_classes():
         assert out[0]["persona"] == "肖涵"
         assert out[0]["persona_role"] == "CELEBRITY"
         assert any("授权已到期" in d for d in out[0]["doubts"])
+    # FW_INTERVIEW features rotating passersby and must keep its original persona
+    out_iv = pipeline._apply_roster_authority(
+        [_make_fw(1, 1, "FW_INTERVIEW")], roster, {}, speaker_voice_hits=voice_hits, speech_by_shot=speech_by_shot
+    )
+    assert out_iv[0]["fw_class"] == "FW_INTERVIEW"
+    assert out_iv[0]["persona"] == "出镜达人"
 
 
 def test_no_mechanical_face_ratio_downgrade_but_silent_still_converts():

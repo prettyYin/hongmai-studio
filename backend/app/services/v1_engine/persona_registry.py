@@ -1033,6 +1033,62 @@ def summarize_span_faces(shot_indices: list[int], face_clusters: dict[int, str])
     }
 
 
+def _contiguous_speaker_runs(
+    shots: list[dict[str, Any]],
+    speech_by_shot: dict[int, dict[str, Any]],
+    *,
+    max_silent_bridge: int = 2,
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Group consecutive shots sharing the same primary speaker, bridging <=2 silent shots flanked by that speaker."""
+    ordered = sorted(shots, key=lambda s: int(s["index"]))
+    if not ordered:
+        return []
+    prim: list[str] = []
+    for shot in ordered:
+        ix = int(shot["index"])
+        spks = (speech_by_shot.get(ix) or {}).get("speakers") or []
+        s0 = str(spks[0]) if spks else ""
+        prim.append("" if (not s0 or s0 == "unknown") else s0)
+
+    # Bridge short silent gaps flanked on both sides by the same non-empty speaker
+    resolved = list(prim)
+    n = len(ordered)
+    i = 0
+    while i < n:
+        if resolved[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and not resolved[j]:
+            j += 1
+        gap = j - i
+        if 0 < gap <= max_silent_bridge and i > 0 and j < n and resolved[i - 1] and resolved[i - 1] == resolved[j]:
+            for k in range(i, j):
+                resolved[k] = resolved[i - 1]
+        i = j
+
+    runs: list[tuple[str, list[dict[str, Any]]]] = []
+    cur_spk = ""
+    cur_shots: list[dict[str, Any]] = []
+    for shot, spk in zip(ordered, resolved):
+        if not spk:
+            if cur_shots:
+                runs.append((cur_spk, cur_shots))
+                cur_spk = ""
+                cur_shots = []
+            continue
+        if spk == cur_spk:
+            cur_shots.append(shot)
+        else:
+            if cur_shots:
+                runs.append((cur_spk, cur_shots))
+            cur_spk = spk
+            cur_shots = [shot]
+    if cur_shots:
+        runs.append((cur_spk, cur_shots))
+    return runs
+
+
 def match_shots_against_roster(
     roster: list[Any],
     video_path: Path | None,
@@ -1043,8 +1099,10 @@ def match_shots_against_roster(
     propagate_threshold: float | None = None,
     shot_embeddings: dict[int, list[float]] | None = None,
     face_clusters: dict[int, str] | None = None,
+    lip_motion_by_shot: dict[int, dict[str, Any]] | None = None,
+    raw_voice_scores_by_speaker: dict[str, dict[str, float]] | None = None,
 ) -> dict[int, dict[str, Any]]:
-    """3-layer biometric identity resolution: ArcFace 512d + FaceCluster voting + speaker propagation."""
+    """3-layer biometric identity resolution: ArcFace 512d + FaceCluster voting + local speaker propagation."""
     if not roster or not shots:
         return {}
     auto_match_th, auto_prop_th, _ = active_thresholds()
@@ -1055,10 +1113,12 @@ def match_shots_against_roster(
 
     hits: dict[int, dict[str, Any]] = {}
     with_embs = [p for p in roster if (getattr(p, "face_embeddings", None) or [])]
+    embs: dict[int, list[float]] = dict(shot_embeddings) if shot_embeddings is not None else {}
 
     # Layer 1: Local YuNet + InsightFace ArcFace 512d cosine similarity (no fallback engine)
     if with_embs:
-        embs = shot_embeddings if shot_embeddings is not None else extract_shot_face_embeddings(video_path, shots)
+        if shot_embeddings is None:
+            embs = extract_shot_face_embeddings(video_path, shots)
         for shot in shots:
             ix = int(shot["index"])
             vec = embs.get(ix)
@@ -1109,45 +1169,81 @@ def match_shots_against_roster(
                             "status": str(getattr(p_obj, "status", "active") or "active"),
                         }
 
-    # Layer 2: Speaker diarization propagation (closeup/hand shots inherit same speaker's face hit)
-    spk_votes: dict[str, dict[str, tuple[float, int, Any]]] = {}
-    for shot in shots:
-        ix = int(shot["index"])
-        hit = hits.get(ix)
-        if not hit or hit["score"] < propagate_threshold:
-            continue
-        spks = (speech_by_shot.get(ix) or {}).get("speakers") or []
-        if not spks:
-            continue
-        spk = str(spks[0])
-        if not spk or spk == "unknown":
-            continue
-        p_obj = next((p for p in roster if str(p.name) == hit["name"]), None)
-        if p_obj is None:
-            continue
-        bucket = spk_votes.setdefault(spk, {})
-        prev_sc, prev_cnt, _ = bucket.get(hit["name"], (0.0, 0, p_obj))
-        bucket[hit["name"]] = (max(prev_sc, hit["score"]), prev_cnt + 1, p_obj)
+    # Layer 3: Local contiguous-run speaker propagation (NO_FACE macro/closeup shots only).
+    # Guards against voiceover montages that splice in a cameo celebrity shot:
+    #   1) Strictly scoped to one contiguous speaker run (never crosses another speaker's segment).
+    #   2) Denominator counts ACTIVE talking faces only (silent B-roll models don't dilute dominance).
+    #   3) Requires >=60% active-face dominance AND (>=2 active hits OR >=30% of run duration).
+    #   4) Voiceprint veto (<0.50) when the persona has enrolled voice embeddings.
+    #   5) Never overwrites shots that already have another detected face embedding.
+    has_lip_map = lip_motion_by_shot is not None
+    lip_map = lip_motion_by_shot or {}
+    voice_scores_map = raw_voice_scores_by_speaker or {}
 
-    for shot in shots:
-        ix = int(shot["index"])
-        if ix in hits:
+    def _is_active_face(ix: int) -> bool:
+        if ix not in embs:
+            return False
+        if has_lip_map:
+            return (lip_map.get(ix) or {}).get("status") == "ACTIVE"
+        return True
+
+    for spk, run_shots in _contiguous_speaker_runs(shots, speech_by_shot):
+        run_dur_sec = sum(
+            max(0.0, float(s.get("end_sec", 0.0) or 0.0) - float(s.get("start_sec", 0.0) or 0.0))
+            for s in run_shots
+        )
+        total_active_faces = sum(1 for s in run_shots if _is_active_face(int(s["index"])))
+        if total_active_faces <= 0:
             continue
-        spks = (speech_by_shot.get(ix) or {}).get("speakers") or []
-        if not spks:
+
+        run_votes: dict[str, tuple[float, int, float, Any]] = {}
+        for shot in run_shots:
+            ix = int(shot["index"])
+            hit = hits.get(ix)
+            if not hit or hit["score"] < propagate_threshold:
+                continue
+            if hit.get("source") not in ("face", "face+cluster"):
+                continue
+            if not _is_active_face(ix):
+                continue
+            p_obj = next((p for p in roster if str(p.name) == hit["name"]), None)
+            if p_obj is None:
+                continue
+            s_dur = max(0.0, float(shot.get("end_sec", 0.0) or 0.0) - float(shot.get("start_sec", 0.0) or 0.0))
+            prev_sc, prev_cnt, prev_dur, _ = run_votes.get(hit["name"], (0.0, 0, 0.0, p_obj))
+            run_votes[hit["name"]] = (max(prev_sc, float(hit["score"])), prev_cnt + 1, prev_dur + s_dur, p_obj)
+
+        if not run_votes:
             continue
-        spk = str(spks[0])
-        votes = spk_votes.get(spk)
-        if not votes:
+        best_name, (best_sc, active_cnt, active_dur, p_obj) = max(
+            run_votes.items(), key=lambda kv: (kv[1][1], kv[1][0]),
+        )
+
+        # Guard A: Voiceprint veto when persona has enrolled voice embeddings
+        if getattr(p_obj, "voice_embeddings", None):
+            spk_scores = voice_scores_map.get(spk) or {}
+            if best_name in spk_scores and float(spk_scores[best_name]) < 0.50:
+                continue
+
+        # Guard B: Active-face dominance (>=60%)
+        if (active_cnt / total_active_faces) < 0.60:
             continue
-        best_name, (best_sc, _cnt, p_obj) = max(votes.items(), key=lambda kv: (kv[1][1], kv[1][0]))
-        hits[ix] = {
-            "name": best_name,
-            "persona_role": str(p_obj.persona_role),
-            "score": round(best_sc, 3),
-            "source": "face+speaker",
-            "status": str(getattr(p_obj, "status", "active") or "active"),
-        }
+
+        # Guard C: Minimum speaking evidence (>=2 active shots OR >=30% of run duration)
+        if active_cnt < 2 and not (run_dur_sec > 0.0 and (active_dur / run_dur_sec) >= 0.30):
+            continue
+
+        for shot in run_shots:
+            ix = int(shot["index"])
+            if ix in hits or ix in embs:
+                continue
+            hits[ix] = {
+                "name": best_name,
+                "persona_role": str(p_obj.persona_role),
+                "score": round(best_sc, 3),
+                "source": "face+speaker",
+                "status": str(getattr(p_obj, "status", "active") or "active"),
+            }
 
     return hits
 

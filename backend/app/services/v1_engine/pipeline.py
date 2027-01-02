@@ -1919,6 +1919,12 @@ def _apply_roster_authority(
             out.append(item)
             continue
 
+        # Street interviews feature multiple rotating passersby — never overwrite persona with a roster celebrity.
+        if fw_cls == "FW_INTERVIEW":
+            item["reasons"] = reasons[:6]
+            out.append(item)
+            continue
+
         # Tier 1: Direct voiceprint hit on the framework's dominant speaker (>= 50% of spoken shots)
         matched_voice: dict[str, Any] | None = None
         if voice_hits and spk_map:
@@ -2124,6 +2130,8 @@ def run_stage_b_structure(
         persona_registry.match_shots_against_roster(
             roster, source_path, shots_input, speech_by_shot,
             shot_embeddings=shot_embeddings, face_clusters=face_clusters,
+            lip_motion_by_shot=lip_motion_by_shot,
+            raw_voice_scores_by_speaker=raw_voice_scores_by_speaker,
         )
         if roster
         else {}

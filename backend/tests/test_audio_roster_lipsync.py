@@ -396,3 +396,104 @@ def test_visual_missing_phrases_recovery_and_dedup(tmp_path: Path):
     by_shot = speech_cues.assign_speech_to_shots(shots, updated)
     assert "幸好没买早" in by_shot[85]["vo_text"]
     assert by_shot[85]["vo_text"].startswith("幸好没买早")
+
+
+def test_face_speaker_propagation_allows_2_active_celeb_with_4_silent_models_no_voice():
+    from types import SimpleNamespace
+
+    celeb_vec = [1.0, 0.0, 0.0, 0.0]
+    other_vec = [0.0, 1.0, 0.0, 0.0]
+    roster = [SimpleNamespace(name="星A", persona_role="CELEBRITY", face_embeddings=[celeb_vec], voice_embeddings=[], status="active")]
+    # 20 shots under Speaker 1: 2 ACTIVE celeb + 4 SILENT_FACE models + 14 NO_FACE macro
+    shots = [{"index": i, "start_sec": float((i - 1) * 2), "end_sec": float(i * 2)} for i in range(1, 21)]
+    speech_by_shot = {i: {"speakers": ["1"], "vo_text": "讲解"} for i in range(1, 21)}
+    shot_embs = {1: celeb_vec, 10: celeb_vec, 3: other_vec, 5: other_vec, 7: other_vec, 12: other_vec}
+    lip_map = {i: {"status": "NO_FACE"} for i in range(1, 21)}
+    lip_map[1] = {"status": "ACTIVE"}
+    lip_map[10] = {"status": "ACTIVE"}
+    for m in (3, 5, 7, 12):
+        lip_map[m] = {"status": "SILENT_FACE"}
+
+    hits = persona_registry.match_shots_against_roster(
+        roster, None, shots, speech_by_shot,
+        shot_embeddings=shot_embs, lip_motion_by_shot=lip_map,
+    )
+    assert hits[1]["source"] == "face" and hits[10]["source"] == "face"
+    # Propagated to all 14 NO_FACE macro shots
+    for macro_ix in (2, 4, 6, 8, 9, 11, 13, 14, 15, 16, 17, 18, 19, 20):
+        assert hits[macro_ix]["name"] == "星A"
+        assert hits[macro_ix]["source"] == "face+speaker"
+    # Never overwrites the 4 silent model shots
+    for model_ix in (3, 5, 7, 12):
+        assert model_ix not in hits
+
+
+def test_face_speaker_propagation_blocks_single_cameo_and_cross_segment_leak():
+    from types import SimpleNamespace
+
+    celeb_vec = [1.0, 0.0, 0.0, 0.0]
+    other_vec = [0.0, 1.0, 0.0, 0.0]
+    roster = [SimpleNamespace(name="何泓姗", persona_role="CELEBRITY", face_embeddings=[celeb_vec], voice_embeddings=[], status="active")]
+    # S01..S05 Speaker 1 (silent) | S06..S07 Speaker 2 (drama) | S08..S22 Speaker 1 (32s, only S20 5s celeb ACTIVE)
+    shots = [{"index": i, "start_sec": float((i - 1) * 2), "end_sec": float(i * 2)} for i in range(1, 23)]
+    shots[19] = {"index": 20, "start_sec": 38.0, "end_sec": 43.0}  # 5s cameo inside 33s run (~15% < 30%)
+    speech_by_shot = {}
+    for i in range(1, 23):
+        spk = "2" if i in (6, 7) else "1"
+        speech_by_shot[i] = {"speakers": [spk], "vo_text": "配音"}
+    shot_embs = {2: other_vec, 5: other_vec, 9: other_vec, 20: celeb_vec}
+    lip_map = {i: {"status": "NO_FACE"} for i in range(1, 23)}
+    lip_map[2] = {"status": "SILENT_FACE"}
+    lip_map[5] = {"status": "SILENT_FACE"}
+    lip_map[9] = {"status": "SILENT_FACE"}
+    lip_map[20] = {"status": "ACTIVE"}
+
+    hits = persona_registry.match_shots_against_roster(
+        roster, None, shots, speech_by_shot,
+        shot_embeddings=shot_embs, lip_motion_by_shot=lip_map,
+    )
+    assert hits.get(20, {}).get("source") == "face"
+    # Zero leak to F1 [1..5] or F3 macro shots [8..19, 21..22]
+    assert set(hits.keys()) == {20}
+
+
+def test_face_speaker_propagation_vetoes_voiceprint_mismatch():
+    from types import SimpleNamespace
+
+    celeb_vec = [1.0, 0.0, 0.0, 0.0]
+    roster = [SimpleNamespace(name="何泓姗", persona_role="CELEBRITY", face_embeddings=[celeb_vec], voice_embeddings=[[0.5, 0.5]], status="active")]
+    shots = [{"index": i, "start_sec": float((i - 1) * 2), "end_sec": float(i * 2)} for i in range(1, 7)]
+    speech_by_shot = {i: {"speakers": ["1"], "vo_text": "配音"} for i in range(1, 7)}
+    shot_embs = {1: celeb_vec, 4: celeb_vec}
+    lip_map = {i: {"status": "ACTIVE" if i in (1, 4) else "NO_FACE"} for i in range(1, 7)}
+
+    hits = persona_registry.match_shots_against_roster(
+        roster, None, shots, speech_by_shot,
+        shot_embeddings=shot_embs, lip_motion_by_shot=lip_map,
+        raw_voice_scores_by_speaker={"1": {"何泓姗": 0.28}},
+    )
+    assert hits[1]["source"] == "face" and hits[4]["source"] == "face"
+    # Voiceprint mismatch (<0.50) blocks propagation to macro shots 2, 3, 5, 6
+    assert set(hits.keys()) == {1, 4}
+
+
+def test_interview_framework_never_overwritten_by_roster_persona():
+    from types import SimpleNamespace
+
+    roster = [SimpleNamespace(name="肖涵", persona_role="CELEBRITY", face_embeddings=[], voice_embeddings=[], status="active")]
+    fws = [{
+        "start_shot": 34, "end_shot": 44,
+        "fw_class": "FW_INTERVIEW", "fw_subform": "STREET_QA",
+        "persona": "街头路人", "persona_role": "UGC", "audio_mode": "LIVE_SPEECH",
+        "title": "街头口碑", "confidence": 0.9, "reasons": [], "doubts": [],
+    }]
+    spk_map = {i: {"speakers": ["2"], "vo_text": "好用"} for i in range(34, 45)}
+    voice_hits = {"2": {"name": "肖涵", "persona_role": "CELEBRITY", "score": 0.83, "source": "voiceprint", "status": "active"}}
+    face_hits = {i: dict(voice_hits["2"]) for i in range(34, 45)}
+    out = pipeline._apply_roster_authority(
+        fws, roster, face_hits,
+        speaker_voice_hits=voice_hits, speech_by_shot=spk_map,
+    )
+    assert out[0]["fw_class"] == "FW_INTERVIEW"
+    assert out[0]["persona"] == "街头路人"
+    assert out[0]["persona_role"] == "UGC"
