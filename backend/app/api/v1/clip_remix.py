@@ -138,21 +138,44 @@ def recent(source_id: int, db: DB, user: Reader, details: bool = False) -> list[
     return items
 
 
+RESUMABLE_DOWNLOAD_HEADERS = {"Cache-Control": "private, no-cache"}
+
+
+def _ticket_file_payload(path: Path) -> dict:
+    resolved = path.resolve()
+    root = media_path(".").resolve()
+    if resolved.is_relative_to(root):
+        return {"rel_path": resolved.relative_to(root).as_posix()}
+    return {"path": str(resolved)}
+
+
+def _resolve_ticket_file(data: dict) -> Path | None:
+    if rel_path := data.get("rel_path"):
+        root = media_path(".").resolve()
+        candidate = media_path(str(rel_path)).resolve()
+        if not candidate.is_relative_to(root):
+            return None
+        return candidate if candidate.is_file() else None
+    if raw_path := data.get("path"):
+        candidate = Path(str(raw_path)).resolve()
+        return candidate if candidate.is_file() else None
+    return None
+
+
 @router.get("/remixes/download")
 def download_by_ticket(ticket: str = Query(..., min_length=16)) -> FileResponse:
     data = clip_download.get_ticket(ticket)
     if not data or data.get("kind") != "single":
         raise HTTPException(404, "下载链接已失效，请重新点击下载")
-    path = Path(str(data.get("path") or ""))
-    if not path.is_file():
+    path = _resolve_ticket_file(data)
+    if not path:
         raise HTTPException(404, "成片文件已不存在，请刷新后重试")
     filename = str(data.get("filename") or path.name)
     return FileResponse(
         path,
         media_type="video/mp4",
-        filename=filename,
         headers={
-            **PRIVATE_MEDIA,
+            **RESUMABLE_DOWNLOAD_HEADERS,
             "Content-Disposition": clip_download.content_disposition(filename, "remix_output.mp4"),
         },
     )
@@ -211,12 +234,15 @@ def _prepare_single_export(db, user, job_id: int) -> tuple[Path, str]:
 @router.post("/remixes/{job_id}/export-ticket")
 def export_ticket(job_id: int, db: DB, user: Exporter) -> dict:
     path, filename = _prepare_single_export(db, user, job_id)
-    token = clip_download.issue_ticket({
-        "kind": "single",
-        "user_id": user.id,
-        "path": str(path),
-        "filename": filename,
-    })
+    token = clip_download.issue_ticket(
+        {
+            "kind": "single",
+            "user_id": user.id,
+            **_ticket_file_payload(path),
+            "filename": filename,
+        },
+        ttl_seconds=clip_download.DEFAULT_TICKET_TTL_SECONDS,
+    )
     return {
         "url": f"/api/v1/clip-lab/remixes/download?ticket={token}",
         "filename": filename,

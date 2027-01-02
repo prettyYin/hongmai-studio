@@ -1,6 +1,10 @@
 """Short-lived download tickets and zero-temp-disk streaming ZIP_STORED generator."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
 import secrets
 import struct
 import threading
@@ -10,14 +14,31 @@ from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import quote
 
-DEFAULT_TICKET_TTL_SECONDS = 120
+from app.config import settings
+
+DEFAULT_TICKET_TTL_SECONDS = 7200
 MAX_TICKETS = 512
+_STATELESS_MAX_LEN = 2048
 _ZIP_CHUNK_SIZE = 256 * 1024
 _ZIP32_LIMIT = 0xFFFFFFFF
 _ZIP32_COUNT_LIMIT = 0xFFFF
 
 _lock = threading.Lock()
 _tickets: dict[str, tuple[float, dict]] = {}
+
+
+def _signing_key() -> bytes:
+    secret = (settings.JWT_SECRET_KEY or "hongmai-clip-download-fallback").encode("utf-8")
+    return hmac.new(secret, b"clip-download-ticket-v1", hashlib.sha256).digest()
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64d(text: str) -> bytes:
+    pad = "=" * (-len(text) % 4)
+    return base64.urlsafe_b64decode((text + pad).encode("ascii"))
 
 
 def content_disposition(filename: str, fallback: str = "download") -> str:
@@ -28,12 +49,26 @@ def content_disposition(filename: str, fallback: str = "download") -> str:
 
 
 def issue_ticket(payload: dict, ttl_seconds: int = DEFAULT_TICKET_TTL_SECONDS) -> str:
-    """Issue a short-lived opaque download token bound to the pre-authorized payload."""
+    """Issue a download token bound to the pre-authorized payload.
+
+    Compact payloads (single-file and small ZIP tickets) are encoded as stateless
+    HMAC-SHA256 `v1.<body.sig>` tokens so they survive server restarts and never
+    consume RAM. Oversized ZIP entry lists fall back to the in-memory store.
+    """
+    ttl = float(ttl_seconds)
+    exp = time.time() + ttl
+    envelope = {"p": dict(payload), "exp": exp, "n": secrets.token_hex(4)}
+    raw = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    body = _b64e(raw)
+    if len(body) <= _STATELESS_MAX_LEN:
+        sig = _b64e(hmac.new(_signing_key(), body.encode("ascii"), hashlib.sha256).digest())
+        return f"v1.{body}.{sig}"
+
     now = time.monotonic()
-    expires_at = now + max(0.0, float(ttl_seconds))
+    expires_at = now + ttl
     token = secrets.token_urlsafe(32)
     with _lock:
-        expired = [k for k, (exp, _) in _tickets.items() if exp <= now]
+        expired = [k for k, (e, _) in _tickets.items() if e <= now]
         for k in expired:
             _tickets.pop(k, None)
         while len(_tickets) >= MAX_TICKETS:
@@ -44,9 +79,34 @@ def issue_ticket(payload: dict, ttl_seconds: int = DEFAULT_TICKET_TTL_SECONDS) -
 
 
 def get_ticket(token: str) -> dict | None:
-    """Resolve a live download ticket, returning None if missing or expired."""
+    """Resolve a live download ticket, returning None if invalid or expired."""
     if not token:
         return None
+    if token.startswith("v1."):
+        parts = token.split(".")
+        if len(parts) != 3:
+            return None
+        _ver, body, sig = parts
+        if not body or not sig:
+            return None
+        expected = _b64e(hmac.new(_signing_key(), body.encode("ascii"), hashlib.sha256).digest())
+        if not hmac.compare_digest(expected, sig):
+            return None
+        try:
+            envelope = json.loads(_b64d(body).decode("utf-8"))
+        except (ValueError, TypeError, UnicodeDecodeError):
+            return None
+        if not isinstance(envelope, dict):
+            return None
+        try:
+            exp = float(envelope.get("exp", 0))
+        except (ValueError, TypeError):
+            return None
+        if exp <= time.time():
+            return None
+        data = envelope.get("p")
+        return dict(data) if isinstance(data, dict) else None
+
     now = time.monotonic()
     with _lock:
         entry = _tickets.get(token)

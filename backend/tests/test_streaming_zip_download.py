@@ -99,3 +99,90 @@ def test_remix_master_encoding_defaults_balanced_hd():
     assert clip_remix_media.MASTER_OUTPUT_CRF == 21
     assert clip_remix_media.MASTER_OUTPUT_MAXRATE == "6M"
     assert clip_remix_media.MASTER_OUTPUT_BUFSIZE == "12M"
+
+
+def test_stateless_hmac_ticket_survives_memory_clear_and_rejects_tamper():
+    assert clip_download.DEFAULT_TICKET_TTL_SECONDS >= 3600
+
+    tok = clip_download.issue_ticket(
+        {"kind": "single", "user_id": 7, "rel_path": "Remixes/1/movie.mp4", "filename": "demo.mp4"}
+    )
+    assert tok.startswith("v1.")
+
+    # Simulate backend process restart wiping in-memory store
+    with clip_download._lock:
+        clip_download._tickets.clear()
+
+    resolved = clip_download.get_ticket(tok)
+    assert resolved == {
+        "kind": "single",
+        "user_id": 7,
+        "rel_path": "Remixes/1/movie.mp4",
+        "filename": "demo.mp4",
+    }
+
+    # Tampering body or signature must fail verification
+    parts = tok.split(".")
+    assert len(parts) == 3
+    tampered_sig = f"{parts[0]}.{parts[1]}.{'A' if parts[2][0] != 'A' else 'B'}{parts[2][1:]}"
+    assert clip_download.get_ticket(tampered_sig) is None
+    tampered_body = f"{parts[0]}.{'A' if parts[1][0] != 'A' else 'B'}{parts[1][1:]}.{parts[2]}"
+    assert clip_download.get_ticket(tampered_body) is None
+
+    # Expired token returns None immediately
+    expired = clip_download.issue_ticket({"kind": "single", "filename": "old.mp4"}, ttl_seconds=0)
+    assert expired.startswith("v1.")
+    assert clip_download.get_ticket(expired) is None
+
+
+def test_download_by_ticket_resumable_headers_range_and_traversal(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.v1 import clip_remix
+
+    media_root = tmp_path / "media"
+    movie = media_root / "Remixes" / "99" / "movie.mp4"
+    movie.parent.mkdir(parents=True, exist_ok=True)
+    payload = bytes(i % 256 for i in range(4096))
+    movie.write_bytes(payload)
+
+    def fake_media_path(rel: str):
+        return media_root / rel
+
+    monkeypatch.setattr(clip_remix, "media_path", fake_media_path)
+
+    app = FastAPI()
+    app.include_router(clip_remix.router, prefix="/api/v1")
+    client = TestClient(app)
+
+    tok = clip_download.issue_ticket(
+        {"kind": "single", "user_id": 1, "rel_path": "Remixes/99/movie.mp4", "filename": "测试成片.mp4"}
+    )
+    r_full = client.get(f"/api/v1/clip-lab/remixes/download?ticket={tok}")
+    assert r_full.status_code == 200
+    assert r_full.content == payload
+    assert len(r_full.headers.get_list("content-disposition")) == 1
+    cache_control = r_full.headers.get("cache-control", "")
+    assert "private, no-cache" in cache_control
+    assert "no-store" not in cache_control
+    assert r_full.headers.get("accept-ranges") == "bytes"
+    assert r_full.headers.get("etag")
+    assert r_full.headers.get("last-modified")
+
+    r_range = client.get(
+        f"/api/v1/clip-lab/remixes/download?ticket={tok}",
+        headers={"Range": "bytes=1024-2047"},
+    )
+    assert r_range.status_code == 206
+    assert r_range.content == payload[1024:2048]
+    assert len(r_range.content) == 1024
+    assert r_range.headers.get("content-range") == f"bytes 1024-2047/{len(payload)}"
+
+    # Path traversal must be rejected with 404
+    outside = tmp_path / "secret.mp4"
+    outside.write_bytes(b"secret")
+    bad_tok = clip_download.issue_ticket(
+        {"kind": "single", "user_id": 1, "rel_path": "../secret.mp4", "filename": "secret.mp4"}
+    )
+    r_bad = client.get(f"/api/v1/clip-lab/remixes/download?ticket={bad_tok}")
+    assert r_bad.status_code == 404

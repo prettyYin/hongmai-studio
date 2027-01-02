@@ -795,15 +795,22 @@ def batch_download_tickets(items: Items, user: Exporter, db: DB):
         out_ids.append(out.job_id)
     deduped = clip_download.dedup_arcnames(raw_entries)
     result_items = []
+    media_root = media_path(".").resolve()
     for out_id, (final_name, path, size) in zip(out_ids, deduped):
+        resolved = path.resolve()
+        file_ref = (
+            {"rel_path": resolved.relative_to(media_root).as_posix()}
+            if resolved.is_relative_to(media_root)
+            else {"path": str(resolved)}
+        )
         token = clip_download.issue_ticket(
             {
                 "kind": "single",
                 "user_id": user.id,
-                "path": str(path),
+                **file_ref,
                 "filename": final_name,
             },
-            ttl_seconds=300,
+            ttl_seconds=clip_download.DEFAULT_TICKET_TTL_SECONDS,
         )
         result_items.append({
             "id": out_id,
@@ -831,7 +838,7 @@ def archive_download(ticket: str = Query(..., min_length=16)):
         clip_download.iter_zip_stored(entries),
         media_type="application/zip",
         headers={
-            **PRIVATE_MEDIA,
+            "Cache-Control": "private, no-cache",
             "Content-Length": str(total_size),
             "Content-Disposition": clip_download.content_disposition(filename, "clip_outputs.zip"),
         },

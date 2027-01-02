@@ -1,4 +1,5 @@
 import { api, apiRequest, triggerBrowserDownload } from "@/lib/api";
+import type { DownloadItem } from "@/lib/resilientDownload";
 import type { OriginalRange } from "./clipLab";
 import type { Plan } from "./clipRemix";
 
@@ -229,14 +230,16 @@ export const studio = {
   },
   cover: (id: number, signal: AbortSignal) =>
     apiRequest<Blob>(outputs + "/" + id + "/cover", { binary: true, signal }),
+  downloadTickets: (ids: number[]) =>
+    api.post<{ items: DownloadItem[]; count: number }>(outputs + "/download-tickets", { ids }),
   async downloadBatch(ids: number[]) {
     const res = await api.post<{
-      items: { id: number; url: string; filename: string; size_bytes: number }[];
+      items: DownloadItem[];
       count: number;
     }>(outputs + "/download-tickets", { ids });
     for (let i = 0; i < res.items.length; i++) {
       if (i > 0) {
-        await new Promise<void>(resolve => window.setTimeout(resolve, 300));
+        await new Promise<void>(resolve => window.setTimeout(resolve, 600));
       }
       const item = res.items[i];
       triggerBrowserDownload(item.url, item.filename);

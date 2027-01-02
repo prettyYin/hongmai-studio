@@ -14,6 +14,12 @@ import { PERMS } from "@/lib/permissions";
 import { remix } from "@/lib/clipRemix";
 import { useClipPlatforms } from "@/lib/clipPlatforms";
 import { percent, studio, type Output } from "@/lib/clipStudio";
+import {
+  pickDownloadDirectory,
+  runResilientBatchDownload,
+  supportsDirectoryDownload,
+  type BatchDownloadProgress,
+} from "@/lib/resilientDownload";
 import { ClipCardMetrics } from "@/components/clip-lab/ClipCardMetrics";
 import { ProgressBar, Waiting } from "@/components/clip-lab/ClipProgress";
 import { outputBanner, outputProgress } from "@/lib/clipProgress";
@@ -24,6 +30,8 @@ const states = { ready: "已生成", processing: "生成中", queued: "等待生
 const finished = (row: Output) => !["queued","processing"].includes(row.status);
 const failure = (e: unknown) => e instanceof Error ? e.message : "操作失败";
 const duration = (seconds: number) => Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
+const formatMb = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1) + " MB";
+const formatSpeed = (bps: number) => bps >= 1024 * 1024 ? (bps / (1024 * 1024)).toFixed(2) + " MB/s" : Math.max(0, Math.round(bps / 1024)) + " KB/s";
 
 function Media({ id, video = false }: { id: number; video?: boolean }) {
   const [url, setUrl] = useState("");
@@ -111,7 +119,20 @@ export function ClipOutputsPage() {
   const [error, setError] = useState("");
   const [operation, setOperation] = useState<{ label: string; id?: number }>();
   const busy = !!operation;
+  const [batchDl, setBatchDl] = useState<BatchDownloadProgress>();
+  const batchDlCtrl = useRef<AbortController | null>(null);
+  const batchDlActive = batchDl?.status === "downloading" || batchDl?.status === "retrying";
   const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!batchDlActive) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [batchDlActive]);
+  useEffect(() => () => { batchDlCtrl.current?.abort(); }, []);
   function update(values: Record<string, string | number | null>, resetPage = true) {
     const next = new URLSearchParams(params);
     if (resetPage) {
@@ -385,15 +406,58 @@ export function ClipOutputsPage() {
         <span className="theme-text-muted mr-auto text-xs">
           {operation && !operation.id ? <Waiting>{operation.label}</Waiting> : "已选 " + chosen.length + " 条"}
         </span>
-        <button className={button} disabled={busy || chosen.some(o => o.status !== "ready")}
-          onClick={() => action("正在准备下载", async () => {
-            const res = await studio.downloadBatch(chosen.map(o => o.id));
-            if (res.count > 1) {
-              showToast(`已依次发起 ${res.count} 条成片下载，若浏览器提示「允许下载多个文件」请点击允许`, "success", 6000);
-            } else {
-              showToast("已开始下载成片，请在浏览器下载栏查看进度", "success");
+        <button className={button} disabled={busy || batchDlActive || chosen.some(o => o.status !== "ready")}
+          onClick={async () => {
+            const ids = chosen.map(o => o.id);
+            if (ids.length === 1) {
+              await action("正在准备下载", async () => {
+                await remix.download(ids[0]);
+                showToast("已开始下载成片，请在浏览器下载栏查看进度", "success");
+              }, false, ids[0]);
+              return;
             }
-          })}><Download size={14} />批量下载</button>
+            if (supportsDirectoryDownload()) {
+              // Must call showDirectoryPicker directly inside user gesture before any fetch.
+              const picked = await pickDownloadDirectory();
+              if ("cancelled" in picked) return;
+              if ("handle" in picked) {
+                setOperation({ label: "正在准备下载" });
+                let ticketRes: Awaited<ReturnType<typeof studio.downloadTickets>>;
+                try {
+                  ticketRes = await studio.downloadTickets(ids);
+                } catch (e) {
+                  showToast(failure(e), "error");
+                  setOperation(undefined);
+                  return;
+                }
+                setOperation(undefined);
+                const ctrl = new AbortController();
+                batchDlCtrl.current = ctrl;
+                try {
+                  const res = await runResilientBatchDownload(picked.handle, ticketRes.items, {
+                    onProgress: setBatchDl,
+                    signal: ctrl.signal,
+                  });
+                  if (!res.cancelled) {
+                    showToast(`已将 ${res.completed} 条成片全部保存到所选文件夹`, "success", 5000);
+                  }
+                } catch (e) {
+                  showToast(failure(e), "error", 6000);
+                } finally {
+                  if (batchDlCtrl.current === ctrl) batchDlCtrl.current = null;
+                }
+                return;
+              }
+            }
+            await action("正在准备下载", async () => {
+              const res = await studio.downloadBatch(ids);
+              if (res.count > 1) {
+                showToast(`已依次发起 ${res.count} 条成片下载，若浏览器提示「允许下载多个文件」请点击允许`, "success", 6000);
+              } else {
+                showToast("已开始下载成片，请在浏览器下载栏查看进度", "success");
+              }
+            });
+          }}><Download size={14} />批量下载</button>
         <button className={button} disabled={busy || chosen.some(o => !o.manageable || !finished(o))}
           onClick={() => remove(chosen.map(o => o.id))}><Trash2 size={14} />删除</button>
       </>}
@@ -428,5 +492,54 @@ export function ClipOutputsPage() {
         {preview.parent && "迭代自 #" + preview.parent + " "}原片 {preview.name} {preview.author} {preview.time.replace("T"," ").slice(0,16)}
       </p>
     </Modal>}
+    {batchDl && <div role="status" aria-live="polite"
+      className="fixed bottom-4 right-4 z-40 w-[min(360px,calc(100vw-2rem))] glass-panel rounded-2xl p-3.5 shadow-xl border border-[var(--border-main)] space-y-2.5 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 font-medium">
+          {batchDlActive ? <LoaderCircle size={15} className="shrink-0 theme-text-accent motion-safe:animate-spin" /> : <Download size={15} className="shrink-0 theme-text-accent" />}
+          <span className="truncate">
+            {batchDl.status === "done"
+              ? `批量下载完成（${batchDl.completedFiles}/${batchDl.totalFiles}）`
+              : batchDl.status === "cancelled"
+                ? "已取消批量下载"
+                : batchDl.status === "error"
+                  ? "批量下载中断"
+                  : `正在下载 ${Math.min(batchDl.completedFiles + 1, batchDl.totalFiles)} / ${batchDl.totalFiles}`}
+          </span>
+        </div>
+        {batchDlActive ? (
+          <button type="button" className="text-xs theme-text-muted hover:text-[var(--tone-rose-text)] shrink-0"
+            onClick={() => batchDlCtrl.current?.abort()}>取消</button>
+        ) : (
+          <button type="button" aria-label="关闭下载进度" className="theme-text-muted hover:text-[var(--text-main)] shrink-0"
+            onClick={() => setBatchDl(undefined)}><X size={15} /></button>
+        )}
+      </div>
+      {batchDl.status !== "done" && batchDl.currentFilename && (
+        <p className="text-xs theme-text-muted truncate" title={batchDl.currentFilename}>{batchDl.currentFilename}</p>
+      )}
+      {batchDl.status === "retrying" && (
+        <p className="badge-amber rounded-lg px-2 py-1 text-xs">
+          网络波动，正在断点自动续传（第 {batchDl.retryAttempt}/{batchDl.maxRetries} 次）…
+        </p>
+      )}
+      {batchDl.status === "error" && batchDl.errorMessage && (
+        <p className="badge-rose rounded-lg px-2 py-1 text-xs break-words">{batchDl.errorMessage}</p>
+      )}
+      {(batchDlActive || batchDl.status === "done") && (
+        <ProgressBar
+          label="批量下载进度"
+          percent={batchDl.status === "done" ? 100 : batchDl.totalBytes > 0 ? Math.min(99, Math.round((batchDl.totalLoaded / batchDl.totalBytes) * 100)) : 0}
+        />
+      )}
+      <div className="flex items-center justify-between text-xs theme-text-muted tabular-nums">
+        <span>
+          {batchDl.status === "done"
+            ? `已保存 ${formatMb(batchDl.totalBytes)}`
+            : `${formatMb(batchDl.totalLoaded)} / ${batchDl.totalBytes > 0 ? formatMb(batchDl.totalBytes) : "计算中"}`}
+        </span>
+        {batchDlActive && batchDl.speedBps > 0 && <span>{formatSpeed(batchDl.speedBps)}</span>}
+      </div>
+    </div>}
   </div>;
 }
