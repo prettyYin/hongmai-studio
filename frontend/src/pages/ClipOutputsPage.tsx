@@ -295,7 +295,10 @@ export function ClipOutputsPage() {
                       <GitBranch size={15} className="hidden @min-[128px]:block" />迭代</Link>}
                   </div>
                   {allowed && <button className={button + " !h-8 w-8 !rounded-lg !px-0"} title="下载" aria-label={"下载成片 #" + o.id}
-                    disabled={busy} onClick={() => action("正在下载成片", () => remix.download(o.id), false, o.id)}><Download size={16} /></button>}
+                    disabled={busy} onClick={() => action("正在准备下载", async () => {
+                      await remix.download(o.id);
+                      showToast("已开始下载成片，请在浏览器下载栏查看进度", "success");
+                    }, false, o.id)}><Download size={16} /></button>}
                 </>}
                 {o.status === "processing" && !o.paused && <>
                   <ProgressBar label="生成进度" percent={o.progress} />
@@ -383,7 +386,10 @@ export function ClipOutputsPage() {
           {operation && !operation.id ? <Waiting>{operation.label}</Waiting> : "已选 " + chosen.length + " 条"}
         </span>
         <button className={button} disabled={busy || chosen.some(o => o.status !== "ready")}
-          onClick={() => action("正在打包成片", () => studio.zip(chosen.map(o => o.id)))}><Download size={14} />批量下载</button>
+          onClick={() => action("正在准备下载", async () => {
+            const ticket = await studio.zip(chosen.map(o => o.id));
+            showToast(`已开始下载 ${ticket.count} 条成片，请在浏览器下载栏查看进度`, "success");
+          })}><Download size={14} />批量下载</button>
         <button className={button} disabled={busy || chosen.some(o => !o.manageable || !finished(o))}
           onClick={() => remove(chosen.map(o => o.id))}><Trash2 size={14} />删除</button>
       </>}

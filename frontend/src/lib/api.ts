@@ -140,3 +140,14 @@ export async function fetchAuthenticatedImageUrl(filenameOrPath: string): Promis
   const blob = await apiRequest<Blob>(`/api/v1/comments/images/${encodeURIComponent(cleanName)}`, { binary: true });
   return URL.createObjectURL(blob);
 }
+
+/** Trigger native browser streaming download (immediate download bar + disk write, zero RAM blob). */
+export function triggerBrowserDownload(path: string, filename?: string): void {
+  const a = document.createElement("a");
+  a.href = `${API_BASE}${path}`;
+  if (filename) a.download = filename;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}

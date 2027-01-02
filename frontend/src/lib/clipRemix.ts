@@ -1,4 +1,4 @@
-import { api, apiRequest } from "@/lib/api";
+import { api, apiRequest, triggerBrowserDownload } from "@/lib/api";
 
 interface Range {
   first_shot: number;
@@ -79,18 +79,11 @@ export const remix = {
   preview: (id: number, signal: AbortSignal) =>
     apiRequest<Blob>(output(id) + "/preview", { binary: true, signal }),
   async download(id: number) {
-    let filename = "";
-    const data = await apiRequest<Blob>(output(id) + "/exports", {
-      method: "POST", binary: true,
-      onHeaders: headers => {
-        const utf8 = headers.get("Content-Disposition")?.match(/filename\*=utf-8''([^;]+)/i);
-        if (utf8) filename = decodeURIComponent(utf8[1]);
-      },
-    });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(data);
-    a.download = filename || ("换画面_" + id + ".mp4");
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    const ticket = await api.post<{ url: string; filename: string; size_bytes: number }>(
+      output(id) + "/export-ticket",
+      {},
+    );
+    triggerBrowserDownload(ticket.url, ticket.filename);
+    return ticket;
   },
 };

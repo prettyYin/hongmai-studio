@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from datetime import timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
@@ -15,7 +15,7 @@ from app.core.rbac import user_has_permissions
 from app.models import ClipJob, ClipOutputUsage
 from app.models.clip_studio import ClipLocks, ClipOutput
 from app.schemas.clip_remix import RemixJob, RemixPlan, RemixRequest
-from app.services import clip_engine, clip_library, clip_library_media, clip_remix as remix
+from app.services import clip_download, clip_engine, clip_library, clip_library_media, clip_remix as remix
 from app.services.clip_feedback import display_error
 from app.services.clip_lab_storage import media_path
 
@@ -138,6 +138,26 @@ def recent(source_id: int, db: DB, user: Reader, details: bool = False) -> list[
     return items
 
 
+@router.get("/remixes/download")
+def download_by_ticket(ticket: str = Query(..., min_length=16)) -> FileResponse:
+    data = clip_download.get_ticket(ticket)
+    if not data or data.get("kind") != "single":
+        raise HTTPException(404, "下载链接已失效，请重新点击下载")
+    path = Path(str(data.get("path") or ""))
+    if not path.is_file():
+        raise HTTPException(404, "成片文件已不存在，请刷新后重试")
+    filename = str(data.get("filename") or path.name)
+    return FileResponse(
+        path,
+        media_type="video/mp4",
+        filename=filename,
+        headers={
+            **PRIVATE_MEDIA,
+            "Content-Disposition": clip_download.content_disposition(filename, "remix_output.mp4"),
+        },
+    )
+
+
 @router.get("/remixes/{job_id}")
 def status(job_id: int, db: DB, user: Reader) -> RemixJob:
     job = _job(db, user, job_id)
@@ -169,11 +189,10 @@ def preview(job_id: int, db: DB, user: Reader) -> FileResponse:
     return FileResponse(path, media_type="video/mp4", headers=PRIVATE_MEDIA)
 
 
-@router.post("/remixes/{job_id}/exports")
-def export(job_id: int, db: DB, user: Exporter) -> FileResponse:
+def _prepare_single_export(db, user, job_id: int) -> tuple[Path, str]:
     path, plan = _file(db, user, job_id, "movie.mp4")
     if output := db.get(ClipOutput, job_id):
-        return FileResponse(path, media_type="video/mp4", headers=PRIVATE_MEDIA, filename=output.filename)
+        return path, output.filename
     if not plan.trial:
         rows = [dict(output_id=job_id, start_frame=r.start_frame, asset_id=r.replacement.asset_id)
                 for r in plan.positions if r.replacement]
@@ -186,5 +205,26 @@ def export(job_id: int, db: DB, user: Exporter) -> FileResponse:
         db.commit()
     prefix = clip_library.prefix_for(Path(plan.original_name).stem)
     tag = "带原字幕开发对照" if plan.trial else "换画面"
-    return FileResponse(path, media_type="video/mp4", headers=PRIVATE_MEDIA,
-                        filename=f"{prefix}_{tag}_{job_id}.mp4")
+    return path, f"{prefix}_{tag}_{job_id}.mp4"
+
+
+@router.post("/remixes/{job_id}/export-ticket")
+def export_ticket(job_id: int, db: DB, user: Exporter) -> dict:
+    path, filename = _prepare_single_export(db, user, job_id)
+    token = clip_download.issue_ticket({
+        "kind": "single",
+        "user_id": user.id,
+        "path": str(path),
+        "filename": filename,
+    })
+    return {
+        "url": f"/api/v1/clip-lab/remixes/download?ticket={token}",
+        "filename": filename,
+        "size_bytes": path.stat().st_size,
+    }
+
+
+@router.post("/remixes/{job_id}/exports")
+def export(job_id: int, db: DB, user: Exporter) -> FileResponse:
+    path, filename = _prepare_single_export(db, user, job_id)
+    return FileResponse(path, media_type="video/mp4", headers=PRIVATE_MEDIA, filename=filename)

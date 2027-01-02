@@ -1,4 +1,4 @@
-import { api, apiRequest } from "@/lib/api";
+import { api, apiRequest, triggerBrowserDownload } from "@/lib/api";
 import type { OriginalRange } from "./clipLab";
 import type { Plan } from "./clipRemix";
 
@@ -230,11 +230,11 @@ export const studio = {
   cover: (id: number, signal: AbortSignal) =>
     apiRequest<Blob>(outputs + "/" + id + "/cover", { binary: true, signal }),
   async zip(ids: number[]) {
-    const file = await apiRequest<Blob>(outputs + "/zip", { method: "POST", body: { ids }, binary: true });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(file);
-    a.download = "裂变成片.zip";
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    const ticket = await api.post<{ url: string; filename: string; size_bytes: number; count: number }>(
+      outputs + "/zip/ticket",
+      { ids },
+    );
+    triggerBrowserDownload(ticket.url, ticket.filename);
+    return ticket;
   },
 };

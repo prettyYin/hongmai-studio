@@ -7,8 +7,8 @@ from typing import Literal
 from zipfile import ZipFile
 import shutil
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -18,7 +18,7 @@ from app.api.v1.clip_lab import DB, Exporter, PRIVATE_MEDIA, Reader, _one, _sour
 from app.api.v1.clip_remix import _checked, _file, _job, _require_script
 from app.config import settings
 from app.core.rbac import is_admin_or_super, user_has_permissions
-from app.services import clip_custom_replace, clip_dialogue, clip_dub
+from app.services import clip_custom_replace, clip_dialogue, clip_download, clip_dub
 from app.models.clip_studio import ClipSpeechDraft
 from app.models import ClipJob, ClipSource, utcnow_naive
 from app.models.clip_studio import ClipLocks, ClipOutput
@@ -730,27 +730,77 @@ def delete(items: Items, user: Exporter, db: DB):
     return dict(deleted=len(set(items.ids)), bytes_freed=total_bytes_freed)
 
 
-@router.post("/outputs/zip")
-def archive(items: Items, user: Exporter, db: DB):
+def _collect_zip_entries(db: DB, user: Exporter, ids: list[int]) -> list[tuple[str, Path, int]]:
     rows = []
-    for key in dict.fromkeys(items.ids):
+    for key in dict.fromkeys(ids):
         path, _ = _file(db, user, key, "movie.mp4")
         out = db.get(ClipOutput, key)
         if not out:
             raise HTTPException(404, "找不到成片")
         rows.append((out, path))
     flat = len({(o.user_id, o.details["brand"], o.details["product"], o.submitted.date()) for o, _ in rows}) == 1
-    with NamedTemporaryFile(delete=False, suffix=".zip") as temp:
-        dest = Path(temp.name)
-    try:
-        with ZipFile(dest, "w") as z:
-            for out, path in rows:
-                d = out.details
-                folder = "" if flat else "/".join(clip_library.prefix_for(x) for x in
-                         [d["brand"], d["product"], d["author"], out.submitted.date().isoformat()]) + "/"
-                z.write(path, folder + out.filename)
-        return FileResponse(dest, filename="裂变成片.zip", headers=PRIVATE_MEDIA,
-                            background=BackgroundTask(dest.unlink, missing_ok=True))
-    except Exception:
-        dest.unlink(missing_ok=True)
-        raise
+    raw_entries: list[tuple[str, Path]] = []
+    for out, path in rows:
+        d = out.details
+        folder = "" if flat else "/".join(clip_library.prefix_for(x) for x in
+                 [d["brand"], d["product"], d["author"], out.submitted.date().isoformat()]) + "/"
+        raw_entries.append((folder + out.filename, path))
+    return clip_download.dedup_arcnames(raw_entries)
+
+
+@router.post("/outputs/zip")
+def archive(items: Items, user: Exporter, db: DB):
+    entries = _collect_zip_entries(db, user, items.ids)
+    total_size = clip_download.compute_zip_size(entries)
+    return StreamingResponse(
+        clip_download.iter_zip_stored(entries),
+        media_type="application/zip",
+        headers={
+            **PRIVATE_MEDIA,
+            "Content-Length": str(total_size),
+            "Content-Disposition": clip_download.content_disposition("裂变成片.zip", "clip_outputs.zip"),
+        },
+    )
+
+
+@router.post("/outputs/zip/ticket")
+def archive_ticket(items: Items, user: Exporter, db: DB):
+    entries = _collect_zip_entries(db, user, items.ids)
+    total_size = clip_download.compute_zip_size(entries)
+    token = clip_download.issue_ticket({
+        "kind": "zip",
+        "user_id": user.id,
+        "filename": "裂变成片.zip",
+        "total_size": total_size,
+        "entries": [(name, str(path), size) for name, path, size in entries],
+    })
+    return {
+        "url": f"/api/v1/clip-lab/studio/outputs/zip/download?ticket={token}",
+        "filename": "裂变成片.zip",
+        "size_bytes": total_size,
+        "count": len(entries),
+    }
+
+
+@router.get("/outputs/zip/download")
+def archive_download(ticket: str = Query(..., min_length=16)):
+    data = clip_download.get_ticket(ticket)
+    if not data or data.get("kind") != "zip":
+        raise HTTPException(404, "下载链接已失效，请重新点击下载")
+    entries: list[tuple[str, Path, int]] = []
+    for name, raw_path, size in data.get("entries") or []:
+        p = Path(raw_path)
+        if not p.is_file():
+            raise HTTPException(404, "部分成片文件已不存在，请刷新后重试")
+        entries.append((name, p, int(size)))
+    total_size = int(data.get("total_size") or clip_download.compute_zip_size(entries))
+    filename = str(data.get("filename") or "裂变成片.zip")
+    return StreamingResponse(
+        clip_download.iter_zip_stored(entries),
+        media_type="application/zip",
+        headers={
+            **PRIVATE_MEDIA,
+            "Content-Length": str(total_size),
+            "Content-Disposition": clip_download.content_disposition(filename, "clip_outputs.zip"),
+        },
+    )
