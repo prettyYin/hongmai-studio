@@ -200,7 +200,7 @@ def test_universal_sticker_filter_burst_windows_and_dual_lip_gate():
     windows = lip_motion._sample_burst_windows(0, 300, 10.0, fps=30.0)
     assert len(windows) == 3
     for w in windows:
-        assert len(w) == 4
+        assert len(w) == 5
         assert all(1 <= (w[i + 1] - w[i]) <= 6 for i in range(len(w) - 1))
 
     # Heavy B-roll KOL recommendation (70% NO_FACE, 20% ACTIVE, 10% SILENT_FACE) stays FW_RECOMMEND
@@ -497,3 +497,135 @@ def test_interview_framework_never_overwritten_by_roster_persona():
     assert out[0]["fw_class"] == "FW_INTERVIEW"
     assert out[0]["persona"] == "街头路人"
     assert out[0]["persona_role"] == "UGC"
+
+
+def test_burst_window_oscillation_filter_and_aggregation():
+    # Pure oscillation hysteresis: jitter -> 0, monotonic open -> 0, open-close -> 1, open-close-open -> >=2
+    assert lip_motion._count_mar_oscillations([0.10, 0.11, 0.105, 0.12, 0.11]) == 0
+    assert lip_motion._count_mar_oscillations([0.10, 0.13, 0.16, 0.19, 0.22]) == 0
+    assert lip_motion._count_mar_oscillations([0.10, 0.16, 0.20, 0.15, 0.11]) == 1
+    assert lip_motion._count_mar_oscillations([0.10, 0.18, 0.11, 0.19, 0.12]) >= 2
+
+    # Long shot (>3s) samples 5 frames per burst window across 3 windows
+    wins = lip_motion._sample_burst_windows(0, 600, 10.0, fps=60.0)
+    assert len(wins) == 3
+    assert all(len(w) == 5 for w in wins)
+
+    # 1 monotonic active burst (oscillations=0 or 1) + 2 silent bursts -> SILENT_FACE
+    mono_res = lip_motion.aggregate_burst_window_results(
+        [
+            {"status": "SILENT_FACE", "mar_std": 0.014, "lip_diff": 3.0, "face_frames": 5, "oscillations": 0},
+            {"status": "SILENT_FACE", "mar_std": 0.0, "lip_diff": 5.9, "face_frames": 5, "oscillations": 0},
+            {"status": "ACTIVE", "mar_std": 0.059, "lip_diff": 14.2, "face_frames": 5, "oscillations": 0},
+        ],
+        total_windows=3,
+    )
+    assert mono_res["status"] == "SILENT_FACE"
+
+    # 1 active burst with only 1 reversal (single open-close) -> still SILENT_FACE
+    one_rev = lip_motion.aggregate_burst_window_results(
+        [
+            {"status": "SILENT_FACE", "mar_std": 0.01, "lip_diff": 2.0, "face_frames": 5, "oscillations": 0},
+            {"status": "ACTIVE", "mar_std": 0.06, "lip_diff": 15.0, "face_frames": 5, "oscillations": 1},
+            {"status": "SILENT_FACE", "mar_std": 0.01, "lip_diff": 2.0, "face_frames": 5, "oscillations": 0},
+        ],
+        total_windows=3,
+    )
+    assert one_rev["status"] == "SILENT_FACE"
+
+    # 2 active bursts -> ACTIVE
+    two_act = lip_motion.aggregate_burst_window_results(
+        [
+            {"status": "ACTIVE", "mar_std": 0.046, "lip_diff": 10.0, "face_frames": 5, "oscillations": 1},
+            {"status": "SILENT_FACE", "mar_std": 0.01, "lip_diff": 2.0, "face_frames": 5, "oscillations": 0},
+            {"status": "ACTIVE", "mar_std": 0.052, "lip_diff": 11.0, "face_frames": 5, "oscillations": 1},
+        ],
+        total_windows=3,
+    )
+    assert two_act["status"] == "ACTIVE"
+
+    # 1 active burst with oscillations >= 2 and mar_std >= 0.05 -> ACTIVE
+    osc_act = lip_motion.aggregate_burst_window_results(
+        [
+            {"status": "SILENT_FACE", "mar_std": 0.01, "lip_diff": 2.0, "face_frames": 5, "oscillations": 0},
+            {"status": "ACTIVE", "mar_std": 0.055, "lip_diff": 12.0, "face_frames": 5, "oscillations": 2},
+            {"status": "SILENT_FACE", "mar_std": 0.01, "lip_diff": 2.0, "face_frames": 5, "oscillations": 0},
+        ],
+        total_windows=3,
+    )
+    assert osc_act["status"] == "ACTIVE"
+
+    # Single-window short shot preserves existing behavior
+    short_act = lip_motion.aggregate_burst_window_results(
+        [{"status": "ACTIVE", "mar_std": 0.046, "lip_diff": 9.0, "face_frames": 4, "oscillations": 0}],
+        total_windows=1,
+    )
+    assert short_act["status"] == "ACTIVE"
+
+
+def test_format_roster_shot_tag_cameo_vs_authoritative():
+    fh_face = {"name": "何泓姗", "persona_role": "CELEBRITY", "source": "face", "score": 0.73}
+    # Silent cameo
+    assert pipeline._format_roster_shot_tag(fh_face, "SILENT_FACE", "1", {"何泓姗"}, {"1": {"何泓姗": 0.70}}) == " [画面人脸:何泓姗(非本段声纹/客串)]"
+    # Active face but voiceprint mismatch (< 0.50)
+    assert pipeline._format_roster_shot_tag(fh_face, "ACTIVE", "1", {"何泓姗"}, {"1": {"何泓姗": 0.25}}) == " [画面人脸:何泓姗(非本段声纹/客串)]"
+    # Active face without enrolled voice keeps authoritative roster tag
+    assert pipeline._format_roster_shot_tag(fh_face, "ACTIVE", "1", set(), {}) == " [花名册:何泓姗/CELEBRITY face=0.73]"
+    # Authoritative voiceprint / face+speaker keep their tags even if lip_status is SILENT_FACE
+    fh_vp = {"name": "痞幼", "persona_role": "KOC", "source": "voiceprint", "score": 0.67}
+    assert pipeline._format_roster_shot_tag(fh_vp, "SILENT_FACE", "3", {"痞幼"}, {"3": {"痞幼": 0.67}}) == " [花名册声纹:痞幼/KOC voiceprint=0.67]"
+    fh_fs = {"name": "徐艺洋", "persona_role": "CELEBRITY", "source": "face+speaker", "score": 0.81}
+    assert pipeline._format_roster_shot_tag(fh_fs, "NO_FACE", "2", set(), {}) == " [花名册:徐艺洋/CELEBRITY face+speaker=0.81]"
+
+
+def test_tier2_voiceprint_veto_blocks_cameo_lock():
+    roster = [
+        SimpleNamespace(
+            name="何泓姗",
+            persona_role="CELEBRITY",
+            status="active",
+            face_embeddings=[[1.0, 0.0, 0.0, 0.0]],
+            voice_embeddings=[[1.0, 0.0, 0.0, 0.0]],
+        )
+    ]
+    shots = [
+        {"index": 20, "start_sec": 38.0, "end_sec": 43.0},
+        {"index": 21, "start_sec": 43.0, "end_sec": 45.0},
+    ]
+    spk_map = {
+        20: {"speakers": ["1"], "vo_text": "这款睫毛膏非常纤长"},
+        21: {"speakers": ["1"], "vo_text": "根根分明不结块"},
+    }
+    face_hits = {
+        20: {"name": "何泓姗", "persona_role": "CELEBRITY", "source": "face", "score": 0.73, "status": "active"},
+    }
+    fws = [
+        {
+            "start_shot": 20,
+            "end_shot": 21,
+            "fw_class": "FW_RECOMMEND",
+            "fw_subform": "ENDORSE",
+            "title": "何泓姗睫毛教程",
+            "persona": "何泓姗",
+            "persona_role": "CELEBRITY",
+            "audio_mode": "LIVE_SPEECH",
+            "confidence": 0.85,
+            "reasons": [],
+            "doubts": [],
+        }
+    ]
+    out = pipeline._apply_roster_authority(
+        fws,
+        roster,
+        face_hits,
+        speaker_voice_hits={},
+        speech_by_shot=spk_map,
+        shot_embeddings={20: [0.73, 0.68, 0.0, 0.0]},
+        raw_voice_scores_by_speaker={"1": {"何泓姗": 0.24}},
+        shots_input=shots,
+        lip_motion_by_shot={20: {"status": "SILENT_FACE"}, 21: {"status": "NO_FACE"}},
+    )
+    assert out[0]["persona"] == "通用旁白"
+    assert out[0]["fw_class"] == "FW_NARRATION"
+    assert out[0]["audio_mode"] == "VOICEOVER"
+    assert not any("花名册人脸比对锁定" in r for r in out[0]["reasons"])

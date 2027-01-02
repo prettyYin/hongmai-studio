@@ -75,6 +75,32 @@ def _compute_mar_and_rois(aligned_112: np.ndarray) -> tuple[float, np.ndarray, n
     return mar, mouth_norm, upper_norm
 
 
+def _count_mar_oscillations(mars: list[float], min_step: float = 0.025) -> int:
+    """Count significant open/close direction reversals in MAR using anchor hysteresis."""
+    if len(mars) < 3:
+        return 0
+    anchor = float(mars[0])
+    last_dir = 0
+    reversals = 0
+    for m in mars[1:]:
+        val = float(m)
+        diff = val - anchor
+        if last_dir == 1 and val > anchor:
+            anchor = val
+            continue
+        if last_dir == -1 and val < anchor:
+            anchor = val
+            continue
+        if abs(diff) < min_step:
+            continue
+        cur_dir = 1 if diff > 0 else -1
+        if last_dir != 0 and cur_dir != last_dir:
+            reversals += 1
+        last_dir = cur_dir
+        anchor = val
+    return reversals
+
+
 def analyze_aligned_mouth_sequence(aligned_faces_112: list[np.ndarray]) -> dict[str, Any]:
     """Compute lip motion metrics directly from a sequence of 112x112 aligned face crops."""
     mars: list[float] = []
@@ -92,9 +118,9 @@ def analyze_aligned_mouth_sequence(aligned_faces_112: list[np.ndarray]) -> dict[
 
     n = len(mouth_rois)
     if n == 0:
-        return {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0}
+        return {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0, "oscillations": 0}
     if n < 2:
-        return {"status": "SILENT_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": n}
+        return {"status": "SILENT_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": n, "oscillations": 0}
 
     raw_lip_diffs: list[float] = []
     upper_diffs: list[float] = []
@@ -118,6 +144,7 @@ def analyze_aligned_mouth_sequence(aligned_faces_112: list[np.ndarray]) -> dict[
     if global_occluded:
         mar_std = 0.0
         lip_diff = round(med_eff_lip, 2)
+        oscillations = 0
     else:
         # Exclude individual outlier frames where upper face suddenly changed (hand passing over face)
         upper_stack = np.stack(upper_rois, axis=0)
@@ -129,8 +156,10 @@ def analyze_aligned_mouth_sequence(aligned_faces_112: list[np.ndarray]) -> dict[
         ]
         if len(clean_mars) >= 2:
             mar_std = float(np.std(clean_mars))
+            oscillations = _count_mar_oscillations(clean_mars)
         else:
             mar_std = float(np.std(mars))
+            oscillations = _count_mar_oscillations(mars)
         lip_diff = round(med_eff_lip, 2)
 
         # If upper face itself is unstable and effective localized mouth diff is tiny, damp mask-induced MAR jumps
@@ -146,6 +175,7 @@ def analyze_aligned_mouth_sequence(aligned_faces_112: list[np.ndarray]) -> dict[
         "mar_std": round(mar_std, 4),
         "lip_diff": round(float(lip_diff), 2),
         "face_frames": n,
+        "oscillations": oscillations,
     }
 
 
@@ -240,24 +270,59 @@ def _sample_burst_windows(
     dur_sec: float,
     fps: float = 30.0,
 ) -> list[list[int]]:
-    """Use 3 short ~0.15s burst windows on shots >3s so head sway never zeroes out speech motion."""
+    """Use 3 short ~0.15s burst windows (5 frames each) on shots >3s so head sway never zeroes out speech motion."""
     if dur_sec <= 3.0:
         return [_sample_frame_indices(start_frame, end_frame, dur_sec)]
     sf = int(start_frame)
     ef = max(sf + 1, int(end_frame))
     span = ef - sf
     safe_fps = float(fps) if fps and fps > 1.0 else 30.0
-    max_step = max(1, (span // 3) // 3)
+    max_step = max(1, (span // 3) // 4)
     step = min(max(2, int(round(safe_fps * 0.15))), max_step)
     windows: list[list[int]] = []
     for ratio in (0.20, 0.50, 0.80):
         center = sf + int(round(span * ratio))
-        half = (3 * step) // 2
-        w_start = max(sf, min(ef - 1 - 3 * step, center - half))
-        pts = sorted({max(sf, min(ef - 1, w_start + k * step)) for k in range(4)})
+        half = (4 * step) // 2
+        w_start = max(sf, min(ef - 1 - 4 * step, center - half))
+        pts = sorted({max(sf, min(ef - 1, w_start + k * step)) for k in range(5)})
         if pts:
             windows.append(pts)
     return windows or [_sample_frame_indices(sf, ef, dur_sec)]
+
+
+def aggregate_burst_window_results(
+    win_results: list[dict[str, Any]],
+    total_windows: int | None = None,
+) -> dict[str, Any]:
+    """Aggregate per-window lip motion results, rejecting isolated monotonic smiles/head-turns on long shots."""
+    empty = {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0, "oscillations": 0}
+    if not win_results:
+        return empty
+    n_win = total_windows if total_windows is not None else len(win_results)
+    active_results = [r for r in win_results if r["status"] == "ACTIVE"]
+    silent_results = [r for r in win_results if r["status"] == "SILENT_FACE"]
+    if n_win <= 1:
+        if active_results:
+            return max(active_results, key=lambda r: (float(r["mar_std"]), float(r["lip_diff"])))
+        if silent_results:
+            return max(silent_results, key=lambda r: (float(r["mar_std"]), float(r["lip_diff"])))
+        return empty
+
+    if len(active_results) >= 2:
+        return max(active_results, key=lambda r: (float(r["mar_std"]), float(r["lip_diff"])))
+    osc_active = [
+        r for r in active_results
+        if int(r.get("oscillations", 0)) >= 2 and float(r.get("mar_std", 0.0)) >= 0.05
+    ]
+    if osc_active:
+        return max(osc_active, key=lambda r: (float(r["mar_std"]), float(r["lip_diff"])))
+    if silent_results:
+        return max(silent_results, key=lambda r: (float(r["mar_std"]), float(r["lip_diff"])))
+    if active_results:
+        demoted = dict(max(active_results, key=lambda r: (float(r["mar_std"]), float(r["lip_diff"]))))
+        demoted["status"] = "SILENT_FACE"
+        return demoted
+    return empty
 
 
 def analyze_shots_lip_motion(
@@ -310,7 +375,7 @@ def analyze_shots_lip_motion(
                 elif not found_any and len(mid_win) >= 3:
                     found_any = _probe(mid_win[len(mid_win) // 4]) is not None
                 if not found_any:
-                    results[ix] = {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0}
+                    results[ix] = {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0, "oscillations": 0}
                     continue
 
                 all_aligned: list[np.ndarray] = []
@@ -332,19 +397,11 @@ def analyze_shots_lip_motion(
                         window_aligned_lists.append(w_aligned)
 
                 if not all_aligned or is_static_avatar_sticker(all_aligned, all_boxes):
-                    results[ix] = {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0}
+                    results[ix] = {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0, "oscillations": 0}
                     continue
 
                 win_results = [analyze_aligned_mouth_sequence(wa) for wa in window_aligned_lists]
-                active_results = [r for r in win_results if r["status"] == "ACTIVE"]
-                if active_results:
-                    results[ix] = max(active_results, key=lambda r: (float(r["mar_std"]), float(r["lip_diff"])))
-                else:
-                    silent_results = [r for r in win_results if r["status"] == "SILENT_FACE"]
-                    if silent_results:
-                        results[ix] = max(silent_results, key=lambda r: (float(r["mar_std"]), float(r["lip_diff"])))
-                    else:
-                        results[ix] = {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0}
+                results[ix] = aggregate_burst_window_results(win_results, total_windows=len(windows))
     except Exception:
         logger.warning("本地唇动检测异常，已降级跳过", exc_info=True)
     finally:

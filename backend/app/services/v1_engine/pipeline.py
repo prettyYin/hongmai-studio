@@ -993,6 +993,36 @@ def _build_speaker_turns(cues: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return turns
 
 
+def _format_roster_shot_tag(
+    fh: dict[str, Any] | None,
+    lip_status: str | None,
+    dom_spk: str,
+    roster_has_voice: set[str],
+    raw_voice_scores_by_speaker: dict[str, dict[str, float]] | None = None,
+) -> str:
+    """Format per-shot roster hit tag, marking silent or voice-mismatched face hits as visual cameos."""
+    if not fh:
+        return ""
+    src = str(fh.get("source") or "")
+    name = str(fh.get("name") or "")
+    if src == "voiceprint":
+        return f" [花名册声纹:{name}/{fh['persona_role']} voiceprint={fh['score']:.2f}]"
+    if src == "face+speaker":
+        return f" [花名册:{name}/{fh['persona_role']} face+speaker={fh['score']:.2f}]"
+    voice_mismatch = (
+        name in roster_has_voice
+        and dom_spk != "none"
+        and raw_voice_scores_by_speaker is not None
+        and dom_spk in raw_voice_scores_by_speaker
+        and name in raw_voice_scores_by_speaker[dom_spk]
+        and float(raw_voice_scores_by_speaker[dom_spk][name]) < 0.50
+    )
+    silent_cameo = bool(lip_status and lip_status != "ACTIVE")
+    if voice_mismatch or silent_cameo:
+        return f" [画面人脸:{name}(非本段声纹/客串)]"
+    return f" [花名册:{name}/{fh['persona_role']} {src}={fh['score']:.2f}]"
+
+
 def _build_stage_b1_prompt(spec: dict[str, Any], n_shots: int) -> str:
     fw_lines = []
     for cls in FW_CLASSES_V11:
@@ -1006,7 +1036,7 @@ def _build_stage_b1_prompt(spec: dict[str, Any], n_shots: int) -> str:
         "1. L3 代表可独立跨片抽换的母模块。满足以下实质变化时切分新框架：\n"
         "   ① 主体人物（结合 `[Face:Face#X]` 与声纹）发生切换；② 拍摄形式切换（一镜到底 / KOL/KOC推荐 / N段式口播 / 街头采访 / 微剧情 / 福利促销）；③ 独立视觉包装切换。\n"
         "   *注意*：声纹 ID 在 `<4s` 短句、变调报幕或标题卡时可能发生波动，【严禁】仅凭短句声纹跳变机械切碎。\n"
-        "2. 【最小可复用完整性】：`<=2` 镜且 `<=5s` 的过渡标题/导语/章节开场（如“请学习新的减龄手法”等预告句），绝不单独切成一个孤立框架，必须并入其服务的后一段主体开头作为钩子。\n"
+        "2. 【最小可复用完整性（前置预告 vs 后置验证）】：`<=2` 镜且 `<=5s` 的前置过渡标题/导语/章节开场（如“请学习新的减龄手法”等预告句），绝不单独切成一个孤立框架，必须并入其服务的后一段主体开头作为钩子。反之，紧跟在有口播段落末尾的 `<=2` 镜且 `<=5s` 无声效果验证/收尾展示镜（如揉搓测试、定格效果，其后紧接着明确的新说话人/新声纹/新视觉包装），属于前一段的收尾证明，**必须保留在前一段末尾**，严禁划归到下一位主讲人开头！\n"
         "3. 【无声 BGM 主体延续归属 & 语义自洽红线】：\n"
         "   - 紧跟在主讲人段落后的纯 BGM 无口播效果展示镜（如多光线成妆/效果特写），只要视觉主体 (`Face#X`) 延续前段同人，一律并入前段作为效果收尾！只有换了新人物或纯大促卡片才独立切段。\n"
         "   - 【红线】全程无口播 (`BGM_ONLY`) 的独立段落【严禁】归为 `FW_NARRATION`（N段式口播），只能归为 `FW_ONE_TAKE`（视觉/氛围反转）或 `FW_PROMO`（促销卡片）。\n"
@@ -1015,6 +1045,8 @@ def _build_stage_b1_prompt(spec: dict[str, Any], n_shots: int) -> str:
         "   - 未命中花名册声纹时，只看一个通用本质：**本段是否存在一位「对着镜头口播讲解的出镜主讲人」？**\n"
         "     • **存在出镜主讲人**（哪怕剪辑师为了提高信息密度，在讲解过程中穿插了 50%~75% 的素人实测/产品微距/手背演示等辅助配图，只要叙述主线是“这位主讲人在推荐/教学”）→ 归为 `FW_RECOMMEND`（`audio_mode=\"LIVE_SPEECH\"`；后续 B-2 会自动只锁定主讲人本人正脸口型镜头，穿插的无口型辅助画面仍开放替换）。\n"
         "     • **纯画外音旁白混剪**（段内没有任何对着镜头说话的出镜主讲人，画面全是由不同素人默默展示痛点/动作、产品微距等素材拼起来配合画外音念稿）→ 归为 `FW_NARRATION`（`audio_mode=\"VOICEOVER\"`，`persona=\"通用旁白\"`，`persona_role=\"GENERIC\"`）。\n"
+        "   - 在同一位说话人（`Speaker X`）连续旁白过程中，偶尔穿插的 1~2 镜带 `[画面人脸:...(非本段声纹/客串)]` 或 `[Lip:SILENT_FACE]` 的明星/达人演示素材属于旁白混剪配图，【严禁】把连续的 `FW_NARRATION` 拆出一段孤立的 `FW_RECOMMEND`！\n"
+        "   - 【微剧情 `FW_DRAMA` vs 推荐段 `FW_RECOMMEND`】：当段落呈现**情景演绎、角色扮演/夸张造型人设（如外星人/反串/喜剧角色）、店员与顾客问答或双人情景对话**时，即使内容在对比产品或因剪辑紧凑导致 ASR 将问答双方合并为同一个 `Speaker ID`，仍应归为 `FW_DRAMA`（微剧情）；`FW_RECOMMEND` 仅用于真实达人/明星/素人以本人身份面对镜头直接口播推荐。\n"
         "   - 【严禁】把 `Face#A`、`匿名人脸 Face#L` 等内部聚类编号写进 `title` 或 `persona`（未知名主讲人请填自然称谓，如「出镜达人」「教程主讲」）。\n"
         "5. 【严禁】把同一个主讲人的连续推荐按“痛点-演示-总结”切碎；也不要把夹在同人教学中间的 <=2 秒静默展示镜单独切出来！\n"
         "6. 【一镜到底 ≥ 8 秒独立切分门槛】：独立人物/场景的连续单镜（或 1~2 镜完整情绪反转，且与后段不同主体），只要总时长 `>= 8.0s`，必须单独切分为 `FW_ONE_TAKE`（一镜到底）框架，【严禁】并入后续多人 `FW_NARRATION` 或不同人物的 `FW_RECOMMEND`；`< 8.0s` 的短开场钩子才并入后段开头。\n"
@@ -1972,6 +2004,9 @@ def _apply_roster_authority(
             continue
 
         roster_hit_locked = False
+        roster_has_voice = {
+            str(p.name) for p in (brand_roster or []) if getattr(p, "voice_embeddings", None)
+        }
         votes: dict[str, tuple[int, float, dict[str, Any]]] = {}
         for ix in range(st_s, ed_s + 1):
             h = face_hits.get(ix)
@@ -1982,7 +2017,17 @@ def _apply_roster_authority(
         if votes:
             best_name, (cnt, best_sc, h) = max(votes.items(), key=lambda kv: (kv[1][0], kv[1][1]))
             enough_presence = (cnt >= 2 or (cnt / n_fw_shots) >= 0.30 or (n_fw_shots <= 3 and cnt >= 1))
-            if enough_presence and (h["source"] in ("face", "face+speaker", "voiceprint") or best_sc >= 0.85):
+            voice_vetoed = False
+            if h["source"] != "voiceprint" and best_name in roster_has_voice and raw_v_by_spk and spk_map:
+                spk_scores: list[float] = []
+                for ix in range(st_s, ed_s + 1):
+                    for spk in (spk_map.get(ix) or {}).get("speakers") or []:
+                        sc_map = raw_v_by_spk.get(str(spk)) or {}
+                        if best_name in sc_map:
+                            spk_scores.append(float(sc_map[best_name]))
+                if spk_scores and max(spk_scores) < 0.50:
+                    voice_vetoed = True
+            if enough_presence and not voice_vetoed and (h["source"] in ("face", "face+speaker", "voiceprint") or best_sc >= 0.85):
                 item["persona"] = best_name
                 item["persona_role"] = h["persona_role"]
                 item["confidence"] = max(_safe_float(item.get("confidence"), 0.85, lo=0.0, hi=1.0), 0.92 if best_sc >= 0.42 else 0.86)
@@ -2162,6 +2207,9 @@ def run_stage_b_structure(
             cluster_summary_lines.append(
                 f"- {lbl}: {len(ixs)} 镜 (S{min(ixs):02d}–S{max(ixs):02d}, 例: {', '.join(f'S{x:02d}' for x in ixs[:8])})"
             )
+    roster_has_voice = {
+        str(p.name) for p in (roster or []) if getattr(p, "voice_embeddings", None)
+    }
     shot_lines: list[str] = []
     prev_spk: str | None = None
     for s in shots_input:
@@ -2172,13 +2220,9 @@ def run_stage_b_structure(
         prev_spk = dom_spk
         fc_lbl = face_clusters.get(ix)
         fc_str = f" [Face:{fc_lbl}]" if fc_lbl else ""
-        fh = face_hits.get(ix)
-        if fh:
-            fh_tag = "花名册声纹" if fh.get("source") == "voiceprint" else "花名册"
-            fh_str = f" [{fh_tag}:{fh['name']}/{fh['persona_role']} {fh['source']}={fh['score']:.2f}]"
-        else:
-            fh_str = ""
         lip_st = (lip_motion_by_shot.get(ix) or {}).get("status")
+        fh = face_hits.get(ix)
+        fh_str = _format_roster_shot_tag(fh, lip_st, dom_spk, roster_has_voice, raw_voice_scores_by_speaker)
         lip_str = f" [Lip:{lip_st}]" if lip_st else ""
         markers = s.get("semantic_markers") or []
         mk_str = f" [软转折:{len(markers)}]" if markers else ""
