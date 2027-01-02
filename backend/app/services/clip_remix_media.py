@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from bisect import bisect_left
 from fractions import Fraction
 from pathlib import Path
@@ -12,6 +13,11 @@ from app import database
 from app.models import ClipJob
 from app.services import clip_engine as engine, clip_library_media as media, clip_remix
 from app.services.clip_lab_storage import media_path
+
+# Ad-delivery HD preset: balanced sharpness & ~60% smaller files vs CRF 17 for faster downloads.
+MASTER_OUTPUT_CRF = max(14, min(30, int(os.getenv("CLIP_REMIX_CRF", "21"))))
+MASTER_OUTPUT_MAXRATE = (os.getenv("CLIP_REMIX_MAXRATE", "6M") or "").strip()
+MASTER_OUTPUT_BUFSIZE = (os.getenv("CLIP_REMIX_BUFSIZE", "12M") or "").strip()
 
 
 def _audio(path, info):
@@ -311,18 +317,21 @@ def render(source, plan, clips, output, preview, progress, *, main=None, inputs=
     script.write_text(";".join(graph), encoding="utf8")
     # Preserve each PTS and set the final packet duration explicitly (there is no next PTS).
     last_ticks = round((expected[-1] - expected[-2]) * 90)
-    def encode(pin, dest, crf):
+    def encode(pin, dest, crf, *, maxrate="", bufsize=""):
         track = (["-map", "[audio0]" if dest == output else "[audio1]", "-c:a", "aac", "-b:a", "160k"]
                  if voice and sound else audio)
+        vbv = (["-maxrate", maxrate, "-bufsize", bufsize or maxrate] if maxrate else [])
         return ["-map", pin, *track, "-map_metadata", "-1", "-fps_mode", "passthrough",
                 "-bsf:v", f"setts=duration='if(eq(N,{len(expected)-2}),{last_ticks},DURATION)'",
                 "-enc_time_base:v", "1/90000", "-c:v", "libx264",
-                "-preset", "veryfast", "-threads:v", "3", "-crf", str(crf), "-bf", "0", "-g", "48",
+                "-preset", "veryfast", "-threads:v", "3", "-crf", str(crf), *vbv, "-bf", "0", "-g", "48",
                 "-movflags", "+faststart", str(dest)]
     progress(30)
     engine._run([engine._tool("ffmpeg"), "-nostdin", "-v", "error", "-copyts", *source_args,
                  "-filter_complex_threads", "1", "-/filter_complex", str(script),
-                 *encode("[master]", output, 17), *encode("[proxy]", preview, 23)], cwd=output.parent)
+                 *encode("[master]", output, MASTER_OUTPUT_CRF,
+                         maxrate=MASTER_OUTPUT_MAXRATE, bufsize=MASTER_OUTPUT_BUFSIZE),
+                 *encode("[proxy]", preview, 23)], cwd=output.parent)
     progress(78)
     media.verify(output, expected, sound, copied_seconds=copied_seconds)
     progress(90)

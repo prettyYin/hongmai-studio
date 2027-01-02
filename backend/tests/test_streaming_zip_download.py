@@ -91,3 +91,11 @@ def test_batch_individual_download_tickets_dedup_and_distinct(tmp_path):
     assert clip_download.get_ticket(tokens[0])["filename"] == "成片.mp4"
     assert clip_download.get_ticket(tokens[1])["filename"] == "成片 (2).mp4"
     assert clip_download.get_ticket(tokens[0])["kind"] == "single"
+
+
+def test_remix_master_encoding_defaults_balanced_hd():
+    from app.services import clip_remix_media
+
+    assert clip_remix_media.MASTER_OUTPUT_CRF == 21
+    assert clip_remix_media.MASTER_OUTPUT_MAXRATE == "6M"
+    assert clip_remix_media.MASTER_OUTPUT_BUFSIZE == "12M"
