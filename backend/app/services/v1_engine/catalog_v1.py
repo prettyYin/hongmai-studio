@@ -385,6 +385,10 @@ def sync_source_assets(
                 s_clean_hit = _find_clean_media(clean_medias, cs, ce) if s_replaceable else None
                 s_media_id = s_clean_hit[0].id if s_clean_hit else media.id
                 s_is_clean = s_clean_hit is not None
+                s_has_festival = bool(
+                    fw.has_festival_timing and not s_is_clean and shot.replace_policy == "LOCKED"
+                )
+                s_festival_tag = fw.festival_tag if s_has_festival else ""
                 s_profile = {
                     "v1": True,
                     "level": "shot",
@@ -412,8 +416,8 @@ def sync_source_assets(
                     "audio_mode": fw.audio_mode,
                     "audio_mode_label": AUDIO_MODE_LABELS.get(fw.audio_mode, fw.audio_mode),
                     "is_aigc": fw.is_aigc,
-                    "has_festival_timing": fw.has_festival_timing,
-                    "festival_tag": fw.festival_tag,
+                    "has_festival_timing": s_has_festival,
+                    "festival_tag": s_festival_tag,
                     "context_dependent": fw.context_dependent,
                     "reusability": fw.reusability,
                     "reusability_label": REUSABILITY_LABELS.get(fw.reusability, fw.reusability),
@@ -438,7 +442,7 @@ def sync_source_assets(
                 ]
                 if s_is_clean:
                     s_groups.append("clean:erased")
-                if fw.has_festival_timing:
+                if s_has_festival:
                     s_groups.append("flag:festival")
                 s_asset = _upsert_asset(
                     db,
@@ -463,7 +467,7 @@ def sync_source_assets(
                     terms=[
                         spu_name, source.original_name, fw_label, sf_label, s_sg_label,
                         s_zone_label, s_intent, s_type_label, fw.persona, role_label,
-                        shot.visual_summary, shot.vo_text, fw.festival_tag, *s_tags,
+                        shot.visual_summary, shot.vo_text, s_festival_tag, *s_tags,
                         *[m.desc for m in shot.semantic_markers],
                     ],
                 )
@@ -489,6 +493,10 @@ def sync_source_assets(
             g_clean_hit = _find_clean_media(clean_medias, g_start, g_end) if g_replaceable else None
             g_media_id = g_clean_hit[0].id if g_clean_hit else media.id
             g_is_clean = g_clean_hit is not None
+            g_has_festival = bool(
+                fw.has_festival_timing and not g_is_clean and g.replace_policy == "LOCKED"
+            )
+            g_festival_tag = fw.festival_tag if g_has_festival else ""
             g_profile = {
                 "v1": True,
                 "level": "group",
@@ -512,8 +520,8 @@ def sync_source_assets(
                 "audio_mode": fw.audio_mode,
                 "audio_mode_label": AUDIO_MODE_LABELS.get(fw.audio_mode, fw.audio_mode),
                 "is_aigc": fw.is_aigc,
-                "has_festival_timing": fw.has_festival_timing,
-                "festival_tag": fw.festival_tag,
+                "has_festival_timing": g_has_festival,
+                "festival_tag": g_festival_tag,
                 "context_dependent": fw.context_dependent,
                 "reusability": fw.reusability,
                 "reusability_label": REUSABILITY_LABELS.get(fw.reusability, fw.reusability),
@@ -539,7 +547,7 @@ def sync_source_assets(
             ]
             if g_is_clean:
                 g_groups.append("clean:erased")
-            if fw.has_festival_timing:
+            if g_has_festival:
                 g_groups.append("flag:festival")
             g_asset = _upsert_asset(
                 db,
@@ -563,7 +571,7 @@ def sync_source_assets(
                 actions=[(g_intent, g_start, g_end), *[(tag, g_start, g_end) for tag in g_tags if tag != g_intent]],
                 terms=[
                     spu_name, source.original_name, fw_label, sf_label, sg_label,
-                    g_zone_label, g_intent, g.title, fw.persona, role_label, fw.festival_tag,
+                    g_zone_label, g_intent, g.title, fw.persona, role_label, g_festival_tag,
                     g.cluster_reason, *g_tags,
                     *(shot_map[ix].visual_summary for ix in surviving_indices),
                 ],

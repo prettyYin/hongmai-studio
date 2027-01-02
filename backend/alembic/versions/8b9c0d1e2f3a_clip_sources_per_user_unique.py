@@ -7,7 +7,7 @@ Create Date: 2027-01-02 14:55:00.000000
 
 from __future__ import annotations
 
-from alembic import op
+from alembic import context, op
 from sqlalchemy import inspect
 
 revision = "8b9c0d1e2f3a"
@@ -16,7 +16,9 @@ branch_labels = None
 depends_on = None
 
 
-def _constraint_names(bind) -> set[str]:
+def _constraint_names(bind, *, offline_default: set[str]) -> set[str]:
+    if context.is_offline_mode():
+        return set(offline_default)
     insp = inspect(bind)
     names = {idx["name"] for idx in insp.get_indexes("clip_sources") if idx.get("name")}
     names.update(uc["name"] for uc in insp.get_unique_constraints("clip_sources") if uc.get("name"))
@@ -25,7 +27,7 @@ def _constraint_names(bind) -> set[str]:
 
 def upgrade() -> None:
     bind = op.get_bind()
-    names = _constraint_names(bind)
+    names = _constraint_names(bind, offline_default={"uq_clip_sources_destination"})
     has_new = "uq_clip_sources_dest_user" in names
     has_old = "uq_clip_sources_destination" in names
     if has_new and not has_old:
@@ -54,7 +56,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
-    names = _constraint_names(bind)
+    names = _constraint_names(bind, offline_default={"uq_clip_sources_dest_user"})
     has_new = "uq_clip_sources_dest_user" in names
     has_old = "uq_clip_sources_destination" in names
     if has_old and not has_new:

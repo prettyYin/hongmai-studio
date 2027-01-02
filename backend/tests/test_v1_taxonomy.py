@@ -130,3 +130,153 @@ def test_v11_result_rejects_timeline_gap():
             ],
             shots=[{"index": 1, "start_frame": 0, "end_frame": 250, "start_sec": 0.0, "end_sec": 8.33}],
         )
+
+
+def test_catalog_v1_festival_tag_not_inherited_by_cleaned_or_unlocked_assets(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from app.config import settings
+    from app.models import (
+        Base, Brand, BrandSpu, ClipAsset, ClipAssetGroup, ClipRevision, ClipSource, User,
+    )
+    from app.services.v1_engine import catalog_v1
+
+    monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path))
+    eng = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng)
+
+    with Session() as db:
+        u = User(username="op", display_name="Op", password_hash="x", is_active=True)
+        b = Brand(code="B1", name="Brand1", is_active=True)
+        db.add_all([u, b])
+        db.flush()
+        spu = BrandSpu(brand_id=b.id, name="SPU1", is_active=True)
+        db.add(spu)
+        db.flush()
+        src = ClipSource(
+            destination="material", brand_id=b.id, spu_id=spu.id, created_by=u.id,
+            original_name="fest.mp4", content_sha256="a" * 64, size_bytes=100,
+            storage_key="Originals/1/1/fest.video", version=1,
+            stream_info={"fps": 30.0, "frame_count": 300, "duration_ms": 10000, "has_audio": True},
+        )
+        db.add(src)
+        db.flush()
+        rev = ClipRevision(source_id=src.id, version=1, kind="original", cuts=[75, 150, 225], created_by=u.id)
+        db.add(rev)
+        db.commit()
+
+        payload = {
+            "fps": 30.0,
+            "frame_count": 300,
+            "duration_sec": 10.0,
+            "frameworks": [
+                {
+                    "id": "F1",
+                    "fw_class": "FW_RECOMMEND",
+                    "fw_subform": "ENDORSE",
+                    "title": "跨年推荐",
+                    "persona": "达人A",
+                    "persona_role": "KOC",
+                    "audio_mode": "LIVE_SPEECH",
+                    "start_frame": 0,
+                    "end_frame": 300,
+                    "start_sec": 0.0,
+                    "end_sec": 10.0,
+                    "has_festival_timing": True,
+                    "festival_tag": "跨年",
+                    "groups": [
+                        {
+                            "id": "G1.1",
+                            "sg_function": "SG_PRODUCT",
+                            "subject_zone": "ZONE_PRODUCT",
+                            "canonical_intent": "产品微距",
+                            "replace_policy": "FREE",
+                            "title": "纯产品微距",
+                            "start_frame": 0,
+                            "end_frame": 150,
+                            "start_sec": 0.0,
+                            "end_sec": 5.0,
+                            "shot_indices": [1, 2],
+                        },
+                        {
+                            "id": "G1.2",
+                            "sg_function": "SG_TRUST",
+                            "subject_zone": "ZONE_FACE",
+                            "canonical_intent": "正脸口播",
+                            "replace_policy": "LOCKED",
+                            "title": "跨年口播",
+                            "start_frame": 150,
+                            "end_frame": 300,
+                            "start_sec": 5.0,
+                            "end_sec": 10.0,
+                            "shot_indices": [3, 4],
+                        },
+                    ],
+                }
+            ],
+            "shots": [
+                {
+                    "index": 1, "start_frame": 0, "end_frame": 75, "start_sec": 0.0, "end_sec": 2.5,
+                    "sg_function": "SG_PRODUCT", "subject_zone": "ZONE_PRODUCT", "canonical_intent": "产品微距",
+                    "replace_policy": "FREE",
+                },
+                {
+                    "index": 2, "start_frame": 75, "end_frame": 150, "start_sec": 2.5, "end_sec": 5.0,
+                    "sg_function": "SG_PRODUCT", "subject_zone": "ZONE_PRODUCT", "canonical_intent": "产品微距",
+                    "replace_policy": "FREE",
+                },
+                {
+                    "index": 3, "start_frame": 150, "end_frame": 225, "start_sec": 5.0, "end_sec": 7.5,
+                    "sg_function": "SG_TRUST", "subject_zone": "ZONE_FACE", "canonical_intent": "正脸口播",
+                    "replace_policy": "LOCKED",
+                },
+                {
+                    "index": 4, "start_frame": 225, "end_frame": 300, "start_sec": 7.5, "end_sec": 10.0,
+                    "sg_function": "SG_TRUST", "subject_zone": "ZONE_FACE", "canonical_intent": "正脸口播",
+                    "replace_policy": "LOCKED",
+                },
+            ],
+        }
+        clean_file = tmp_path / "CleanV1/1/v1/seg.mp4"
+        clean_file.parent.mkdir(parents=True, exist_ok=True)
+        clean_file.write_bytes(b"clean")
+        clean_segs = [{
+            "start_frame": 0, "end_frame": 150,
+            "storage_key": "CleanV1/1/v1/seg.mp4",
+            "stamp": {"size": 5, "mtime_ns": clean_file.stat().st_mtime_ns},
+            "engine": "mediakit-v5",
+        }]
+        catalog_v1.sync_source_assets(db, src, rev, payload, clean_segments=clean_segs)
+        db.commit()
+
+        assets = list(db.scalars(select(ClipAsset).where(ClipAsset.source_id == src.id)))
+        by_kind_start = {(a.kind, a.start_frame): a for a in assets}
+
+        def has_fest_group(asset_id: int) -> bool:
+            return db.scalar(
+                select(ClipAssetGroup.asset_id).where(
+                    ClipAssetGroup.asset_id == asset_id,
+                    ClipAssetGroup.group_name == "flag:festival",
+                )
+            ) is not None
+
+        # FREE & cleaned shot/group -> NO festival tag or flag
+        for k in (("shot", 0), ("group", 0)):
+            a = by_kind_start[k]
+            assert a.profile["has_festival_timing"] is False
+            assert a.profile["festival_tag"] == ""
+            assert has_fest_group(a.id) is False
+
+        # LOCKED non-cleaned shot/group -> KEEPS festival tag & flag
+        for k in (("shot", 150), ("group", 150)):
+            a = by_kind_start[k]
+            assert a.profile["has_festival_timing"] is True
+            assert a.profile["festival_tag"] == "跨年"
+            assert has_fest_group(a.id) is True
+
+        # L3 framework -> KEEPS festival tag & flag
+        fw_a = by_kind_start[("framework", 0)]
+        assert fw_a.profile["has_festival_timing"] is True
+        assert fw_a.profile["festival_tag"] == "跨年"
+        assert has_fest_group(fw_a.id) is True
