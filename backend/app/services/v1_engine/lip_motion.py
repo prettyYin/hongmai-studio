@@ -24,6 +24,20 @@ _MOUTH_ROI_H = 32
 _MAR_STD_HIGH = 0.045
 _MAR_STD_MID = 0.028
 _LIP_DIFF_MIN = 8.0
+_MOUTH_BLACK_FILL_MAX_RATIO = 0.15
+_MAR_MAX_PLAUSIBLE = 0.55
+
+
+def _is_mouth_cropped_out(aligned_112: np.ndarray) -> bool:
+    """Detect half-cropped out-of-frame mouths via pure-black affine padding in the mouth ROI."""
+    mouth_patch = aligned_112[78:110, 32:80]
+    if mouth_patch.size == 0:
+        return True
+    if mouth_patch.ndim == 3:
+        black_ratio = float(np.mean(np.all(mouth_patch <= 2, axis=2)))
+    else:
+        black_ratio = float(np.mean(mouth_patch <= 2))
+    return black_ratio >= _MOUTH_BLACK_FILL_MAX_RATIO
 
 
 def classify_lip_metrics(mar_std: float, lip_diff: float, face_frames: int) -> str:
@@ -40,6 +54,8 @@ def classify_lip_metrics(mar_std: float, lip_diff: float, face_frames: int) -> s
 def _compute_mar_and_rois(aligned_112: np.ndarray) -> tuple[float, np.ndarray, np.ndarray] | None:
     """Extract normalized mouth aperture proxy and mean-centered mouth/upper-face ROIs."""
     if aligned_112 is None or aligned_112.size == 0 or aligned_112.shape[0] < 110 or aligned_112.shape[1] < 84:
+        return None
+    if _is_mouth_cropped_out(aligned_112):
         return None
     if aligned_112.ndim == 3:
         gray_full = cv2.cvtColor(aligned_112, cv2.COLOR_BGR2GRAY)
@@ -72,6 +88,8 @@ def _compute_mar_and_rois(aligned_112: np.ndarray) -> tuple[float, np.ndarray, n
         return None
     bot_y = top_y + 1 + int(np.argmax(bot_slice))
     mar = float(bot_y - top_y) / _MOUTH_CANONICAL_WIDTH
+    if mar > _MAR_MAX_PLAUSIBLE:
+        return None
     return mar, mouth_norm, upper_norm
 
 
@@ -117,10 +135,16 @@ def analyze_aligned_mouth_sequence(aligned_faces_112: list[np.ndarray]) -> dict[
         upper_rois.append(upper_norm)
 
     n = len(mouth_rois)
-    if n == 0:
+    if not aligned_faces_112:
         return {"status": "NO_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": 0, "oscillations": 0}
     if n < 2:
-        return {"status": "SILENT_FACE", "mar_std": 0.0, "lip_diff": 0.0, "face_frames": n, "oscillations": 0}
+        return {
+            "status": "SILENT_FACE",
+            "mar_std": 0.0,
+            "lip_diff": 0.0,
+            "face_frames": len(aligned_faces_112),
+            "oscillations": 0,
+        }
 
     raw_lip_diffs: list[float] = []
     upper_diffs: list[float] = []

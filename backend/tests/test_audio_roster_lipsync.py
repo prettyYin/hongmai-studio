@@ -629,3 +629,71 @@ def test_tier2_voiceprint_veto_blocks_cameo_lock():
     assert out[0]["fw_class"] == "FW_NARRATION"
     assert out[0]["audio_mode"] == "VOICEOVER"
     assert not any("花名册人脸比对锁定" in r for r in out[0]["reasons"])
+
+
+def test_mouth_cropped_out_and_subtitle_mar_spike_rejected():
+    # 1. Half-cropped mouth (left half pure black affine padding) is detected and rejected -> SILENT_FACE
+    cropped_seq = []
+    for i in range(5):
+        face = _make_synth_face_112(2 if i % 2 == 0 else 12)
+        face[:, :48] = 0  # black padding covers >15% of mouth ROI [78:110, 32:80]
+        assert lip_motion._is_mouth_cropped_out(face) is True
+        cropped_seq.append(face)
+    c_res = lip_motion.analyze_aligned_mouth_sequence(cropped_seq)
+    assert c_res["status"] == "SILENT_FACE"
+    assert c_res["face_frames"] == 5
+
+    # 2. Normal uncropped face is NOT flagged cropped out
+    normal = _make_synth_face_112(6)
+    assert lip_motion._is_mouth_cropped_out(normal) is False
+
+    # 3. Physically impossible MAR (> 0.55, e.g. burned-in subtitle stripe on mouth) is discarded
+    spike_seq = []
+    for i in range(5):
+        face = _make_synth_face_112(2 if i % 2 == 0 else 22)  # 22 / 29.2 ≈ 0.75 > 0.55
+        spike_seq.append(face)
+    s_res = lip_motion.analyze_aligned_mouth_sequence(spike_seq)
+    assert s_res["status"] != "ACTIVE"
+
+
+def test_multi_person_montage_isolated_active_clip_guard():
+    # 12-shot montage with 5 distinct faces and 1 isolated 10s ACTIVE clip (>25% ratio) -> downgraded to FW_NARRATION
+    shots = [{"index": i, "start_sec": float((i - 1) * 3), "end_sec": float(i * 3)} for i in range(1, 13)]
+    shots[5] = {"index": 6, "start_sec": 15.0, "end_sec": 25.0}  # 10s isolated ACTIVE shot
+    lip_map = {i: {"status": "SILENT_FACE"} for i in range(1, 13)}
+    lip_map[1] = lip_map[5] = lip_map[10] = {"status": "NO_FACE"}
+    lip_map[6] = {"status": "ACTIVE"}
+    fcs = {2: "Face#A", 3: "Face#B", 4: "Face#C", 6: "Face#D", 7: "Face#D", 11: "Face#E"}
+    fws_montage = [{
+        "start_shot": 1, "end_shot": 12,
+        "fw_class": "FW_RECOMMEND", "fw_subform": "TUTORIAL",
+        "persona": "出镜达人", "persona_role": "KOC", "audio_mode": "LIVE_SPEECH",
+        "title": "画眉教程", "confidence": 0.85, "reasons": [], "doubts": [],
+    }]
+    out_m = pipeline._apply_roster_authority(
+        fws_montage, [], {}, shots_input=shots, lip_motion_by_shot=lip_map, face_clusters=fcs,
+    )
+    assert out_m[0]["fw_class"] == "FW_NARRATION"
+    assert out_m[0]["persona"] == "通用旁白"
+    assert any("孤立 1 镜张嘴" in r for r in out_m[0]["reasons"])
+
+    # Single-presenter 2-shot FW_RECOMMEND (1 face cluster, 1 ACTIVE shot) stays FW_RECOMMEND
+    sp_shots = [
+        {"index": 1, "start_sec": 0.0, "end_sec": 12.0},
+        {"index": 2, "start_sec": 12.0, "end_sec": 18.0},
+    ]
+    sp_lip = {1: {"status": "ACTIVE"}, 2: {"status": "SILENT_FACE"}}
+    sp_fcs = {1: "Face#A", 2: "Face#A"}
+    out_sp = pipeline._apply_roster_authority(
+        [{"start_shot": 1, "end_shot": 2, "fw_class": "FW_RECOMMEND", "fw_subform": "ENDORSE", "persona": "出镜达人", "persona_role": "KOC", "audio_mode": "LIVE_SPEECH", "title": "推荐", "confidence": 0.9, "reasons": [], "doubts": []}],
+        [], {}, shots_input=sp_shots, lip_motion_by_shot=sp_lip, face_clusters=sp_fcs,
+    )
+    assert out_sp[0]["fw_class"] == "FW_RECOMMEND"
+
+    # Multi-model FW_RECOMMEND with >=2 ACTIVE shots stays FW_RECOMMEND
+    mm_lip = dict(lip_map)
+    mm_lip[7] = {"status": "ACTIVE"}
+    out_mm = pipeline._apply_roster_authority(
+        fws_montage, [], {}, shots_input=shots, lip_motion_by_shot=mm_lip, face_clusters=fcs,
+    )
+    assert out_mm[0]["fw_class"] == "FW_RECOMMEND"

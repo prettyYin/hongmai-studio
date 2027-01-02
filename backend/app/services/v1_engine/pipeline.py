@@ -1046,6 +1046,7 @@ def _build_stage_b1_prompt(spec: dict[str, Any], n_shots: int) -> str:
         "     • **存在出镜主讲人**（哪怕剪辑师为了提高信息密度，在讲解过程中穿插了 50%~75% 的素人实测/产品微距/手背演示等辅助配图，只要叙述主线是“这位主讲人在推荐/教学”）→ 归为 `FW_RECOMMEND`（`audio_mode=\"LIVE_SPEECH\"`；后续 B-2 会自动只锁定主讲人本人正脸口型镜头，穿插的无口型辅助画面仍开放替换）。\n"
         "     • **纯画外音旁白混剪**（段内没有任何对着镜头说话的出镜主讲人，画面全是由不同素人默默展示痛点/动作、产品微距等素材拼起来配合画外音念稿）→ 归为 `FW_NARRATION`（`audio_mode=\"VOICEOVER\"`，`persona=\"通用旁白\"`，`persona_role=\"GENERIC\"`）。\n"
         "   - 在同一位说话人（`Speaker X`）连续旁白过程中，偶尔穿插的 1~2 镜带 `[画面人脸:...(非本段声纹/客串)]` 或 `[Lip:SILENT_FACE]` 的明星/达人演示素材属于旁白混剪配图，【严禁】把连续的 `FW_NARRATION` 拆出一段孤立的 `FW_RECOMMEND`！\n"
+        "   - 在多人素材混剪（段内穿插 4 位以上互不相同的匿名人物 `Face#A/#B/#C/#D...` 配合同一画外音）中，偶尔混入的 1 镜被消音的他人张嘴素材（`[Lip:ACTIVE]`）不构成整段出镜主讲人，仍应归为 `FW_NARRATION`（N段式口播），严禁仅因孤立 1 镜张嘴改判为 `FW_RECOMMEND`。\n"
         "   - 【微剧情 `FW_DRAMA` vs 推荐段 `FW_RECOMMEND`】：当段落呈现**情景演绎、角色扮演/夸张造型人设（如外星人/反串/喜剧角色）、店员与顾客问答或双人情景对话**时，即使内容在对比产品或因剪辑紧凑导致 ASR 将问答双方合并为同一个 `Speaker ID`，仍应归为 `FW_DRAMA`（微剧情）；`FW_RECOMMEND` 仅用于真实达人/明星/素人以本人身份面对镜头直接口播推荐。\n"
         "   - 【严禁】把 `Face#A`、`匿名人脸 Face#L` 等内部聚类编号写进 `title` 或 `persona`（未知名主讲人请填自然称谓，如「出镜达人」「教程主讲」）。\n"
         "5. 【严禁】把同一个主讲人的连续推荐按“痛点-演示-总结”切碎；也不要把夹在同人教学中间的 <=2 秒静默展示镜单独切出来！\n"
@@ -1612,13 +1613,17 @@ def _span_lip_stats(
     end_shot: int,
     shots_input: list[dict[str, Any]] | None,
     lip_motion_by_shot: dict[int, dict[str, Any]] | None,
+    *,
+    face_clusters: dict[int, str] | None = None,
 ) -> dict[str, float] | None:
-    """Return cumulative lip-motion durations and ratios across `[start_shot, end_shot]`."""
+    """Return cumulative lip-motion durations, ratios, and face-diversity stats across `[start_shot, end_shot]`."""
     if not lip_motion_by_shot or not shots_input:
         return None
     total = 0.0
     active = 0.0
     silent = 0.0
+    active_shot_count = 0
+    distinct_fcs: set[str] = set()
     for s in shots_input:
         ix = int(s["index"])
         if not (int(start_shot) <= ix <= int(end_shot)):
@@ -1628,8 +1633,13 @@ def _span_lip_stats(
         st = (lip_motion_by_shot.get(ix) or {}).get("status")
         if st == "ACTIVE":
             active += dur
+            active_shot_count += 1
         elif st == "SILENT_FACE":
             silent += dur
+        if face_clusters:
+            fc = str(face_clusters.get(ix) or "").strip()
+            if fc:
+                distinct_fcs.add(fc)
     if total <= 0.0:
         return None
     face = active + silent
@@ -1639,13 +1649,23 @@ def _span_lip_stats(
         "active_sec": active,
         "active_face_ratio": (active / face) if face > 0.0 else 0.0,
         "active_total_ratio": active / total,
+        "active_shot_count": active_shot_count,
+        "distinct_face_clusters": len(distinct_fcs),
     }
 
 
 def _passes_non_roster_lip_gate(stats: dict[str, float] | None) -> tuple[bool, str]:
-    """Universal non-roster lip-motion gate: require both face-shot ratio and minimum speaking duration."""
+    """Universal non-roster lip-motion gate: reject isolated talking clips in multi-person montages
+    and require both face-shot ratio and minimum speaking duration."""
     if stats is None:
         return True, ""
+    distinct_fcs = int(stats.get("distinct_face_clusters", 0) or 0)
+    active_shots = int(stats.get("active_shot_count", 0) or 0)
+    if distinct_fcs >= 4 and active_shots <= 1:
+        return (
+            False,
+            f"唇动门禁：非花名册段含 {distinct_fcs} 位不同人物且仅孤立 {active_shots} 镜张嘴（疑似多人混剪夹杂消音素材），已归为N段式口播",
+        )
     min_active_sec = min(2.5, 0.15 * stats["total_sec"])
     if stats["face_sec"] > 0.0 and stats["active_face_ratio"] >= 0.25 and stats["active_sec"] >= min_active_sec:
         return True, ""
@@ -1912,6 +1932,7 @@ def _apply_roster_authority(
     raw_voice_scores_by_speaker: dict[str, dict[str, float]] | None = None,
     shots_input: list[dict[str, Any]] | None = None,
     lip_motion_by_shot: dict[int, dict[str, Any]] | None = None,
+    face_clusters: dict[int, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Enforce brand persona roster voiceprint priority, bidirectional falsification, & lip-motion L3 gate."""
     protected_classes = {"FW_ONE_TAKE", "FW_DRAMA", "FW_INTERVIEW", "FW_PROMO"}
@@ -1938,7 +1959,7 @@ def _apply_roster_authority(
 
         if not brand_roster:
             # Non-roster lip-motion L3 gate
-            lip_stats = _span_lip_stats(st_s, ed_s, shots_input, lip_motion_by_shot)
+            lip_stats = _span_lip_stats(st_s, ed_s, shots_input, lip_motion_by_shot, face_clusters=face_clusters)
             lip_ok, lip_reason = _passes_non_roster_lip_gate(lip_stats)
             if fw_cls == "FW_RECOMMEND" and not lip_ok:
                 item["fw_class"] = "FW_NARRATION"
@@ -2071,7 +2092,7 @@ def _apply_roster_authority(
                         if t_clean:
                             item["title"] = t_clean
                     reasons.append(str(verdict.get("reason") or "花名册双向证伪：已否决"))
-                    lip_stats = _span_lip_stats(st_s, ed_s, shots_input, lip_motion_by_shot)
+                    lip_stats = _span_lip_stats(st_s, ed_s, shots_input, lip_motion_by_shot, face_clusters=face_clusters)
                     lip_ok, _ = _passes_non_roster_lip_gate(lip_stats)
                     if fw_cls == "FW_RECOMMEND" and (lip_stats is None or not lip_ok):
                         item["fw_class"] = "FW_NARRATION"
@@ -2083,7 +2104,7 @@ def _apply_roster_authority(
                     item["persona_role"] = str(matched.persona_role)
                     reasons.append(f"花名册身份校准：{matched.name}({PERSONA_ROLE_LABELS.get(matched.persona_role, matched.persona_role)})")
             # Generic non-roster lip-motion L3 gate
-            lip_stats = _span_lip_stats(st_s, ed_s, shots_input, lip_motion_by_shot)
+            lip_stats = _span_lip_stats(st_s, ed_s, shots_input, lip_motion_by_shot, face_clusters=face_clusters)
             lip_ok, lip_reason = _passes_non_roster_lip_gate(lip_stats)
             if fw_cls == "FW_RECOMMEND" and not lip_ok:
                 item["fw_class"] = "FW_NARRATION"
@@ -2300,6 +2321,7 @@ def run_stage_b_structure(
         raw_voice_scores_by_speaker=raw_voice_scores_by_speaker,
         shots_input=shots_input,
         lip_motion_by_shot=lip_motion_by_shot,
+        face_clusters=face_clusters,
     )
     speech_cues, bgm_cleared_shots = suppress_bgm_and_isolated_lyrics(
         shots_input, speech_cues, repaired_fws, work_dir=work_dir,
