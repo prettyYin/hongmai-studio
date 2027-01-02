@@ -179,6 +179,7 @@ export interface UploadProgress {
   chunk_size: number;
   received: number[];
   instant_duplicate?: boolean;
+  instant_cloned?: boolean;
   source_id?: number | null;
   existing_name?: string | null;
   existing_creator_name?: string | null;

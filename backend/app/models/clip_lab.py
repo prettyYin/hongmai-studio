@@ -13,7 +13,7 @@ from app.models.base import Base, BigIntPK, BigIntType, MYSQL_TABLE_ARGS, SoftDe
 class ClipSource(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "clip_sources"
     __table_args__ = (
-        UniqueConstraint("spu_id", "destination", "content_sha256", name="uq_clip_sources_destination"),
+        UniqueConstraint("spu_id", "destination", "content_sha256", "created_by", name="uq_clip_sources_dest_user"),
         Index("ix_clip_sources_brand_created", "brand_id", "created_at"),
         MYSQL_TABLE_ARGS,
     )

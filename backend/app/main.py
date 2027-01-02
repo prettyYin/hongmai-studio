@@ -80,6 +80,28 @@ def _ensure_multi_platform_schema(target_engine) -> None:
             conn.execute(text(ddl))
 
 
+def _ensure_clip_source_per_user_unique(target_engine) -> None:
+    """Idempotently replace global clip_sources unique index with per-user index (FK-safe order)."""
+    insp = inspect(target_engine)
+    if "clip_sources" not in set(insp.get_table_names()):
+        return
+    dialect = target_engine.dialect.name
+    if dialect != "mysql":
+        return
+    index_names = {idx["name"] for idx in insp.get_indexes("clip_sources") if idx.get("name")}
+    index_names.update(uc["name"] for uc in insp.get_unique_constraints("clip_sources") if uc.get("name"))
+    with target_engine.begin() as conn:
+        if "uq_clip_sources_dest_user" not in index_names:
+            conn.execute(text(
+                "ALTER TABLE clip_sources "
+                "ADD UNIQUE INDEX uq_clip_sources_dest_user (spu_id, destination, content_sha256, created_by)"
+            ))
+        if "uq_clip_sources_destination" in index_names:
+            conn.execute(text(
+                "ALTER TABLE clip_sources DROP INDEX uq_clip_sources_destination"
+            ))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Ensure upload directory exists
@@ -89,6 +111,7 @@ async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
     _ensure_clip_persona_voice_column(engine)
     _ensure_multi_platform_schema(engine)
+    _ensure_clip_source_per_user_unique(engine)
     run_seed()
 
     if settings.SCHEDULER_ENABLED:

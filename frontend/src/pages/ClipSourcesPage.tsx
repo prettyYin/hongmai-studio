@@ -8,7 +8,8 @@ import { useCatalogDelete } from "@/components/clip-lab/useCatalogDelete";
 import {
   Film, Play, Upload,
 } from "lucide-react";
-import { ClipHeader, clipButton as action, clipField as input, clipGrid, clipSelect, useClipBrands } from "@/components/clip-lab/ClipHeader";
+import { ClipHeader, clipButton as action, clipGrid, clipSelect, useClipBrands } from "@/components/clip-lab/ClipHeader";
+import { DateRangePicker } from "@/components/DateRangePicker";
 import { BrandSpuBadges } from "@/components/BrandSpuBadges";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { useClipUploads } from "@/components/ClipUploadQueue";
@@ -290,10 +291,15 @@ export function ClipSourcesPage() {
           <option value="">全部状态</option>
           {Object.entries(states).map(([key, [label]]) => <option key={key} value={key}>{label}</option>)}
         </select>
-        导入时间
-        <input className={input} aria-label="开始日期" type="date" value={filter.from} max={filter.to} onChange={e => update({ from: e.target.value })} />
-        至
-        <input className={input} aria-label="结束日期" type="date" value={filter.to} min={filter.from} onChange={e => update({ to: e.target.value })} />
+        <DateRangePicker
+          startDate={filter.from}
+          endDate={filter.to}
+          onChange={(from, to) => update({ from, to })}
+          maxDays={null}
+          prefix="导入时间"
+          placeholder="导入时间：全部"
+          className="min-w-0 max-w-full"
+        />
         <select className={clipSelect} aria-label="导入人" value={filter.creator} onChange={e => update({ creator: e.target.value })}>
           <option value="">全部导入人</option>
           {options.creators.map(c => <option key={c.id} value={c.id}>{c.name}{user?.id === c.id ? "（我）" : ""}</option>)}

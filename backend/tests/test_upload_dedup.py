@@ -108,24 +108,30 @@ def test_exact_duplicate_returns_existing_metadata(env, destination: str):
     # Renamed file re-upload by another user
     dup_renamed = make_upload(payload, "改名后的B.mp4", destination=destination, user_id=user_b.id, batch_id="b3")
     dup_renamed_res = finish_upload(db, dup_renamed)
-    assert dup_renamed_res.duplicate is True
-    assert dup_renamed_res.restored is False
-    assert dup_renamed_res.source_id == first_res.source_id
-    assert dup_renamed_res.existing_name == "原始视频A.mp4"
-    assert dup_renamed_res.existing_creator_name == "张三"
-    assert dup_renamed_res.existing_created_at is not None
-
-    # Idempotency: calling finish_upload again on the same duplicate upload returns metadata
-    idem_res = finish_upload(db, dup_renamed)
-    assert idem_res.duplicate is True
-    assert idem_res.existing_name == "原始视频A.mp4"
-    assert idem_res.existing_creator_name == "张三"
-
-    # Only 1 ClipSource and 1 analyze ClipJob exist
     sources = list(db.scalars(select(ClipSource)))
     jobs = list(db.scalars(select(ClipJob)))
-    assert len(sources) == 1
-    assert len(jobs) == 1
+    if destination == "material":
+        assert dup_renamed_res.duplicate is True
+        assert dup_renamed_res.restored is False
+        assert dup_renamed_res.source_id == first_res.source_id
+        assert dup_renamed_res.existing_name == "原始视频A.mp4"
+        assert dup_renamed_res.existing_creator_name == "张三"
+        assert dup_renamed_res.existing_created_at is not None
+
+        # Idempotency: calling finish_upload again on the same duplicate upload returns metadata
+        idem_res = finish_upload(db, dup_renamed)
+        assert idem_res.duplicate is True
+        assert idem_res.existing_name == "原始视频A.mp4"
+        assert idem_res.existing_creator_name == "张三"
+        assert len(sources) == 1
+        assert len(jobs) == 1
+    else:
+        # Per-user benchmark isolation: User B gets an independent ClipSource copy
+        assert dup_renamed_res.duplicate is False
+        assert dup_renamed_res.restored is False
+        assert dup_renamed_res.source_id != first_res.source_id
+        assert len(sources) == 2
+        assert len(jobs) == 2
 
 
 def test_reupload_cancelled_analyze_auto_recovers(env):
@@ -255,7 +261,7 @@ def test_reupload_removed_benchmark_auto_recovers_and_restores_file(env):
     analyze_job.status = "cancelled"
     db.commit()
 
-    second_res = finish_upload(db, make_upload(payload, "重新导入原片.mp4", destination="benchmark", user_id=user_b.id, batch_id="b2"))
+    second_res = finish_upload(db, make_upload(payload, "重新导入原片.mp4", destination="benchmark", user_id=user_a.id, batch_id="b2"))
     assert second_res.duplicate is False
     assert second_res.restored is True
     assert second_res.source_id == first_res.source_id
@@ -263,7 +269,7 @@ def test_reupload_removed_benchmark_auto_recovers_and_restores_file(env):
     db.refresh(src)
     assert src.removed_at is None
     assert src.original_name == "重新导入原片.mp4"
-    assert src.created_by == user_b.id
+    assert src.created_by == user_a.id
     queued_jobs = list(
         db.scalars(
             select(ClipJob).where(
@@ -274,7 +280,7 @@ def test_reupload_removed_benchmark_auto_recovers_and_restores_file(env):
         )
     )
     assert len(queued_jobs) == 1
-    assert queued_jobs[0].created_by == user_b.id
+    assert queued_jobs[0].created_by == user_a.id
     assert stored_path.is_file()
     assert stored_path.read_bytes() == payload
 
@@ -320,8 +326,8 @@ def test_reupload_removed_ready_benchmark_queues_fresh_analysis_and_fewshot_excl
     db.commit()
     assert _load_few_shot_examples(db, other_src) == []
 
-    # Re-uploading a logically removed READY source MUST create a brand-new queued analyze job
-    second_res = finish_upload(db, make_upload(payload, "重传重跑原片.mp4", destination="benchmark", user_id=user_b.id, batch_id="b2"))
+    # Re-uploading a logically removed READY source by the SAME user MUST create a brand-new queued analyze job
+    second_res = finish_upload(db, make_upload(payload, "重传重跑原片.mp4", destination="benchmark", user_id=user_a.id, batch_id="b2"))
     assert second_res.duplicate is False
     assert second_res.restored is True
     assert second_res.source_id == first_res.source_id
@@ -330,5 +336,5 @@ def test_reupload_removed_ready_benchmark_queues_fresh_analysis_and_fewshot_excl
     assert len(jobs) == 2
     assert jobs[0].status == "ready"
     assert jobs[1].status == "queued"
-    assert jobs[1].created_by == user_b.id
+    assert jobs[1].created_by == user_a.id
 

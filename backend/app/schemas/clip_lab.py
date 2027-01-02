@@ -42,6 +42,7 @@ class ClipUploadOut(BaseModel):
     chunk_size: int
     received: list[int]
     instant_duplicate: bool = False
+    instant_cloned: bool = False
     source_id: int | None = None
     existing_name: str | None = None
     existing_creator_name: str | None = None

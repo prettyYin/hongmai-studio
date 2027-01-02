@@ -233,6 +233,13 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
         return;
       }
 
+      if (upload.instant_cloned) {
+        item.state = "done";
+        item.uploaded = item.file.size;
+        updateBatchSpeed(target, true);
+        return;
+      }
+
       const received = new Set(upload.received);
       const count = Math.ceil(item.file.size / upload.chunk_size);
       const partSize = (n: number) => Math.min(upload.chunk_size, item.file.size - n * upload.chunk_size);

@@ -17,11 +17,11 @@ import { percent, studio, type Output } from "@/lib/clipStudio";
 import { ClipCardMetrics } from "@/components/clip-lab/ClipCardMetrics";
 import { ProgressBar, Waiting } from "@/components/clip-lab/ClipProgress";
 import { outputBanner, outputProgress } from "@/lib/clipProgress";
-import { ClipHeader, clipGrid, clipButton as button, clipField as input, clipSelect as select, useClipBrands } from "@/components/clip-lab/ClipHeader";
+import { ClipHeader, clipGrid, clipButton as button, clipSelect as select, useClipBrands } from "@/components/clip-lab/ClipHeader";
+import { DateRangePicker } from "@/components/DateRangePicker";
 
 const states = { ready: "已生成", processing: "生成中", queued: "等待生成", failed: "生成失败", cancelled: "已取消" };
 const finished = (row: Output) => !["queued","processing"].includes(row.status);
-const day = (ago: number) => new Date(Date.now()+8*3600000-ago*86400000).toISOString().slice(0,10);
 const failure = (e: unknown) => e instanceof Error ? e.message : "操作失败";
 const duration = (seconds: number) => Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
 
@@ -337,10 +337,15 @@ export function ClipOutputsPage() {
         onChange={(b,p) => update({ brandId: b, productId: p })} />}>
       <div className="flex flex-wrap gap-2 items-center text-sm">
         {pick("author","全部用户",new Map(items.map(o => [o.user_id,o.author])))}
-        <button className={button} onClick={() => update({ from: day(0), to: day(0) })}>今天</button>
-        <button className={button} onClick={() => update({ from: day(6), to: day(0) })}>近 7 天</button>
-        <input className={input} aria-label="起始日期" type="date" value={filter.from || ""} onChange={e => change("from",e.target.value)} />
-        至<input className={input} aria-label="结束日期" type="date" value={filter.to || ""} onChange={e => change("to",e.target.value)} />
+        <DateRangePicker
+          startDate={filter.from || ""}
+          endDate={filter.to || ""}
+          onChange={(from, to) => update({ from, to })}
+          maxDays={null}
+          prefix="生成时间"
+          placeholder="生成时间：全部"
+          className="min-w-0 max-w-full"
+        />
       </div>
       <div className="flex gap-2 flex-wrap items-center">
         {pick("source","全部原片",new Map(items.map(o => [o.source,o.name])))}
