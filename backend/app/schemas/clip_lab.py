@@ -16,6 +16,7 @@ class ClipUploadIn(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     size_bytes: int = Field(gt=0, lt=2**63)
     batch_id: str = Field(min_length=1, max_length=64)
+    content_sha256: str | None = Field(default=None, min_length=64, max_length=64)
 
     @field_validator("filename")
     @classmethod
@@ -25,11 +26,26 @@ class ClipUploadIn(BaseModel):
             raise ValueError("请使用有效文件名")
         return value
 
+    @field_validator("content_sha256")
+    @classmethod
+    def normalize_sha256(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if len(cleaned) != 64 or not all(c in "0123456789abcdef" for c in cleaned):
+            raise ValueError("无效的文件校验值")
+        return cleaned
+
 
 class ClipUploadOut(BaseModel):
     upload_id: int
     chunk_size: int
     received: list[int]
+    instant_duplicate: bool = False
+    source_id: int | None = None
+    existing_name: str | None = None
+    existing_creator_name: str | None = None
+    existing_created_at: datetime | None = None
 
 
 class ClipUploaded(BaseModel):

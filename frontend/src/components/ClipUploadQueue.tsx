@@ -1,11 +1,18 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { clipApi } from "@/lib/clipLab";
-import { isRetryableUploadError, runChunkPool, uploadResult } from "@/lib/clipProgress";
+import {
+  computeFileSha256,
+  createSemaphore,
+  isRetryableUploadError,
+  runChunkPool,
+  uploadResult,
+} from "@/lib/clipProgress";
 import { ApiError } from "@/lib/api";
 import { useToast } from "@/components/Toast";
 
-const UPLOAD_CONCURRENCY = 3;
-const RETRY_DELAYS_MS = [500, 1500, 3000];
+const MAX_CONCURRENT_FILES = 2;
+const GLOBAL_CHUNK_CONCURRENCY = 4;
+const RETRY_DELAYS_MS = [500, 1500, 3000, 5000, 8000];
 const PROGRESS_THROTTLE_MS = 150;
 const SPEED_WINDOW_MS = 3000;
 
@@ -33,12 +40,18 @@ export interface Batch {
 
 interface Queue {
   batch: Batch | null;
+  batches: Batch[];
   failures: Batch[];
   busy: boolean;
   submit: (files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"], platformCode?: string) => string;
-  cancel: (index: number) => void;
+  cancel: (batchId: string, index: number) => void;
   retry: (batch: Batch, index: number) => void;
   dismiss: (id: string) => void;
+}
+
+interface SpeedTracker {
+  lastRender: number;
+  samples: { t: number; bytes: number }[];
 }
 
 const Context = createContext<Queue | null>(null);
@@ -66,19 +79,42 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-// Keep the queue mounted across navigation to the frame review page.
+function cloneBatch(value: Batch): Batch {
+  return { ...value, items: value.items.map(item => ({ ...item })) };
+}
+
+function batchUploadedBytes(value: Batch): number {
+  let sum = 0;
+  for (const item of value.items) {
+    if (item.state !== "cancelled") sum += item.uploaded;
+  }
+  return sum;
+}
+
+// Keep the multi-batch upload queue mounted across navigation.
 export function ClipUploadQueue({ children }: { children: ReactNode }) {
-  const [batch, setBatch] = useState<Batch | null>(null);
+  const [batches, setBatches] = useState<Batch[]>([]);
   const [failures, setFailures] = useState<Batch[]>([]);
-  const busy = !!batch;
-  const active = useRef<Batch | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const busy = batches.length > 0;
+
+  const batchesRef = useRef<Batch[]>([]);
+  const runningFilesRef = useRef(0);
+  const controllersRef = useRef<Map<string, AbortController>>(new Map());
+  const chunkSemRef = useRef(createSemaphore(GLOBAL_CHUNK_CONCURRENCY));
+  const speedRef = useRef<Map<string, SpeedTracker>>(new Map());
+  const mountedRef = useRef(true);
   const { showToast } = useToast();
 
-  useEffect(() => () => {
-    active.current = null;
-    abortRef.current?.abort();
-    abortRef.current = null;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const ctrl of controllersRef.current.values()) {
+        ctrl.abort();
+      }
+      controllersRef.current.clear();
+      batchesRef.current = [];
+    };
   }, []);
 
   useEffect(() => {
@@ -88,174 +124,279 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [busy]);
 
-  function render(value: Batch) {
-    setBatch({ ...value, items: value.items.map(item => ({ ...item })) });
+  function renderAll() {
+    if (!mountedRef.current) return;
+    setBatches(batchesRef.current.map(cloneBatch));
   }
 
-  async function process(value: Batch) {
-    if (active.current) return;
-    active.current = value;
+  function updateBatchSpeed(target: Batch, force = false) {
+    const now = Date.now();
+    let tracker = speedRef.current.get(target.id);
+    if (!tracker) {
+      tracker = { lastRender: 0, samples: [{ t: now, bytes: batchUploadedBytes(target) }] };
+      speedRef.current.set(target.id, tracker);
+    }
+    if (!force && now - tracker.lastRender < PROGRESS_THROTTLE_MS) return false;
+    tracker.lastRender = now;
+    const currentBytes = batchUploadedBytes(target);
+    tracker.samples.push({ t: now, bytes: currentBytes });
+    const cutoff = now - SPEED_WINDOW_MS;
+    while (tracker.samples.length > 2 && tracker.samples[0].t < cutoff) {
+      tracker.samples.shift();
+    }
+    const first = tracker.samples[0];
+    const elapsedMs = now - first.t;
+    if (elapsedMs >= 400 && currentBytes >= first.bytes) {
+      target.speedBytesPerSec = ((currentBytes - first.bytes) * 1000) / elapsedMs;
+    }
+    return true;
+  }
+
+  function finalizeBatchIfDone(target: Batch) {
+    const idx = batchesRef.current.findIndex(b => b.id === target.id);
+    if (idx < 0) return;
+    if (target.items.some(item => item.state === "pending" || item.state === "running")) return;
+
+    batchesRef.current.splice(idx, 1);
+    speedRef.current.delete(target.id);
+    target.speedBytesPerSec = undefined;
+
+    const snapshot = cloneBatch(target);
+    const result = uploadResult(snapshot.destination, snapshot.items);
+    if (result.failed) {
+      setFailures(previous => [snapshot, ...previous]);
+      const page = snapshot.destination === "material" ? "/clip-lab/library" : "/clip-lab/sources";
+      if (window.location.pathname === page) return;
+    }
+    showToast(result.message, result.type, result.durationMs);
+  }
+
+  function pickNextTask(): { target: Batch; index: number } | null {
+    // Fairly interleave across active batches by preferring the batch with fewer running files.
+    let best: { target: Batch; index: number; runningCount: number } | null = null;
+    for (const b of batchesRef.current) {
+      const nextIdx = b.items.findIndex(item => item.state === "pending");
+      if (nextIdx < 0) continue;
+      const runningCount = b.items.filter(item => item.state === "running").length;
+      if (!best || runningCount < best.runningCount) {
+        best = { target: b, index: nextIdx, runningCount };
+      }
+    }
+    return best ? { target: best.target, index: best.index } : null;
+  }
+
+  function pump() {
+    while (mountedRef.current && runningFilesRef.current < MAX_CONCURRENT_FILES) {
+      const next = pickNextTask();
+      if (!next) break;
+      const { target, index } = next;
+      const item = target.items[index];
+      item.state = "running";
+      runningFilesRef.current += 1;
+      void runItem(target, index);
+    }
+    renderAll();
+  }
+
+  async function runItem(target: Batch, index: number) {
+    const item = target.items[index];
+    const key = `${target.id}:${index}`;
+    const controller = new AbortController();
+    controllersRef.current.set(key, controller);
+    const isAlive = () => mountedRef.current && batchesRef.current.some(b => b.id === target.id) && !controller.signal.aborted;
+
     try {
-      while (active.current === value) {
-        const item = value.items.find(x => x.state === "pending");
-        if (!item) break;
-        item.state = "running";
-        value.speedBytesPerSec = undefined;
-        render(value);
-        const controller = new AbortController();
-        abortRef.current = controller;
-        try {
-          const upload = item.uploadId
-            ? await clipApi.progress(item.uploadId)
-            : await clipApi.beginUpload(value.brandId, value.spuId, value.id, item.file, value.destination, value.platformCode);
-          item.uploadId = upload.upload_id;
-          const received = new Set(upload.received);
-          const count = Math.ceil(item.file.size / upload.chunk_size);
-          const partSize = (n: number) => Math.min(upload.chunk_size, item.file.size - n * upload.chunk_size);
-          let completedBytes = [...received].reduce((total, n) => total + partSize(n), 0);
-          item.uploaded = completedBytes;
-          render(value);
+      const contentSha256 = item.uploadId ? undefined : await computeFileSha256(item.file);
+      if (!isAlive()) return;
 
-          const inFlight = new Map<number, number>();
-          const samples: { t: number; bytes: number }[] = [{ t: Date.now(), bytes: completedBytes }];
-          let lastRender = 0;
-
-          const syncProgress = (force = false) => {
-            if (active.current !== value) return;
-            const now = Date.now();
-            if (!force && now - lastRender < PROGRESS_THROTTLE_MS) return;
-            lastRender = now;
-            let inFlightTotal = 0;
-            for (const loaded of inFlight.values()) inFlightTotal += loaded;
-            const currentBytes = Math.min(item.file.size, completedBytes + inFlightTotal);
-            item.uploaded = currentBytes;
-
-            samples.push({ t: now, bytes: currentBytes });
-            const cutoff = now - SPEED_WINDOW_MS;
-            while (samples.length > 2 && samples[0].t < cutoff) samples.shift();
-            const first = samples[0];
-            const elapsedMs = now - first.t;
-            if (elapsedMs >= 400 && currentBytes >= first.bytes) {
-              value.speedBytesPerSec = ((currentBytes - first.bytes) * 1000) / elapsedMs;
-            }
-            render(value);
-          };
-
-          const missing: number[] = [];
-          for (let n = 0; n < count; n++) {
-            if (!received.has(n)) missing.push(n);
-          }
-
-          await runChunkPool(
-            missing,
-            UPLOAD_CONCURRENCY,
-            async (n) => {
-              const start = n * upload.chunk_size;
-              const blob = item.file.slice(start, start + upload.chunk_size);
-              for (let attempt = 0; ; attempt++) {
-                if (active.current !== value) return;
-                inFlight.set(n, 0);
-                try {
-                  await clipApi.uploadPart(
-                    upload.upload_id,
-                    n,
-                    blob,
-                    (loaded) => {
-                      inFlight.set(n, loaded);
-                      syncProgress();
-                    },
-                    controller.signal,
-                  );
-                  inFlight.delete(n);
-                  completedBytes += partSize(n);
-                  syncProgress(true);
-                  return;
-                } catch (err) {
-                  inFlight.delete(n);
-                  syncProgress();
-                  if (active.current !== value) return;
-                  if (attempt < RETRY_DELAYS_MS.length && isRetryableUploadError(err)) {
-                    await waitAbortable(RETRY_DELAYS_MS[attempt], controller.signal);
-                    continue;
-                  }
-                  throw err;
-                }
-              }
-            },
-            () => active.current !== value,
+      const upload = item.uploadId
+        ? await clipApi.progress(item.uploadId)
+        : await clipApi.beginUpload(
+            target.brandId,
+            target.spuId,
+            target.id,
+            item.file,
+            target.destination,
+            target.platformCode,
+            contentSha256,
           );
+      if (!isAlive()) return;
+      item.uploadId = upload.upload_id;
 
-          if (active.current !== value) return;
-          value.speedBytesPerSec = undefined;
-          render(value);
-          const result = await clipApi.complete(upload.upload_id);
-          item.state = result.duplicate ? "duplicate" : "done";
-          if (result.duplicate) {
-            item.existingName = result.existing_name ?? null;
-            item.existingCreator = result.existing_creator_name ?? null;
-            item.existingCreatedAt = result.existing_created_at ?? null;
+      if (upload.instant_duplicate) {
+        item.state = "duplicate";
+        item.uploaded = item.file.size;
+        item.existingName = upload.existing_name ?? null;
+        item.existingCreator = upload.existing_creator_name ?? null;
+        item.existingCreatedAt = upload.existing_created_at ?? null;
+        updateBatchSpeed(target, true);
+        return;
+      }
+
+      const received = new Set(upload.received);
+      const count = Math.ceil(item.file.size / upload.chunk_size);
+      const partSize = (n: number) => Math.min(upload.chunk_size, item.file.size - n * upload.chunk_size);
+      let completedBytes = [...received].reduce((total, n) => total + partSize(n), 0);
+      item.uploaded = completedBytes;
+      updateBatchSpeed(target, true);
+      renderAll();
+
+      const inFlight = new Map<number, number>();
+      const syncItemBytes = (force = false) => {
+        if (!isAlive()) return;
+        let inFlightTotal = 0;
+        for (const loaded of inFlight.values()) inFlightTotal += loaded;
+        item.uploaded = Math.min(item.file.size, completedBytes + inFlightTotal);
+        if (updateBatchSpeed(target, force)) {
+          renderAll();
+        }
+      };
+
+      const missing: number[] = [];
+      for (let n = 0; n < count; n++) {
+        if (!received.has(n)) missing.push(n);
+      }
+
+      await runChunkPool(
+        missing,
+        GLOBAL_CHUNK_CONCURRENCY,
+        async (n) => {
+          const start = n * upload.chunk_size;
+          const blob = item.file.slice(start, start + upload.chunk_size);
+          for (let attempt = 0; ; attempt++) {
+            if (!isAlive()) return;
+            await chunkSemRef.current.acquire(controller.signal);
+            inFlight.set(n, 0);
+            let retryDelay: number | null = null;
+            try {
+              await clipApi.uploadPart(
+                upload.upload_id,
+                n,
+                blob,
+                (loaded) => {
+                  inFlight.set(n, loaded);
+                  syncItemBytes();
+                },
+                controller.signal,
+              );
+              inFlight.delete(n);
+              completedBytes += partSize(n);
+              syncItemBytes(true);
+              return;
+            } catch (err) {
+              inFlight.delete(n);
+              syncItemBytes();
+              if (!isAlive()) return;
+              if (attempt < RETRY_DELAYS_MS.length && isRetryableUploadError(err)) {
+                const isRateLimited = err instanceof ApiError && err.status === 429;
+                retryDelay = RETRY_DELAYS_MS[attempt] + (isRateLimited ? Math.floor(Math.random() * 400) : 0);
+              } else {
+                throw err;
+              }
+            } finally {
+              chunkSemRef.current.release();
+            }
+            if (retryDelay !== null) {
+              await waitAbortable(retryDelay, controller.signal);
+            }
           }
-        } catch (error) {
-          if (active.current !== value) return;
-          if (error instanceof ApiError && [404, 410].includes(error.status)) item.uploadId = undefined;
-          item.error = error instanceof Error ? error.message : "上传失败";
-          item.state = "error";
-        } finally {
-          if (abortRef.current === controller) abortRef.current = null;
-        }
-        if (active.current === value) {
-          value.speedBytesPerSec = undefined;
-          render(value);
-        }
+        },
+        () => !isAlive(),
+      );
+
+      if (!isAlive()) return;
+      const result = await clipApi.complete(upload.upload_id);
+      if (!isAlive()) return;
+      item.uploaded = item.file.size;
+      item.state = result.duplicate ? "duplicate" : "done";
+      if (result.duplicate) {
+        item.existingName = result.existing_name ?? null;
+        item.existingCreator = result.existing_creator_name ?? null;
+        item.existingCreatedAt = result.existing_created_at ?? null;
       }
-      if (active.current === value) {
-        const result = uploadResult(value.destination, value.items);
-        if (result.failed) {
-          setFailures(previous => [value, ...previous]);
-          // The open library already shows the failure summary and retry controls.
-          const page = value.destination === "material" ? "/clip-lab/library" : "/clip-lab/sources";
-          if (window.location.pathname === page) return;
-        }
-        showToast(result.message, result.type, result.durationMs);
-      }
+      updateBatchSpeed(target, true);
+    } catch (error) {
+      if (!isAlive()) return;
+      if (error instanceof ApiError && [404, 410].includes(error.status)) item.uploadId = undefined;
+      item.error = error instanceof Error ? error.message : "上传失败";
+      item.state = "error";
     } finally {
-      active.current = null;
-      abortRef.current = null;
-      setBatch(null);
+      if (controllersRef.current.get(key) === controller) {
+        controllersRef.current.delete(key);
+      }
+      runningFilesRef.current = Math.max(0, runningFilesRef.current - 1);
+      if (mountedRef.current) {
+        finalizeBatchIfDone(target);
+        pump();
+      }
     }
   }
-  function submit(files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"], platformCode?: string) {
-    if (active.current) throw new Error("上批文件仍在上传");
+
+  function submit(
+    files: File[],
+    brandId: number,
+    spuId: number,
+    product: string,
+    destination: Batch["destination"],
+    platformCode?: string,
+  ) {
     const value: Batch = {
       // HTTP on a LAN address lacks randomUUID, but still supports getRandomValues.
       id: crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join("-"),
-      brandId, spuId, product, destination, platformCode,
+      brandId,
+      spuId,
+      product,
+      destination,
+      platformCode,
       items: files.map(file => ({ file, uploaded: 0, state: "pending" })),
     };
-    void process(value);
+    batchesRef.current.push(value);
+    pump();
     return value.id;
   }
-  function cancel(index: number) {
-    const value = active.current;
-    if (value?.items[index]?.state !== "pending") return;
-    value.items[index].state = "cancelled";
-    render(value);
+
+  function cancel(batchId: string, index: number) {
+    const target = batchesRef.current.find(b => b.id === batchId);
+    if (!target || target.items[index]?.state !== "pending") return;
+    target.items[index].state = "cancelled";
+    finalizeBatchIfDone(target);
+    renderAll();
   }
+
   function retry(value: Batch, index: number) {
-    if (active.current) {
-      if (active.current.id !== value.id || active.current.items[index]?.state !== "error") return;
-      Object.assign(active.current.items[index], { state: "pending", error: undefined });
-      render(active.current);
+    const existing = batchesRef.current.find(b => b.id === value.id);
+    if (existing) {
+      if (existing.items[index]?.state !== "error") return;
+      Object.assign(existing.items[index], { state: "pending", error: undefined });
+      pump();
       return;
     }
     if (value.items[index]?.state !== "error") return;
     dismiss(value.id);
-    const items = value.items.slice();
+    const items = value.items.map(item => ({ ...item }));
     items[index] = { ...items[index], state: "pending", error: undefined };
-    void process({ ...value, items });
+    batchesRef.current.push({ ...value, items, speedBytesPerSec: undefined });
+    pump();
   }
+
   function dismiss(id: string) {
     setFailures(previous => previous.filter(item => item.id !== id));
   }
-  return <Context.Provider value={{ batch, failures, busy, submit, cancel, retry, dismiss }}>{children}</Context.Provider>;
+
+  return (
+    <Context.Provider
+      value={{
+        batch: batches[0] ?? null,
+        batches,
+        failures,
+        busy,
+        submit,
+        cancel,
+        retry,
+        dismiss,
+      }}
+    >
+      {children}
+    </Context.Provider>
+  );
 }

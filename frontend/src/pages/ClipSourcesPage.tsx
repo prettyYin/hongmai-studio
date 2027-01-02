@@ -188,7 +188,7 @@ export function ClipSourcesPage() {
   }, [cache, initial]);
   const quick = useQuickRemix();
   const { showToast } = useToast();
-  const { batch, busy } = useClipUploads();
+  const { batches, busy } = useClipUploads();
   const allowImport = can(PERMS.CLIP_LAB_IMPORT);
   const platforms = useClipPlatforms();
   const [files, setFiles] = useState<File[] | null>(null);
@@ -202,11 +202,14 @@ export function ClipSourcesPage() {
   const [revision, setRevision] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const refresh = () => { setRefreshing(true); setRevision(n => n + 1); };
-  const imported = batch?.items.filter(item => item.state === "done" || item.state === "duplicate").length;
+  const imported = batches.reduce(
+    (sum, b) => sum + b.items.filter(item => item.state === "done" || item.state === "duplicate").length,
+    0,
+  );
   const update = (change: Partial<typeof reset>) => setFilter(prev => ({ ...prev, page: 1, ...change }));
   const { tree, setTree, scoped } = useClipBrands(filter.brand, filter.spu);
   const filtered = filter.search || filter.status || filter.platform || filter.from || filter.to || filter.creator || scoped;
-  const noUpload = busy || !allowImport;
+  const noUpload = !allowImport;
   const deletion = useCatalogDelete("sources", result?.items, filter, count => {
     cache.page = undefined;
     setPreview(null);
@@ -273,8 +276,8 @@ export function ClipSourcesPage() {
       expanded={more} onExpand={setMore} onRefresh={refresh} refreshing={refreshing} filtered={Boolean(filtered)} onReset={() => setFilter(reset)}
       actions={<>
         {deletion.bulk}
-        {allowImport && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-4 h-10 disabled:opacity-50"
-          onClick={() => setFiles([])} disabled={busy}><Upload size={16} />{busy ? "正在上传" : "导入原片"}</button>}
+        {allowImport && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-4 h-10"
+          onClick={() => setFiles([])}><Upload size={16} />{busy ? "继续导入" : "导入原片"}</button>}
       </>}
       brandBar={<BrandSpuFilterBar singleRow brandId={filter.brand} spuId={filter.spu} onTreeLoaded={setTree}
         onChange={(brand, spu) => update({ brand, spu })} />}>

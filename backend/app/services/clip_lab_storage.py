@@ -7,6 +7,10 @@ import json
 import logging
 import os
 import shutil
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -28,8 +32,61 @@ from app.models import (
 )
 from app.schemas.clip_lab import ClipUploaded, ClipUploadOut
 
-CHUNK_SIZE = 4 * 1024 * 1024
+CHUNK_SIZE = 2 * 1024 * 1024
+STREAM_READ_SIZE = 256 * 1024
+MAX_GLOBAL_UPLOAD_PARTS = max(1, int(os.getenv("CLIP_UPLOAD_MAX_GLOBAL_PARTS", "12")))
+MAX_USER_UPLOAD_PARTS = max(1, int(os.getenv("CLIP_UPLOAD_MAX_USER_PARTS", "4")))
+UPLOAD_MERGE_SEM = threading.Semaphore(max(1, int(os.getenv("CLIP_UPLOAD_MAX_MERGES", "2"))))
+
+_upload_cond = threading.Condition()
+_active_global_parts = 0
+_active_user_parts: dict[int, int] = {}
+
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def upload_part_slot(user_id: int, wait_timeout: float = 0.5) -> Iterator[None]:
+    """Bound concurrent upload part disk writes globally and per user."""
+    global _active_global_parts
+    deadline = time.monotonic() + max(0.0, wait_timeout)
+    with _upload_cond:
+        while (
+            _active_global_parts >= MAX_GLOBAL_UPLOAD_PARTS
+            or _active_user_parts.get(user_id, 0) >= MAX_USER_UPLOAD_PARTS
+        ):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise HTTPException(
+                    status_code=429,
+                    detail="当前上传人数较多，正在自动排队续传",
+                    headers={"Retry-After": "2"},
+                )
+            _upload_cond.wait(timeout=remaining)
+        _active_global_parts += 1
+        _active_user_parts[user_id] = _active_user_parts.get(user_id, 0) + 1
+    try:
+        yield
+    finally:
+        with _upload_cond:
+            _active_global_parts = max(0, _active_global_parts - 1)
+            cur = _active_user_parts.get(user_id, 0)
+            if cur <= 1:
+                _active_user_parts.pop(user_id, None)
+            else:
+                _active_user_parts[user_id] = cur - 1
+            _upload_cond.notify_all()
+
+
+def _files_equal_streaming(a: Path, b: Path) -> bool:
+    with a.open("rb") as fa, b.open("rb") as fb:
+        while True:
+            ba = fa.read(STREAM_READ_SIZE)
+            bb = fb.read(STREAM_READ_SIZE)
+            if ba != bb:
+                return False
+            if not ba:
+                return True
 
 
 def media_path(relative: str) -> Path:
@@ -63,34 +120,79 @@ def describe_upload(upload: ClipUpload) -> ClipUploadOut:
     return ClipUploadOut(upload_id=upload.id, chunk_size=CHUNK_SIZE, received=received)
 
 
+def try_instant_duplicate(
+    db: Session,
+    upload: ClipUpload,
+    content_sha256: str | None,
+) -> ClipUploadOut | None:
+    """Short-circuit duplicate uploads when client pre-check SHA-256 matches an active source."""
+    if not content_sha256:
+        return None
+    existing = db.scalar(
+        select(ClipSource).where(
+            ClipSource.spu_id == upload.spu_id,
+            ClipSource.content_sha256 == content_sha256,
+            ClipSource.deleted_at.is_(None),
+            ClipSource.removed_at.is_(None),
+            ClipSource.destination.in_(
+                ("benchmark", "legacy") if upload.destination == "benchmark" else ("material",)
+            ),
+        )
+    )
+    if existing is None:
+        return None
+    upload.source_id = existing.id
+    upload.duplicate = True
+    db.commit()
+    return ClipUploadOut(
+        upload_id=upload.id,
+        chunk_size=CHUNK_SIZE,
+        received=list(range(_parts_count(upload))),
+        instant_duplicate=True,
+        source_id=existing.id,
+        existing_name=existing.original_name,
+        existing_creator_name=_creator_display_name(db, existing.created_by),
+        existing_created_at=existing.created_at,
+    )
+
+
 def write_part(upload: ClipUpload, part: int, file: UploadFile) -> None:
     if upload.source_id is not None:
         raise HTTPException(409, "上传已经完成")
     if not 0 <= part < _parts_count(upload):
         raise HTTPException(400, "视频上传进度异常，请重新上传")
     expected = min(CHUNK_SIZE, upload.size_bytes - part * CHUNK_SIZE)
-    data = file.file.read(expected + 1)
-    if len(data) != expected:
-        raise HTTPException(400, "部分视频数据上传不完整，请重新上传")
     folder = _upload_dir(upload)
     dest = folder / f"{part}.part"
     tmp = folder / f"{uuid4().hex}.tmp"
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-        tmp.write_bytes(data)
+    with upload_part_slot(upload.created_by):
         try:
-            # Publish complete bytes atomically. A retransmission cannot change an existing part.
-            if os.name == "nt":
-                tmp.rename(dest)  # Windows raises FileExistsError, including on exFAT.
-            else:
-                os.link(tmp, dest)
-        except FileExistsError:
-            if dest.read_bytes() != data:
-                raise HTTPException(409, "当前文件与已上传的内容不一致，请重新选择原文件")
-    except OSError as exc:
-        raise HTTPException(507, "无法保存上传的视频，请联系管理员检查存储空间和权限") from exc
-    finally:
-        tmp.unlink(missing_ok=True)
+            folder.mkdir(parents=True, exist_ok=True)
+            written = 0
+            with tmp.open("wb") as out:
+                while True:
+                    chunk = file.file.read(min(STREAM_READ_SIZE, expected - written + 1))
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > expected:
+                        raise HTTPException(400, "部分视频数据上传不完整，请重新上传")
+                    out.write(chunk)
+            if written != expected:
+                raise HTTPException(400, "部分视频数据上传不完整，请重新上传")
+            try:
+                # Publish complete bytes atomically. A retransmission cannot change an existing part.
+                if os.name == "nt":
+                    tmp.rename(dest)  # Windows raises FileExistsError, including on exFAT.
+                else:
+                    os.link(tmp, dest)
+            except FileExistsError:
+                if not _files_equal_streaming(dest, tmp):
+                    raise HTTPException(409, "当前文件与已上传的内容不一致，请重新选择原文件")
+        except OSError as exc:
+            raise HTTPException(507, "无法保存上传的视频，请联系管理员检查存储空间和权限") from exc
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def clear_parts(upload: ClipUpload, *, expired: bool = False) -> None:
@@ -171,7 +273,8 @@ def finish_upload(db: Session, upload: ClipUpload) -> ClipUploaded:
     staged = _upload_dir(upload) / f"{uuid4().hex}.tmp"
     db.commit()  # No database locks while streaming potentially large files.
     try:
-        sha = _merge(upload, staged)
+        with UPLOAD_MERGE_SEM:
+            sha = _merge(upload, staged)
         existing = (
             select(ClipSource)
             .where(

@@ -178,6 +178,11 @@ export interface UploadProgress {
   upload_id: number;
   chunk_size: number;
   received: number[];
+  instant_duplicate?: boolean;
+  source_id?: number | null;
+  existing_name?: string | null;
+  existing_creator_name?: string | null;
+  existing_created_at?: string | null;
 }
 export interface ImportResult {
   source_id: number;
@@ -261,10 +266,19 @@ export const clipApi = {
   testAiConfig: (body?: { provider?: string; base_url?: string; model?: string; api_key?: string; timeout_seconds?: number }) =>
     api.post<AiEngineTestResult>(`${path}/ai-config/test`, body ?? {}),
   testMediaKit: () => api.post<MediaKitTestResult>(`${path}/ai-config/test-mediakit`, {}),
-  beginUpload: (brand_id: number, spu_id: number, batch_id: string, file: File, destination: "benchmark" | "material", platform_code?: string) =>
+  beginUpload: (
+    brand_id: number,
+    spu_id: number,
+    batch_id: string,
+    file: File,
+    destination: "benchmark" | "material",
+    platform_code?: string,
+    content_sha256?: string,
+  ) =>
     api.post<UploadProgress>(`${path}/uploads`, {
       brand_id, spu_id, batch_id, destination,
       ...(platform_code ? { platform_code } : {}),
+      ...(content_sha256 ? { content_sha256 } : {}),
       filename: file.name, size_bytes: file.size,
     }),
   progress: (id: number) => api.get<UploadProgress>(`${path}/uploads/${id}`),

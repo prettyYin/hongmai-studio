@@ -44,7 +44,7 @@ def material_groups(*_args, **_kwargs):
 from app.services.clip_thumbnails import MANIFEST, preview_cover, sheet_name
 from app.services.clip_feedback import display_error
 from app.services.clip_lab_storage import (
-    describe_upload, finish_upload, media_path, read_times, write_part,
+    describe_upload, finish_upload, media_path, read_times, try_instant_duplicate, write_part,
 )
 
 router = APIRouter(prefix="/clip-lab", tags=["剪辑工作台"])
@@ -107,6 +107,9 @@ def begin_upload(payload: ClipUploadIn, user: Importer, db: DB) -> ClipUploadOut
     )
     db.add(item)
     db.commit()
+    instant = try_instant_duplicate(db, item, payload.content_sha256)
+    if instant is not None:
+        return instant
     return describe_upload(item)
 
 

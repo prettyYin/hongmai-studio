@@ -4,7 +4,9 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import re
+import threading
 import time
 from abc import ABC, abstractmethod
 from typing import Any
@@ -14,6 +16,7 @@ import httpx
 from app.services.v1_engine.ai_config import AIConfig, get_ai_config
 
 logger = logging.getLogger(__name__)
+LLM_CONCURRENCY_SEM = threading.Semaphore(max(1, int(os.getenv("CLIP_LLM_MAX_CONCURRENCY", "8"))))
 
 
 class ModelAdapterError(RuntimeError):
@@ -181,8 +184,9 @@ class OpenAICompatibleAdapter(BaseMultimodalAdapter):
                 logger.info("VLM 请求开始: provider=%s model=%s images=%d (%.1f KB) max_tokens=%d reasoning=%s attempt=%d",
                             self.config.provider, self.config.model, img_count, total_kb, cur_max_tokens,
                             desired_reasoning if send_reasoning else "default", attempt + 1)
-                with httpx.Client(timeout=self.config.timeout_seconds, trust_env=False) as client:
-                    resp = client.post(self._chat_url(), headers=headers, json=req_payload)
+                with LLM_CONCURRENCY_SEM:
+                    with httpx.Client(timeout=self.config.timeout_seconds, trust_env=False) as client:
+                        resp = client.post(self._chat_url(), headers=headers, json=req_payload)
                 elapsed_ms = round((time.monotonic() - t0) * 1000)
                 if resp.status_code == 400 and send_reasoning and "reasoning" in resp.text.lower():
                     send_reasoning = False
@@ -273,8 +277,9 @@ class GeminiAdapter(BaseMultimodalAdapter):
             },
         }
         try:
-            with httpx.Client(timeout=self.config.timeout_seconds, trust_env=True) as client:
-                resp = client.post(url, json=payload)
+            with LLM_CONCURRENCY_SEM:
+                with httpx.Client(timeout=self.config.timeout_seconds, trust_env=True) as client:
+                    resp = client.post(url, json=payload)
             if resp.status_code >= 400:
                 detail = resp.text[:400].replace(self.config.api_key, "***")
                 raise ModelAdapterError(f"Gemini 接口返回 HTTP {resp.status_code}: {detail}")

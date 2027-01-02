@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -28,9 +29,10 @@ from app.services.v1_engine.taxonomy import V1AnalysisResult
 
 logger = logging.getLogger(__name__)
 
-# Cap concurrent heavy CPU FFmpeg encodes across all clip workers while letting cloud I/O overlap freely
+# Cap concurrent heavy CPU FFmpeg encodes & cloud subtitle erasures across all clip workers
 ENCODE_SEM = threading.Semaphore(2)
 _ENCODE_SEM = ENCODE_SEM
+MEDIAKIT_ERASE_SEM = threading.Semaphore(max(1, int(os.getenv("CLIP_MEDIAKIT_ERASE_MAX_CONCURRENCY", "4"))))
 CLEAN_UPLOAD_CRF = 21
 
 
@@ -181,15 +183,16 @@ def _clean_one_span(
             clip_engine._encode(source_mp4, source_index, a, b, raw_seg, preview=False, crf=CLEAN_UPLOAD_CRF)
 
         # 2. Cloud subtitle erasure (protect bottom 10% compliance/filing strip)
-        erase_res = mk.erase_local_video(
-            raw_seg,
-            erased_seg,
-            mode="Subtitle",
-            model_version="v5",
-            output_encode_mode="Quality",
-            erase_ratio_location=DEFAULT_COMPLIANCE_SAFE_BOX,
-            on_heartbeat=on_heartbeat,
-        )
+        with MEDIAKIT_ERASE_SEM:
+            erase_res = mk.erase_local_video(
+                raw_seg,
+                erased_seg,
+                mode="Subtitle",
+                model_version="v5",
+                output_encode_mode="Quality",
+                erase_ratio_location=DEFAULT_COMPLIANCE_SAFE_BOX,
+                on_heartbeat=on_heartbeat,
+            )
 
         # 3. Strip audio (-an) + align exact frame count & timestamps + hard verify gate
         with _ENCODE_SEM:

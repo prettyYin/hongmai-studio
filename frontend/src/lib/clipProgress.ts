@@ -181,3 +181,74 @@ export async function runChunkPool(
   await Promise.all(Array.from({ length: limit }, () => runOne()));
   if (failed) throw firstError;
 }
+
+export interface AsyncSemaphore {
+  acquire: (signal?: AbortSignal) => Promise<void>;
+  release: () => void;
+}
+
+export function createSemaphore(limit: number): AsyncSemaphore {
+  const max = Math.max(1, limit);
+  let active = 0;
+  const waiters: Array<() => void> = [];
+
+  return {
+    acquire(signal?: AbortSignal) {
+      if (signal?.aborted) {
+        return Promise.reject(new DOMException("Aborted", "AbortError"));
+      }
+      if (active < max) {
+        active += 1;
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve, reject) => {
+        const onWake = () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        const onAbort = () => {
+          const idx = waiters.indexOf(onWake);
+          if (idx >= 0) waiters.splice(idx, 1);
+          reject(new DOMException("Aborted", "AbortError"));
+        };
+        waiters.push(onWake);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    },
+    release() {
+      const next = waiters.shift();
+      if (next) {
+        next();
+      } else {
+        active = Math.max(0, active - 1);
+      }
+    },
+  };
+}
+
+const MAX_PRECHECK_HASH_BYTES = 512 * 1024 * 1024;
+
+/** Compute SHA-256 on HTTPS/secure contexts for instant duplicate skipping; degrades cleanly on HTTP. */
+export async function computeFileSha256(file: File): Promise<string | undefined> {
+  if (
+    typeof window === "undefined" ||
+    !window.isSecureContext ||
+    !window.crypto?.subtle ||
+    file.size <= 0 ||
+    file.size > MAX_PRECHECK_HASH_BYTES
+  ) {
+    return undefined;
+  }
+  try {
+    const buf = await file.arrayBuffer();
+    const digest = await window.crypto.subtle.digest("SHA-256", buf);
+    const bytes = new Uint8Array(digest);
+    let hex = "";
+    for (let i = 0; i < bytes.length; i++) {
+      hex += bytes[i].toString(16).padStart(2, "0");
+    }
+    return hex;
+  } catch {
+    return undefined;
+  }
+}

@@ -48,6 +48,8 @@ from app.services.v1_engine.taxonomy import ENGINE_VERSION, V1AnalysisResult
 logger = logging.getLogger(__name__)
 LEASE = timedelta(seconds=300)
 SUPPORTED_JOBS = ("analyze", "framework_suggest", "catalog_v1", "export", "remix")
+MAX_WORKERS = max(1, int(os.getenv("CLIP_WORKER_MAX_WORKERS", "4")))
+MAX_MATERIAL_WORKERS = max(1, int(os.getenv("CLIP_WORKER_MAX_MATERIAL_WORKERS", "2")))
 
 
 def _load_few_shot_examples(db, source: ClipSource, limit: int = 2) -> list[dict]:
@@ -72,41 +74,72 @@ def _load_few_shot_examples(db, source: ClipSource, limit: int = 2) -> list[dict
     return [r for r in rows if isinstance(r, dict) and str(r.get("schema_version") or "").startswith("1.")]
 
 
-def _claim(kinds=SUPPORTED_JOBS) -> tuple[int, int] | None:
+def _claim(kinds=SUPPORTED_JOBS, *, max_material: int | None = None) -> tuple[int, int] | None:
     now = utcnow_naive()
+    mat_cap = MAX_MATERIAL_WORKERS if max_material is None else max_material
     available = or_(
         ClipJob.status == "queued",
         (ClipJob.status == "processing") & (ClipJob.lease_until < now),
     )
     with database.SessionLocal() as db:
-        row = db.execute(
-            select(ClipJob.id, ClipJob.attempt)
+        active_rows = db.execute(
+            select(ClipJob.created_by, ClipSource.destination)
             .join(ClipSource, ClipSource.id == ClipJob.source_id)
             .where(
-                available,
-                ClipJob.kind.in_(kinds),
-                ClipSource.deleted_at.is_(None),
-                ClipSource.removed_at.is_(None),
+                ClipJob.status == "processing",
+                ClipJob.lease_until >= now,
+                ClipJob.kind.in_(SUPPORTED_JOBS),
             )
-            .order_by(ClipJob.id)
-            .limit(1)
-        ).first()
-        if row is None:
+        ).all()
+        running_material = sum(1 for _, dest in active_rows if dest == "material")
+        running_by_user: dict[int, int] = {}
+        for uid, _ in active_rows:
+            running_by_user[uid] = running_by_user.get(uid, 0) + 1
+
+        candidates = list(
+            db.execute(
+                select(ClipJob.id, ClipJob.attempt, ClipJob.created_by, ClipSource.destination)
+                .join(ClipSource, ClipSource.id == ClipJob.source_id)
+                .where(
+                    available,
+                    ClipJob.kind.in_(kinds),
+                    ClipSource.deleted_at.is_(None),
+                    ClipSource.removed_at.is_(None),
+                )
+                .order_by(ClipJob.id)
+                .limit(64)
+            ).all()
+        )
+        if running_material >= mat_cap:
+            candidates = [r for r in candidates if r.destination != "material"]
+        if not candidates:
             return None
-        job_id, attempt = row.id, row.attempt
-        res = db.execute(
-            update(ClipJob)
-            .where(ClipJob.id == job_id, available, ClipJob.attempt == attempt)
-            .values(
-                status="processing",
-                attempt=attempt + 1,
-                lease_until=now + LEASE,
-                progress=5,
-                error=None,
+
+        # Multi-user fairness first, then non-material fast-lane tie-breaker, then FIFO id
+        candidates.sort(
+            key=lambda r: (
+                running_by_user.get(r.created_by, 0),
+                0 if r.destination != "material" else 1,
+                r.id,
             )
         )
-        db.commit()
-        return (job_id, attempt + 1) if res.rowcount else None
+        for row in candidates:
+            job_id, attempt = row.id, row.attempt
+            res = db.execute(
+                update(ClipJob)
+                .where(ClipJob.id == job_id, available, ClipJob.attempt == attempt)
+                .values(
+                    status="processing",
+                    attempt=attempt + 1,
+                    lease_until=now + LEASE,
+                    progress=5,
+                    error=None,
+                )
+            )
+            db.commit()
+            if res.rowcount:
+                return (job_id, attempt + 1)
+        return None
 
 
 def _owned(job_id: int, attempt: int):
@@ -570,13 +603,13 @@ def main() -> None:
     if "--local" in sys.argv:
         threading.Thread(target=_watch_launcher, args=(sys.stdin.fileno(), stopping), daemon=True).start()
     cleanup_at = 0.0
-    max_workers = 3
+    max_workers = MAX_WORKERS
     health = persona_registry.check_arcface_health()
     if health["ok"]:
         logger.info("人脸引擎自检通过：InsightFace ArcFace 512 维 (%s)", health["model_path"])
     else:
         logger.error("人脸引擎自检失败：%s（拆片将显式降级为声纹+VLM视觉+别名，不回退低维模型）", health["error"])
-    logger.info("启动红脉工坊 v1.2 多模态并发视频处理进程 (workers=%d)", max_workers)
+    logger.info("启动红脉工坊 v1.2 多模态并发视频处理进程 (workers=%d, max_material=%d)", max_workers, MAX_MATERIAL_WORKERS)
     active_futures = set()
     with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="clip-v1") as pool:
         while not stopping.is_set():

@@ -156,9 +156,10 @@ export function ClipLibraryPage() {
   const { showToast } = useToast();
   const confirm = useConfirm();
   const { can, user } = useAuth();
-  const { batch, busy: uploading } = useClipUploads();
-  const uploaded = batch?.destination === "material"
-    ? batch.items.filter(item => item.state === "done" || item.state === "duplicate").length : undefined;
+  const { batches, busy: uploading } = useClipUploads();
+  const uploaded = batches
+    .filter(b => b.destination === "material")
+    .reduce((sum, b) => sum + b.items.filter(item => item.state === "done" || item.state === "duplicate").length, 0);
   const [files, setFiles] = useState<File[] | null>(null);
   const [batchId, setBatchId] = useState<string | undefined>(restored?.batchId);
   // Keep the library history entry in sync for both the in-page arrow and browser Back.
@@ -265,7 +266,7 @@ export function ClipLibraryPage() {
 
   return <div className="space-y-5 theme-text-main" onDragOver={e => e.preventDefault()} onDrop={e => {
     e.preventDefault();
-    if (allowRetry && !uploading && !files && e.dataTransfer.files.length) setFiles(Array.from(e.dataTransfer.files));
+    if (allowRetry && !files && e.dataTransfer.files.length) setFiles(Array.from(e.dataTransfer.files));
   }}>
     <ClipHeader expanded={filtersOpen} onExpand={setFiltersOpen} count={result?.total} placeholder="搜索动作、部位或工具" maxLength={160} search={filter.search}
       onSearch={search => update({ search })} onRefresh={reload} refreshing={refreshing}
@@ -278,8 +279,8 @@ export function ClipLibraryPage() {
           {!!history?.pending && !history?.failed && <span className="badge-slate rounded-md px-1.5 text-xs">{history.pending} 待分析</span>}
           {!!history?.failed && <span className="badge-amber rounded-md px-1.5 text-xs">{history.failed} 失败</span>}
         </button>
-        {allowRetry && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-4 h-10 disabled:opacity-50"
-          disabled={uploading} onClick={() => setFiles([])}><Upload size={16} />{uploading ? "正在上传" : "导入原料"}</button>}
+        {allowRetry && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-4 h-10"
+          onClick={() => setFiles([])}><Upload size={16} />{uploading ? "继续导入" : "导入原料"}</button>}
       </>}
       brandBar={<BrandSpuFilterBar singleRow onTreeLoaded={setTree} brandId={filter.brand} spuId={filter.spu} onChange={(brand, spu) => {
         setImportsPage(1); setHistory(undefined); update({ brand, spu, source: undefined, name: "" });

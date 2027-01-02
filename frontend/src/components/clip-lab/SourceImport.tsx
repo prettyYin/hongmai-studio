@@ -30,17 +30,18 @@ const captions = {
 type FilterBatch = (batch: Batch) => void;
 
 export function ImportProgress({ onFilter, material = false }: { onFilter?: FilterBatch; material?: boolean }) {
-  const { batch, failures } = useClipUploads();
+  const { batches, failures } = useClipUploads();
   const destination = material ? "material" : "benchmark";
   return <>
-    {batch?.destination === destination && <BatchProgress key={batch.id} batch={batch} onFilter={onFilter} uploading />}
+    {batches.filter(item => item.destination === destination).map(item =>
+      <BatchProgress key={item.id} batch={item} onFilter={onFilter} uploading />)}
     {failures.filter(item => item.destination === destination).map(item =>
       <BatchProgress key={item.id} batch={item} onFilter={onFilter} uploading={false} />)}
   </>;
 }
 
 function BatchProgress({ batch, uploading, onFilter }: { batch: Batch; uploading: boolean; onFilter?: FilterBatch }) {
-  const { busy, dismiss, retry, cancel } = useClipUploads();
+  const { dismiss, retry, cancel } = useClipUploads();
   const [expanded, setExpanded] = useState<boolean>();
   const material = batch.destination === "material";
   const resolved = batch.items.filter(item => item.state === "done" || item.state === "duplicate");
@@ -80,9 +81,9 @@ function BatchProgress({ batch, uploading, onFilter }: { batch: Batch; uploading
               : captions[item.state]}
           {item.state === "running" && " " + uploadPercent([item]) + "%"}
         </span>
-        {item.state === "error" && <button className="theme-text-accent disabled:opacity-50" disabled={busy && !uploading}
+        {item.state === "error" && <button className="theme-text-accent disabled:opacity-50"
           onClick={() => retry(batch, i)}>续传</button>}
-        {item.state === "pending" && <button onClick={() => cancel(i)}>取消</button>}
+        {item.state === "pending" && <button onClick={() => cancel(batch.id, i)}>取消</button>}
       </div>)}</div>}
   </section>;
 }
@@ -99,7 +100,7 @@ interface ImportProps {
 }
 
 export function SourceImport({ tree, selectedBrand, selectedSpu, memoryKey, initialFiles, onClose, onSubmit, material = false }: ImportProps) {
-  const { submit, busy } = useClipUploads();
+  const { submit } = useClipUploads();
   const { showToast } = useToast();
   const picker = useRef<HTMLInputElement>(null);
   const products = tree.flatMap(brand => brand.spus.map(spu => ({ brand, spu })));
@@ -121,7 +122,7 @@ export function SourceImport({ tree, selectedBrand, selectedSpu, memoryKey, init
     if (incoming.length) setFiles(prev => [...prev, ...incoming]);
   }
   function send() {
-    if (!files.length || !product || busy) return;
+    if (!files.length || !product) return;
     if (files.some(problem)) {
       showToast("请先移除列表中标记的无效文件", "warning");
       return;
@@ -166,7 +167,7 @@ export function SourceImport({ tree, selectedBrand, selectedSpu, memoryKey, init
     <ModalActions className="pt-4">
       {files.length > 0 && <span className="text-xs theme-text-muted mr-auto max-sm:basis-full">已导入的视频不会重复处理</span>}
       <ModalButton onClick={onClose}>取消</ModalButton>
-      <ModalButton variant="primary" disabled={busy || !product || !files.length} onClick={send}>
+      <ModalButton variant="primary" disabled={!product || !files.length} onClick={send}>
         确认导入{files.length > 0 ? " " + files.length + " 条" : ""}
       </ModalButton>
     </ModalActions>
